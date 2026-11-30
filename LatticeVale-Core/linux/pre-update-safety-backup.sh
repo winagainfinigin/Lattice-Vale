@@ -99,13 +99,20 @@ rm -rf -- "$TMP_TARGET"
 install -d -m 0700 -- "$TMP_TARGET"
 echo "Pre-update safety backup destination: $TARGET"
 
-if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && [[ -s compose.yaml ]]; then
-  STEP=inspect-compose
-  if docker compose config >/dev/null 2>&1; then
-    COMPOSE_AVAILABLE=true
-    mapfile -t RUNNING_SERVICES < <(docker compose ps --services --status running 2>/dev/null | sed '/^[[:space:]]*$/d' || true)
-  fi
+STEP=inspect-compose
+# A failed status query is not evidence that services are stopped.
+if ! command -v docker >/dev/null 2>&1 || [[ ! -s compose.yaml ]] ||
+   ! timeout 30 docker compose version >/dev/null 2>&1 ||
+   ! timeout 30 docker compose config >/dev/null 2>&1; then
+  echo 'Cannot verify managed Compose configuration; refusing an unverified backup.' >&2
+  exit 1
 fi
+if ! running_services="$(timeout 30 docker compose ps --services --status running 2>"$COMPOSE_LOG")"; then
+  echo 'Cannot verify previously running services; refusing an unverified backup.' >&2
+  exit 1
+fi
+mapfile -t RUNNING_SERVICES < <(printf '%s\n' "$running_services" | sed '/^[[:space:]]*$/d')
+COMPOSE_AVAILABLE=true
 
 matrix_dumped=false
 honcho_dumped=false

@@ -336,30 +336,55 @@ for ncpu in (1, 2, 4, 8, 16, 32, 64):
             qualified += 1
 assert qualified >= 55
 
-# Test transactional Docker update rollback without touching Docker/WSL.
-updates = []
-def fake_run(args, cwd, timeout=12):
-    updates.append(args)
-    return 'ok'
-with patch.object(module, 'run', fake_run):
-    changed = module.perform(Path('/not-used'), services, base, goal)
-assert changed
-assert all(cmd[:2] == ['docker', 'update'] for cmd in updates)
+# Test actual transactional Docker update & rollback with a stateful engine.
+from copy import deepcopy
 
-updates.clear()
-def fail_second(args, cwd, timeout=12):
-    updates.append(args)
-    if len(updates) == 2:
-        raise RuntimeError('simulated Docker failure')
-    return 'ok'
-with patch.object(module, 'run', fail_second):
-    try:
-        module.perform(Path('/not-used'), services, base, goal)
-    except RuntimeError as exc:
-        assert 'rollback attempted' in str(exc)
-    else:
-        raise AssertionError('must propagate transaction failure')
-assert len(updates) >= 3 and updates[-1][:2] == ['docker', 'update']
+def transaction_fixture(*, fail_at=None, timeout_after_apply=False, swap_mode='finite'):
+    before = {k: {**v, 'id': 'id-'+k, 'memory_current_mib': int(usage[k]['charged_mem']),
+                  'swap': (v['mem'] * module.MIB * 2 if swap_mode == 'finite' else
+                           v['mem'] * module.MIB if swap_mode == 'none' else
+                           -1 if swap_mode == 'unlimited' else 0)} for k,v in base.items()}
+    live = deepcopy(before)
+    updates = []
+    def fake_run(args, cwd, timeout=12):
+        assert args[:2] == ['docker','update']
+        name = next(k for k,v in live.items() if v['id'] == args[-1])
+        updates.append(args)
+        fail = len(updates) == fail_at
+        if fail and not timeout_after_apply:
+            raise RuntimeError('simulated Docker failure')
+        if args[2] == '--memory':
+            memory = int(args[3][:-1]); swap = int(args[5][:-1]) if '--memory-swap' in args else live[name]['swap']
+            assert swap <= 0 or swap >= memory * module.MIB
+            if swap > 0:
+                assert swap - memory * module.MIB == before[name]['swap'] - before[name]['mem'] * module.MIB
+            live[name].update(mem=memory, swap=swap)
+        else:
+            live[name]['cpu'] = round(float(args[3])*1000)
+        if fail:
+            raise __import__('subprocess').TimeoutExpired(args,timeout)
+        return 'ok'
+    with patch.object(module,'run',fake_run), patch.object(module,'inspect_containers',side_effect=lambda *a: deepcopy(live)):
+        if fail_at:
+            try:
+                module.perform(Path('/not-used'),services,before,goal)
+            except RuntimeError as exc:
+                assert 'rollback attempted' in str(exc)
+            else:
+                raise AssertionError('must propagate transaction failure')
+            # Receiver rollback can intentionally fail closed if charge is too
+            # high; in this fixture all original caps have sufficient headroom.
+            assert module._same_limits(live,before), (live,before)
+        else:
+            assert module.perform(Path('/not-used'),services,before,goal)
+            assert module._same_limits(live,{k:{**before[k],**v} for k,v in module._transaction_target(before,goal).items()})
+    assert updates and all(cmd[:2] == ['docker','update'] for cmd in updates)
+    return updates
+
+for swap_mode in ('finite','none','unlimited','unset'):
+    transaction_fixture(swap_mode=swap_mode)
+transaction_fixture(fail_at=2)
+transaction_fixture(fail_at=2,timeout_after_apply=True)
 
 # Deterministic property sweeps: arbitrary pressures, uneven memory usage,
 # changing DirectML states, and differing live limits cannot manufacture CPU/RAM.
@@ -1317,3 +1342,124 @@ arch_source = (STACK / 'latticevale_arch.py').read_text()
 assert 'render.name).is_char_device()' in arch_source
 assert 'glob("renderD*") if p.is_char_device()' in arch_source
 print('v14.6.9 DirectML dedicated-GPU admission, WSL render-node verification and safe failure: PASS')
+
+# Actual Nov 30 resource-audit vector, with synthetic identities. The recorded
+# 198 MiB Redis target exceeded Docker's 160 MiB combined limit. Keep all
+# existing swap-only capacity unchanged and verify every mutation.
+AUDITED = {
+    'hermes': (1232,1024,850,850,1232,850,818),
+    'honcho-api': (480,384,150,150,480,150,434),
+    'honcho-db': (240,192,150,150,224,150,131),
+    'honcho-deriver': (320,256,150,150,320,150,257),
+    'honcho-redis': (80,64,100,100,198,100,76),
+    'ollama': (5936,5632,1350,1400,5936,1350,5825),
+    'qmd': (1072,1024,150,150,1040,150,70),
+    'qmd-indexer': (1088,1024,150,100,1024,150,568),
+    'searxng': (240,192,150,150,240,150,206),
+    'searxng-valkey': (80,64,100,100,80,100,28),
+    'synapse': (240,192,150,150,240,150,236),
+    'synapse-db': (208,160,150,150,208,150,137),
+}
+
+def ordinary_recovery_fixture(case):
+    expected={k:{'name':module.PAIRS[k],'mem':v[0],'floor':v[1],'cpu':v[2]} for k,v in AUDITED.items()}
+    state={'POLICY_FINGERPRINT':'audit','BUDGET_MIB':'11222','MEM_MIB':'12468','CPUS':'4',
+           'CPU_DOCKER_ENVELOPE_MILLI':'3600','CPU_DIRECTML_RESERVE_MILLI':'0','DIRECTML_SELECTED':'false'}
+    original={k:{'id':'id-'+k,'mem':v[0],'cpu':v[3],'swap':2*v[0]*module.MIB,
+                 'memory_current_mib':v[6],'up':0,'idle':0} for k,v in AUDITED.items()}
+    plan={k:{'mem':v[4],'cpu':v[5]} for k,v in AUDITED.items()}
+    new_plan=module._transaction_target(original,plan)
+    live=deepcopy(original); calls=[]
+    assert original['honcho-redis']['swap']==160*module.MIB
+    assert new_plan['honcho-redis']['swap']==278*module.MIB
+    assert sum(v['mem'] for v in original.values())==11216
+    assert sum(v['mem'] for v in plan.values())==11222
+    saved=deepcopy(original)
+    pending=deepcopy(new_plan)
+    record={'policyFingerprint':'audit','services':saved,'pending':pending,'lastSample':0}
+    if case in ('legacy','legacy-partial','withdrawn','legacy-too-small'):
+        for row in (*saved.values(),*pending.values()): row.pop('swap')
+        if case=='legacy-partial': live['qmd']['mem']=plan['qmd']['mem']
+        if case=='legacy-too-small':
+            live['qmd']['mem']=plan['qmd']['mem']; live['qmd']['swap']=live['qmd']['mem']*module.MIB
+        if case=='withdrawn': record['ordinaryRecovery']=True
+    if case in ('partial','high-charge','unsafe-both','interrupt'):
+        live['qmd'].update(new_plan['qmd'])
+    if case=='applied':
+        for k in live: live[k].update(new_plan[k])
+        # Rollback of the receiver may safely reduce it only when enough charge headroom exists.
+        live['honcho-redis']['memory_current_mib']=10
+    if case in ('high-charge','unsafe-both'):
+        live['honcho-redis'].update(new_plan['honcho-redis']);live['honcho-redis']['memory_current_mib']=76
+        if case=='unsafe-both':live['qmd-indexer']['memory_current_mib']=1020
+    if case=='replacement':
+        live['qmd-indexer']['id']='replacement-indexer';live['qmd-indexer']['cpu']=150
+        # Canonical replacement consumes the donor's 50m; Ollama must already
+        # be at its canonical cap in the saved vector for bounded recovery.
+        saved['ollama']['cpu']=1350;live['ollama']['cpu']=1350
+    if case=='drift': live['qmd']['cpu']=999
+    if case=='swap-drift': live['qmd']['swap']+=module.MIB
+    if case=='stale': record['policyFingerprint']='stale'
+    if case=='malformed': record['pending']={}
+    def inspect(*args): return deepcopy(live)
+    def compose(*args):return {k:{'name':e['name'],'memory':e['mem']*module.MIB,'cpu':e['cpu']*10**6} for k,e in expected.items()}
+    def run(args,cwd,timeout=18):
+        assert args[:2]==['docker','update']
+        k=next(k for k in live if live[k]['id']==args[-1]); calls.append(tuple(args))
+        if case=='failed-decision': raise RuntimeError('simulated refusal before mutation')
+        if args[2]=='--memory':
+            mem=int(args[3][:-1]);swap=int(args[5][:-1]) if '--memory-swap' in args else live[k]['swap']
+            assert swap>=mem*module.MIB or swap<=0
+            live[k].update(mem=mem,swap=swap)
+        else:live[k]['cpu']=round(float(args[3])*1000)
+        if case=='interrupt' and len(calls)==1:raise SystemExit('interrupted after Docker applied')
+        return ''
+    with tempfile.TemporaryDirectory() as td:
+        root=Path(td); store=root/'data/latticevale/resource-burst-state.json'
+        if case in ('transfer','failed-decision'):
+            record['pending']=None
+        module.write_json(store,record)
+        with (patch.object(module,'load_expected',return_value=(expected,state)),
+              patch.object(module,'inspect_containers',side_effect=inspect),
+              patch.object(module,'_static_compose_limits',side_effect=compose),
+              patch.object(module,'run',side_effect=run),
+              patch.object(module,'read_usage',return_value={k:{'mem':v['memory_current_mib'],'cpu_pct':1} for k,v in original.items()}),
+              patch.object(module,'pressure',return_value=0),
+              patch.object(module,'host_available_mib',return_value=4096),
+              patch.object(module,'host_cpu_load1',return_value=0),
+              patch.object(module,'plan',return_value=(plan,{k:{'up':0,'idle':0} for k in plan}))):
+            if case in ('transfer','failed-decision'):
+                try:module.run_once(root)
+                except RuntimeError:
+                    assert case=='failed-decision'
+                final=module.read_json(store)
+                if case=='transfer':
+                    assert final['pending'] is None and final['decisionHistory'][-1]['status']=='committed'
+                    assert live['honcho-redis']['mem']==198 and live['honcho-redis']['swap']==278*module.MIB
+                    assert sum(v['swap']-v['mem']*module.MIB for v in live.values())==sum(v['swap']-v['mem']*module.MIB for v in original.values())
+                else:
+                    assert final['pending'] is not None and not final.get('decisionHistory')
+                    assert module._same_limits(live,original)
+                    assert module.reconcile_static_limits(root)==0
+                return
+            before=store.read_bytes()
+            try:module.reconcile_static_limits(root)
+            except SystemExit:
+                assert case=='interrupt' and module.read_json(store)['pending'] is not None
+                assert module.reconcile_static_limits(root)==0
+            except RuntimeError:
+                assert case in ('unsafe-both','legacy-too-small','drift','swap-drift','stale','malformed'),case
+                assert store.read_bytes()==before and not calls,case
+                return
+            final=module.read_json(store)
+            assert final['pending'] is None and not final.get('ordinaryRecovery')
+            assert module.verify_snapshot(root)
+            if case in ('legacy','withdrawn','applied'):assert not calls
+            if case in ('applied','high-charge'):assert live['honcho-redis']['mem']==198 and live['honcho-redis']['swap']==278*module.MIB
+            if case=='legacy-partial':assert live['qmd']['swap']==original['qmd']['swap']
+            if case=='replacement':assert final['services']['qmd-indexer']['id']=='replacement-indexer'
+
+for case in ('transfer','failed-decision','legacy','legacy-partial','withdrawn','legacy-too-small',
+             'partial','applied','high-charge','unsafe-both','replacement','drift','swap-drift','malformed','stale','interrupt'):
+    ordinary_recovery_fixture(case)
+print('PASS exact audited 12-role swap conflict, committed decisions, ordinary pending recovery, replacement and interruption')

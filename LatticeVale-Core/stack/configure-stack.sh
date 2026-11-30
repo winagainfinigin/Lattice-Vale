@@ -219,7 +219,7 @@ local_ai_enabled() {
 gpu_acceleration_enabled() {
   # Schema <=22 did not persist this key; migration preserves the historical
   # GPU-enabled behavior unless the user explicitly opts out in schema 23.
-  jq -e '(.useGpuAcceleration // true) == true' install-options.json >/dev/null 2>&1
+  jq -e '(.useGpuAcceleration == null or .useGpuAcceleration == true)' install-options.json >/dev/null 2>&1
 }
 
 local_text_backend() {
@@ -727,7 +727,7 @@ resource_directml_selected() {
     return
   fi
   [[ -s install-options.json && ! -L install-options.json ]] || return 1
-  jq -e '((.honcho // false) or (.hermesLocalAI // false)) and ((.useGpuAcceleration // true) == true) and ((.localTextBackend // "ollama") == "directml")' install-options.json >/dev/null 2>&1
+  jq -e '((.honcho // false) or (.hermesLocalAI // false)) and ((.useGpuAcceleration == null or .useGpuAcceleration == true)) and ((.localTextBackend // "ollama") == "directml")' install-options.json >/dev/null 2>&1
 }
 
 resource_ollama_context_length() {

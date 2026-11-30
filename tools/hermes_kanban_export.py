@@ -13,9 +13,24 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Established from Hermes-Structure-Audit-20261121-035822.txt.
-DESKTOP = Path(os.environ.get("HERMES_REPORT_DESKTOP", "/mnt/c/Users/Brian/Desktop"))
-DEFAULT_OUTPUT = DESKTOP / "Hermes-Kanban-All-Cards.txt"
+def default_output():
+    configured = os.environ.get("HERMES_REPORT_DESKTOP")
+    if configured:
+        return Path(configured) / "Hermes-Kanban-All-Cards.txt"
+    try:
+        desktop = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Environment]::GetFolderPath('Desktop')"],
+            capture_output=True, text=True, encoding="utf-8", timeout=10, check=True).stdout.strip()
+        if not desktop or "\n" in desktop:
+            raise ValueError("Windows Desktop path unavailable")
+        linux_path = subprocess.run(["wslpath", "-u", desktop], capture_output=True,
+                                    text=True, timeout=10, check=True).stdout.strip()
+        if not linux_path or not Path(linux_path).is_absolute() or "\n" in linux_path:
+            raise ValueError("Windows Desktop conversion unavailable")
+        return Path(linux_path) / "Hermes-Kanban-All-Cards.txt"
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError("Cannot resolve Windows Desktop; supply --output or HERMES_REPORT_DESKTOP.") from exc
 TIMEOUT_SECONDS = 60
 
 CONTAINER_SCRIPT = r'''
@@ -157,13 +172,13 @@ print('[Docker] Export complete.', file=sys.stderr, flush=True)
 
 def main():
     parser = argparse.ArgumentParser(description='Read-only export of Hermes Kanban cards with conservative redaction by default.')
-    parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT, help='destination report path (default: Windows Desktop)')
+    parser.add_argument('--output', type=Path, help='destination report path (default: detected Windows Desktop)')
     parser.add_argument('--include-comments', action='store_true', help='include redacted comment bodies')
     parser.add_argument('--include-worker-errors', action='store_true', help='include redacted historical worker errors')
     parser.add_argument('--include-paths', action='store_true', help='include workspace and attachment paths')
     args = parser.parse_args()
-    output_path = args.output.expanduser().resolve()
-    print('[1/3] Checking validated Windows Desktop path...', flush=True)
+    output_path = (args.output if args.output is not None else default_output()).expanduser().resolve()
+    print('[1/3] Checking validated report destination...', flush=True)
     if not output_path.parent.is_dir():
         raise RuntimeError(f'Output directory unavailable: {output_path.parent}; no fallback path used.')
     if not shutil.which('docker'):

@@ -55,7 +55,7 @@ HONCHO_HOST_PORT="$(opt_port honchoLocalPort 8000)"
 WINDOWS_OLLAMA_BRIDGE_PORT="$(opt_port windowsOllamaBridgePort 11435)"
 DIRECTML_PORT="$(opt_port directmlPort 11436)"
 local_ai_enabled() { [[ "$(opt_bool honcho)" == true || "$(opt_bool hermesLocalAI)" == true ]]; }
-gpu_acceleration_enabled() { jq -e '(.useGpuAcceleration // true) == true' install-options.json >/dev/null 2>&1; }
+gpu_acceleration_enabled() { jq -e '(.useGpuAcceleration == null or .useGpuAcceleration == true)' install-options.json >/dev/null 2>&1; }
 local_text_backend() { local v; v="$(opt_text localTextBackend)"; [[ "$v" == ollama || "$v" == directml ]] || v=ollama; printf '%s' "$v"; }
 directml_fallback_policy() { local v; v="$(opt_text directmlFallbackPolicy)"; if [[ "$v" != managed && "$v" != windows-native && "$v" != none ]]; then if [[ "$(local_text_backend)" == directml ]]; then v="$(opt_text ollamaBackend)"; [[ "$v" == managed || "$v" == windows-native ]] || v=managed; else v=none; fi; fi; printf '%s' "$v"; }
 directml_text_enabled() { local_ai_enabled && gpu_acceleration_enabled && [[ "$(local_text_backend)" == directml ]]; }

@@ -35,21 +35,15 @@ def parse_compose_ps(text: str) -> list[dict[str, object]]:
     try:
         value = json.loads(text)
         rows = value if isinstance(value, list) else [value]
-        return [row for row in rows if isinstance(row, dict)]
     except ValueError:
-        rows = []
-        for line in text.splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
-        return rows
+        rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    if not rows or any(not isinstance(row, dict) for row in rows):
+        raise RuntimeError('Malformed or empty Compose status observation')
+    return rows
 
 
 def compose_rows(root: Path) -> list[dict[str, object]]:
-    proc = command(['docker', 'compose', 'ps', '--format', 'json'], cwd=root, timeout=30)
+    proc = command(['docker', 'compose', 'ps', '--all', '--format', 'json'], cwd=root, timeout=30)
     if proc.returncode:
         raise RuntimeError('Compose service status could not be read')
     rows = parse_compose_ps(proc.stdout)
@@ -58,8 +52,8 @@ def compose_rows(root: Path) -> list[dict[str, object]]:
     return rows
 
 
-def compose_status(root: Path) -> tuple[int, int, int]:
-    rows = compose_rows(root)
+def compose_status(root: Path, rows=None) -> tuple[int, int, int]:
+    rows = compose_rows(root) if rows is None else rows
     unhealthy = 0
     known = 0
     for row in rows:
@@ -68,7 +62,7 @@ def compose_status(root: Path) -> tuple[int, int, int]:
             known += 1
         state = str(row.get('State') or row.get('Status') or '').lower()
         health = str(row.get('Health') or '').lower()
-        if any(bad in state for bad in ('exited', 'dead', 'paused', 'restarting')) or health in ('unhealthy', 'starting-failed'):
+        if state != 'running' or health not in ('', 'healthy'):
             unhealthy += 1
     return len(rows), unhealthy, known
 
@@ -151,9 +145,11 @@ def observe_transfers(before: dict[str, object], after: dict[str, object]) -> di
             if isinstance(x, dict) and isinstance(x.get('sampledAt'), (int, float))
             and (old_at is None or x['sampledAt'] > old_at)]
     rows.sort(key=lambda x: x['sampledAt'])
+    rows = [row for row in rows if row.get('status') == 'committed']
     changed = set()
     borrowed = set()
     repaid = set()
+    outstanding = {}
     for row in rows:
         for service, values in (row.get('services') or {}).items():
             if not isinstance(values, dict):
@@ -161,14 +157,26 @@ def observe_transfers(before: dict[str, object], after: dict[str, object]) -> di
             for field in ('cpuMilli', 'memoryMiB'):
                 pair = values.get(field) or {}
                 old, new = pair.get('before'), pair.get('after')
-                if type(old) is not int or type(new) is not int or old == new:
-                    continue
+                baseline = (values.get('canonicalLimits') or {}).get(field)
+                identity = (row.get('policyFingerprint'), values.get('containerId'), baseline)
                 key = (service, field)
-                changed.add(key)
-                if new > old:
+                if type(old) is not int or type(new) is not int or type(baseline) is not int or not all(identity):
+                    outstanding.pop(key, None)
+                    continue
+                prior = outstanding.get(key)
+                if prior != (identity, old):
+                    outstanding.pop(key, None)
+                if old != new:
+                    changed.add(key)
+                if new > max(old, baseline):
                     borrowed.add(key)
-                elif key in borrowed:
+                    outstanding[key] = (identity, new)
+                elif key in outstanding and new < old:
                     repaid.add(key)
+                    if new <= baseline:
+                        outstanding.pop(key, None)
+                    else:
+                        outstanding[key] = (identity, new)
     return {
         'freshControllerSamples': len(rows),
         'changedServicesAndResources': [f'{name}:{field}' for name, field in sorted(changed)],
@@ -200,7 +208,15 @@ def qualify(root: Path, duration: int, report: dict[str, object], *, exercise_he
     report['failedStep'] = 'initial-verification'
     initial_verify = command(['./manage.sh', 'verify'], cwd=root, timeout=600)
     report['initialVerifyExitCode'] = initial_verify.returncode
-    initial_count, initial_unhealthy, _ = compose_status(root)
+    initial_rows = compose_rows(root)
+    initial_count, initial_unhealthy, _ = compose_status(root, initial_rows)
+    roster = {(str(row.get('Service') or ''), str(row.get('ID') or '')) for row in initial_rows}
+    declared = command(['docker', 'compose', 'config', '--services'], cwd=root, timeout=30)
+    expected_services = set(declared.stdout.split())
+    if declared.returncode or not expected_services or expected_services != {name for name, _ in roster}:
+        raise RuntimeError('Initial Compose observation omitted or added a configured service')
+    if len(roster) != initial_count or any(not name or not ident for name, ident in roster):
+        raise RuntimeError('Initial Compose roster is incomplete')
     report['initialServiceCount'] = initial_count
     report['initialUnhealthyServiceCount'] = initial_unhealthy
     report['passCriteria']['initialVerifySucceeded'] = initial_verify.returncode == 0
@@ -249,10 +265,12 @@ def qualify(root: Path, duration: int, report: dict[str, object], *, exercise_he
                                         'status': 'started-bounded-in-container'}
         deadline = time.monotonic() + duration
         while time.monotonic() < deadline:
-            count, unhealthy, _known = compose_status(root)
+            rows = compose_rows(root)
+            count, unhealthy, _known = compose_status(root, rows)
             service_samples += 1
             unhealthy_samples += unhealthy
-            if count != initial_count or unhealthy:
+            if (count != initial_count or unhealthy or load.poll() is not None or
+                {(str(row.get('Service') or ''), str(row.get('ID') or '')) for row in rows} != roster):
                 interrupted = True
                 break
             for path, values in (('/proc/pressure/cpu', cpu_psi),
@@ -306,11 +324,14 @@ def qualify(root: Path, duration: int, report: dict[str, object], *, exercise_he
     report['resourceRedistribution'] = observe_transfers(before_resource, after_resource)
     # Seeing no transfer is NOT a qualification PASS: it may simply mean no donor
     # was available, no managed load crossed thresholds, or the timer was inactive.
-    report['passCriteria']['stableServiceCountAndHealth'] = not interrupted
+    stable = not interrupted and service_samples > 0
+    report['passCriteria']['stableServiceCountAndHealth'] = stable
     report['failedStep'] = 'final-verification'
     final_verify = command(['./manage.sh', 'verify'], cwd=root, timeout=600)
     report['finalVerifyExitCode'] = final_verify.returncode
-    final_count, final_unhealthy, known_services = compose_status(root)
+    final_rows = compose_rows(root)
+    final_count, final_unhealthy, known_services = compose_status(root, final_rows)
+    stable = stable and final_count == initial_count and {(str(row.get('Service') or ''), str(row.get('ID') or '')) for row in final_rows} == roster
     report.update({
         'finalServiceCount': final_count,
         'knownLatticeValeServiceCount': known_services,
@@ -320,13 +341,13 @@ def qualify(root: Path, duration: int, report: dict[str, object], *, exercise_he
     report['passCriteria'] = {
         'initialVerifySucceeded': True,
         'initialServicesHealthy': initial_unhealthy == 0,
-        'stableServiceCountAndHealth': not interrupted,
+        'stableServiceCountAndHealth': stable,
         'finalVerifySucceeded': final_verify.returncode == 0,
         'finalServicesHealthy': final_unhealthy == 0,
         'pressureAndWatchdog': 'observed-not-judged',
     }
     # Preserve original verdict logic; no pressure thresholds are invented.
-    if not interrupted and final_verify.returncode == 0 and final_unhealthy == 0:
+    if stable and final_verify.returncode == 0 and final_unhealthy == 0:
         report['result'] = 'pass'
         report['failedStep'] = None
 

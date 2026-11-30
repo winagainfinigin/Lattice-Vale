@@ -61,7 +61,7 @@ for text in (
 assert './manage.sh' not in '\n'.join(line for line in backup_text.splitlines() if not line.lstrip().startswith('#'))
 
 
-def make_fake_docker(bin_dir: Path, fail_dump=False, services=('synapse-db','honcho-db','hermes')):
+def make_fake_docker(bin_dir: Path, fail_dump=False, services=('synapse-db','honcho-db','hermes'), fail_discovery=False):
     # The production installer invokes this helper as WSL root. Fixture PATH supplies
     # a minimal id shim so the bundle-owned root-only contract can be tested without
     # requiring privileged GitHub runners.
@@ -77,6 +77,7 @@ def make_fake_docker(bin_dir: Path, fail_dump=False, services=('synapse-db','hon
         if [[ "${{1:-}}" == compose && "${{2:-}}" == version ]]; then exit 0; fi
         if [[ "${{1:-}}" == compose && "${{2:-}}" == config ]]; then exit 0; fi
         if [[ "${{1:-}}" == compose && "${{2:-}}" == ps && "${{3:-}}" == --services ]]; then
+          if [[ {str(fail_discovery).lower()} == true ]]; then exit 19; fi
           printf '{service_output}'
           exit 0
         fi
@@ -167,3 +168,14 @@ with tempfile.TemporaryDirectory(prefix='lv-preflight-space-') as td:
     assert 'Insufficient backup destination free space' in failed.stderr, failed.stderr
     assert 'compose stop' not in log.read_text()
 print('PASS backup preflight fails before Compose stop on insufficient destination free space')
+
+with tempfile.TemporaryDirectory(prefix='lv-discovery-failure-') as td:
+    td=Path(td); stack=td/'hermes-stack'; bindir=td/'bin'; bindir.mkdir(); stack.mkdir()
+    (stack/'compose.yaml').write_text('services: {}\n')
+    log=td/'docker.log'; make_fake_docker(bindir,fail_discovery=True)
+    env=dict(os.environ,PATH=f"{bindir}:{os.environ['PATH']}",FAKE_DOCKER_LOG=str(log))
+    result=subprocess.run(['bash',str(backup),str(stack)],capture_output=True,text=True,env=env,timeout=30)
+    assert result.returncode!=0 and 'Cannot verify previously running services' in result.stderr
+    assert 'PREUPDATE_BACKUP_OK' not in result.stdout and not list((stack/'backups').iterdir())
+    assert 'compose stop' not in log.read_text() and 'compose exec' not in log.read_text()
+print('PASS failed service discovery cannot publish a verified backup')

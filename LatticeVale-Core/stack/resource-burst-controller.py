@@ -380,11 +380,12 @@ def inspect_containers(root, expected):
             raise RuntimeError(f'{service} ownership does not match the LatticeVale Compose stack')
         hc = obj['HostConfig']
         mem, nano = int(hc.get('Memory') or 0), int(hc.get('NanoCpus') or 0)
-        if mem <= 0 or nano <= 0:
-            raise RuntimeError(f'{service} has missing Docker resource ceilings')
+        if mem <= 0 or nano <= 0 or mem % MIB or nano % 10**6:
+            raise RuntimeError(f'{service} has missing or noncanonical Docker resource ceilings')
         pid = int(obj.get('State', {}).get('Pid') or 0)
         counters = cgroup_event_counters(pid) if pid > 0 else {}
         result[service] = {'id': obj['Id'], 'mem': mem // MIB, 'cpu': nano // 10**6,
+                           'swap': int(hc.get('MemorySwap') or 0),
                            'oom': bool(obj['State'].get('OOMKilled', False)), **counters}
     return result
 
@@ -414,7 +415,8 @@ def safe_state(root, expected, state, actual):
         for name, item in expected.items():
             saved = record['services'][name]
             if (saved.get('id') != actual[name]['id'] or
-                saved.get('mem') != actual[name]['mem'] or saved.get('cpu') != actual[name]['cpu']):
+                saved.get('mem') != actual[name]['mem'] or saved.get('cpu') != actual[name]['cpu'] or
+                ('swap' in saved and saved['swap'] != actual[name].get('swap'))):
                 matching = False
                 break
     if record.get('pending') is not None and record.get('policyFingerprint') == state['POLICY_FINGERPRINT']:
@@ -428,8 +430,8 @@ def safe_state(root, expected, state, actual):
             for metric in ('mem', 'cpu'):
                 if actual[k][metric] not in (previous[k].get(metric), planned[k].get(metric)):
                     raise RuntimeError('live limits changed independently during controller transaction')
-        # Resume from a crash only by returning to canonical safe limits.
-        # restore_pending is performed in run_once after this has been validated.
+        # Read-only verification must reject unfinished transactions. The
+        # mutating entry points recover the verified journal under the lock.
         record['_requires_restore'] = True
         return record
     if not matching:
@@ -806,6 +808,8 @@ def decision_report(expected, actual, usage, target, *, policy_fingerprint,
         else:
             mem_reason = 'no-change'
         services[name] = {
+            'containerId': old.get('id'),
+            'canonicalLimits': {'cpuMilli': int(expected[name]['cpu']), 'memoryMiB': int(expected[name]['mem'])},
             'cpuMilli': {'before': int(old['cpu']), 'after': int(new['cpu']), 'reason': cpu_reason},
             'memoryMiB': {'before': int(old['mem']), 'after': int(new['mem']), 'reason': mem_reason},
             'diagnosticReasonCodes': (trace or {}).get(name, {}),
@@ -828,39 +832,186 @@ def decision_report(expected, actual, usage, target, *, policy_fingerprint,
             metrics[key] = value
     return {
         'sampledAt': int(sampled_at),
+        'status': 'planned',
         'policyFingerprint': str(policy_fingerprint)[:64],
         'host': metrics,
         'services': services,
     }
 
 
-def perform(root, expected, before, target):
-    # Decreases first, increases second: aggregate caps never transiently exceed
-    # the conserved envelope. Save a rollback journal in the caller afterward.
-    changes = []
+def _transaction_target(before, target):
+    """Keep the existing swap-only allowance, including zero and unlimited swap."""
+    result = {}
+    for name, live in before.items():
+        goal = {m: target[name][m] for m in ('mem', 'cpu')}
+        swap = live['swap']
+        if swap < -1 or (swap > 0 and swap < live['mem'] * MIB):
+            raise RuntimeError(f'{name}: inconsistent Docker memory+swap ceiling')
+        goal['swap'] = (swap + (goal['mem'] - live['mem']) * MIB if swap > 0 else swap)
+        result[name] = goal
+    return result
+
+
+def _same_limits(actual, expected):
+    return set(actual) == set(expected) and all(
+        actual[k]['id'] == expected[k]['id'] and
+        all(actual[k][m] == expected[k][m] for m in ('mem', 'cpu', 'swap')) for k in expected)
+
+
+def perform(root, expected, before, target, *, legacy_fixed_swap=False):
+    """Apply exact owned resource changes, or retain the journal for recovery."""
+    goal = _transaction_target(before, target)
+    if legacy_fixed_swap:
+        for k in expected:
+            # Old controllers changed only RAM. Their journal does not prove
+            # a historical swap-only allowance; preserve the inspected total.
+            goal[k]['swap'] = before[k]['swap']
+            if goal[k]['swap'] > 0 and goal[k]['mem'] * MIB > goal[k]['swap']:
+                raise RuntimeError(f'{k}: legacy rollback would exceed the verified combined ceiling')
+    if any('swap' in target[k] and target[k]['swap'] != goal[k]['swap'] for k in expected):
+        raise RuntimeError('journal would change the verified swap-only allowance')
+    live = {k: dict(v) for k, v in before.items()}
+    operations = [(k, m) for m in ('mem', 'cpu') for direction in (-1, 1) for k in sorted(expected)
+                  if (goal[k][m] - before[k][m]) * direction > 0]
+
+    def apply(k, metric, desired):
+        now = inspect_containers(root, expected)
+        if not _same_limits(now, live):
+            raise RuntimeError('concurrent container/resource change during transaction')
+        if metric == 'mem':
+            assert_safe_memory_reductions(now, {k: desired})
+            args = ['--memory', f"{desired['mem']}m"]
+            if desired['swap'] > 0:
+                args.extend(['--memory-swap', f"{desired['swap']}b"])
+        else:
+            args = ['--cpus', f"{desired['cpu'] / 1000:.3f}"]
+        run(['docker', 'update', *args, now[k]['id']], root, timeout=18)
+        live[k][metric] = desired[metric]
+        if metric == 'mem':
+            live[k]['swap'] = desired['swap']
+        if not _same_limits(inspect_containers(root, expected), live):
+            raise RuntimeError(f'{k}: Docker resource update not verified')
+
     try:
-        for metric in ('mem', 'cpu'):
-            for direction in (-1, 1):
-                for service in sorted(expected):
-                    old, new = before[service][metric], target[service][metric]
-                    if (new - old) * direction <= 0:
-                        continue
-                    arg = f'{new}m' if metric == 'mem' else f'{new / 1000:.3f}'
-                    flag = '--memory' if metric == 'mem' else '--cpus'
-                    run(['docker', 'update', flag, arg, expected[service]['name']], root, timeout=18)
-                    changes.append((service, metric, old))
-    except (RuntimeError, subprocess.TimeoutExpired) as exc:
-        for service, metric, old in reversed(changes):
-            arg = f'{old}m' if metric == 'mem' else f'{old / 1000:.3f}'
-            try:
-                run(['docker', 'update', '--memory' if metric == 'mem' else '--cpus', arg,
-                     expected[service]['name']], root, timeout=18)
-            except Exception:
-                pass
+        for k, metric in operations:
+            apply(k, metric, goal[k])
+    except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        # A timeout can follow a successful mutation. Reinspect and only roll
+        # back the exact old/new states; never guess or expand donors after an
+        # unverified receiver rollback.
+        try:
+            observed = inspect_containers(root, expected)
+            for k in expected:
+                old, new, now = before[k], goal[k], observed[k]
+                if (now['id'] != old['id'] or now['cpu'] not in (old['cpu'], new['cpu']) or
+                    (now['mem'], now['swap']) not in ((old['mem'], old['swap']), (new['mem'], new['swap']))):
+                    raise RuntimeError('unexplained live resource drift')
+            live = {k: dict(v) for k,v in observed.items()}
+            for k, metric in reversed(operations):
+                if live[k][metric] != before[k][metric]:
+                    apply(k, metric, before[k])
+        except Exception:
+            pass  # durable pending journal remains; no further unsafe writes
         raise RuntimeError(f'borrow/rebalance failed; rollback attempted: {exc}') from exc
-    return bool(changes)
+    return bool(operations)
 
 
+def recover_pending_transaction(root, expected, state, actual, record):
+    """Recover an ordinary interrupted transaction to a verified bounded vector.
+
+    Legacy journals have no swap field; do not replay their failed target.
+    Replaced containers are admitted only at their canonical limits. Preserve
+    the original journal until a complete, verified rollback is possible.
+    """
+    old, pending = record.get('services'), record.get('pending')
+    if (record.get('policyFingerprint') != state['POLICY_FINGERPRINT'] or
+        not isinstance(old, dict) or not isinstance(pending, dict) or
+        set(old) != set(expected) or set(pending) != set(expected) or set(actual) != set(expected)):
+        raise RuntimeError('incomplete burst-controller transaction: pending journal has mismatched topology or policy')
+    if not override_eligible(root):
+        raise RuntimeError('pending controller transaction has resource-affecting override')
+    target = {}
+    replacements = []
+    legacy = all('swap' not in v for v in old.values() if isinstance(v, dict))
+    if not legacy and any(not isinstance(v, dict) or type(v.get('swap')) is not int for v in (*old.values(), *pending.values())):
+        raise RuntimeError('pending transaction has incomplete swap journal')
+    if len({v['id'] for v in actual.values()}) != len(expected):
+        raise RuntimeError('duplicate Docker identities in pending transaction')
+    for k, cfg in expected.items():
+        prev, planned, now = old[k], pending[k], actual[k]
+        if (not isinstance(prev, dict) or not isinstance(planned, dict) or not prev.get('id') or
+            any(type(v.get(m)) is not int for v in (prev, planned) for m in ('mem','cpu')) or
+            any(v['mem'] < cfg['floor'] or v['cpu'] < 50 for v in (prev,planned))):
+            raise RuntimeError(f'{k}: invalid pending controller transaction')
+        if now['id'] != prev['id']:
+            if now['mem'] != cfg['mem'] or now['cpu'] != cfg['cpu']:
+                raise RuntimeError(f'{k}: pending transaction replacement is not canonical')
+            replacements.append(k)
+        else:
+            if any(now[m] not in (prev[m],planned[m]) for m in ('mem','cpu')):
+                raise RuntimeError(f'{k}: independent drift during pending transaction')
+            if 'swap' in prev and 'swap' in planned and (now['mem'],now['swap']) not in (
+                    (prev['mem'],prev['swap']), (planned['mem'],planned['swap'])):
+                raise RuntimeError(f'{k}: independent swap drift during pending transaction')
+        target[k] = {m: (now if k in replacements else prev)[m] for m in ('mem','cpu')}
+    if replacements:
+        desired = _static_compose_limits(root, expected)
+        if any(desired[k]['memory'] != expected[k]['mem'] * MIB or
+               desired[k]['cpu'] != expected[k]['cpu'] * 10**6 for k in expected):
+            raise RuntimeError('effective Compose is not canonical during pending recovery')
+    if record.get('ordinaryRecovery') and any(actual[k][m] != target[k][m] for k in expected for m in ('mem','cpu')):
+        # A withdrawn hotfix used this marker for a potentially partial prior
+        # vector. Accept it only as an already live, bounded state, never replay it.
+        raise RuntimeError('withdrawn recovery journal requires an exact live bounded prior vector')
+    # Prefer the previous verified vector. If the entire intended allocation
+    # is already applied, keep it rather than reduce a busy new receiver. A
+    # partially applied *new* journal can finish only when rollback is unsafe
+    # and the exact intended vector is safe and bounded. Never replay the
+    # failed target of a partially applied legacy/withdrawn transaction.
+    intended = {k: {m: (actual[k] if k in replacements else pending[k])[m]
+                    for m in ('mem','cpu')} for k in expected}
+    complete = all(actual[k][m] == intended[k][m] for k in expected for m in ('mem','cpu'))
+    def checked(candidate, planned=False):
+        if sum(x['mem'] for x in candidate.values()) > int(state['BUDGET_MIB']):
+            raise RuntimeError('pending recovery exceeds canonical memory budget')
+        if sum(x['cpu'] for x in candidate.values()) > _replacement_cpu_envelope(state, record):
+            raise RuntimeError('pending recovery exceeds verified CPU envelope')
+        assert_safe_memory_reductions(actual, candidate)
+        goal = _transaction_target(actual, candidate)
+        for k in expected:
+            if legacy:
+                goal[k]['swap'] = actual[k]['swap']
+                if goal[k]['swap'] > 0 and goal[k]['mem']*MIB > goal[k]['swap']:
+                    raise RuntimeError(f'{k}: legacy recovery would exceed the verified combined ceiling')
+            elif k not in replacements and goal[k]['swap'] != (pending if planned else old)[k]['swap']:
+                raise RuntimeError(f'{k}: cannot prove journaled swap policy')
+        return goal
+    if complete and not record.get('ordinaryRecovery'):
+        try:
+            goal = checked(intended, planned=True)
+        except RuntimeError:
+            goal = checked(target)
+    else:
+        try:
+            goal = checked(target)
+        except RuntimeError:
+            if legacy or record.get('ordinaryRecovery'):
+                raise
+            goal = checked(intended, planned=True)
+    # Keep old/pending journal while recovery operates. Another interruption
+    # leaves only an old/new mixture (or a verified canonical replacement).
+    perform(root, expected, actual, goal, legacy_fixed_swap=legacy)
+    final = inspect_containers(root, expected)
+    if not _same_limits(final, {k: {**actual[k], **goal[k]} for k in expected}):
+        raise RuntimeError('pending rollback did not converge')
+    record['services'] = {k:{**final[k], 'up':0, 'idle':0} for k in expected}
+    record['pending'] = None
+    record.pop('ordinaryRecovery', None)
+    record.pop('_requires_restore', None)
+    record['lastSample'] = 0
+    record['lastUpdate'] = time.time()
+    write_json(root / 'data/latticevale/resource-burst-state.json', record)
+    return record
 
 
 def _replacement_budget_plan(expected, state, actual, saved, replacements):
@@ -1061,7 +1212,7 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
             sum(final[k]['cpu'] for k in expected) > _replacement_cpu_envelope(state, record)):
             raise RuntimeError('recovery did not satisfy canonical resource envelopes')
         for name in expected:
-            record['services'][name].update({k: final[name][k] for k in ('id', 'mem', 'cpu')})
+            record['services'][name].update({k: final[name][k] for k in ('id', 'mem', 'cpu', 'swap') if k in final[name]})
         record['pending'] = None
         record.pop('rebindBudgetRecovery', None)
         record['lastUpdate'] = time.time()
@@ -1148,7 +1299,8 @@ def reconcile_verified_replacements(root, expected, state, actual):
                     type(live.get(metric)) is not int or live[metric] <= 0):
                 raise RuntimeError(f'{name}: malformed live or saved {metric} limit')
         if live['id'] == old['id']:
-            if any(live[metric] != old[metric] for metric in ('mem', 'cpu')):
+            if (any(live[metric] != old[metric] for metric in ('mem', 'cpu')) or
+                ('swap' in old and live.get('swap') != old['swap'])):
                 raise RuntimeError(f'{name}: unchanged container has unexplained resource drift')
         else:
             if live['mem'] != baseline['mem'] or live['cpu'] != baseline['cpu']:
@@ -1224,7 +1376,7 @@ def assert_safe_memory_reductions(actual, target):
             raise RuntimeError(f'{name}: cannot safely restore lower memory ceiling without cgroup headroom')
 
 
-def run_once(root, restore=False):
+def run_once(root, restore=False, *, prepare_repair=False):
     # A lock prevents timer/repair runs from racing the policy snapshot or Docker.
     lockpath = root / 'data/latticevale/resource-burst.lock'
     lockpath.parent.mkdir(parents=True, exist_ok=True)
@@ -1232,11 +1384,20 @@ def run_once(root, restore=False):
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if restore:
+                raise RuntimeError('resource controller owns live limits; retry repair later')
             print('burst controller already running; next scheduled check will retry')
             return 0
         expected, state = load_expected(root, allow_override=restore)
         actual = inspect_containers(root, expected)
-        if not restore or read_json(root / 'data/latticevale/resource-burst-state.json', {}).get('rebindBudgetRecovery') is not None:
+        record = read_json(root / 'data/latticevale/resource-burst-state.json', {})
+        if (isinstance(record, dict) and record.get('policyFingerprint') == state['POLICY_FINGERPRINT'] and
+            record.get('pending') is not None and record.get('rebindBudgetRecovery') is None):
+            record = recover_pending_transaction(root, expected, state, actual, record)
+            if not restore or prepare_repair:
+                return 0
+            actual = inspect_containers(root, expected)
+        if not restore or (isinstance(record, dict) and record.get('rebindBudgetRecovery') is not None):
             # A verified replacement must not invalidate other active leases.
             # --restore intentionally has different, canonical-reset semantics.
             replacements = reconcile_verified_replacements(root, expected, state, actual)
@@ -1245,26 +1406,28 @@ def run_once(root, restore=False):
                 # Never pass an outdated pre-recovery inspection to safe_state.
                 actual = inspect_containers(root, expected)
                 print('Rebound canonical replacement(s): ' + ', '.join(replacements))
+                if prepare_repair:
+                    verify_snapshot(root)
+                    return 0
         snapshot = safe_state(root, expected, state, actual)
-        if snapshot.pop('_requires_restore', False):
-            safe_baseline = {k: {'mem': expected[k]['mem'], 'cpu': expected[k]['cpu']} for k in expected}
-            assert_safe_memory_reductions(actual, safe_baseline)
-            write_json(root / 'data/latticevale/resource-burst-state.json', snapshot)
-            perform(root, expected, actual, safe_baseline)
-            actual = inspect_containers(root, expected)
-            snapshot['pending'] = None
-            snapshot['services'] = {k: {**actual[k], 'up': 0, 'idle': 0} for k in expected}
-            snapshot['lastUpdate'] = time.time()
-            write_json(root / 'data/latticevale/resource-burst-state.json', snapshot)
+        if snapshot.get('_requires_restore'):
+            raise RuntimeError('pending controller transaction changed while being recovered')
         if restore:
+            if not override_eligible(root):
+                raise RuntimeError('resource-affecting override prevents dynamic resource restoration')
             target = {k: {'mem': e['mem'], 'cpu': e['cpu']} for k, e in expected.items()}
             assert_safe_memory_reductions(actual, target)
+            target = _transaction_target(actual, target)
+            snapshot['services'] = {k: {**snapshot['services'][k], **actual[k]} for k in expected}
             snapshot['pending'] = target
             write_json(root / 'data/latticevale/resource-burst-state.json', snapshot)
             if perform(root, expected, actual, target):
                 print('Restored canonical Compose resource limits before repair')
             snapshot['pending'] = None
-            snapshot['services'] = {k: {**actual[k], **target[k], 'up': 0, 'idle': 0} for k in expected}
+            final = inspect_containers(root, expected)
+            if not _same_limits(final, {k: {**actual[k], **target[k]} for k in expected}):
+                raise RuntimeError('canonical resource restoration not verified')
+            snapshot['services'] = {k: {**final[k], 'up': 0, 'idle': 0} for k in expected}
             snapshot['lastUpdate'] = time.time()
         else:
             usage = read_usage(root, expected)
@@ -1323,13 +1486,20 @@ def run_once(root, restore=False):
             history = snapshot.get('decisionHistory')
             if not isinstance(history, list):
                 history = []
+            target = _transaction_target(actual, target)
+            snapshot['services'] = {k: {**snapshot['services'][k], **actual[k]} for k in expected}
+            if any(actual[k][m] != target[k][m] for k in expected for m in ('mem','cpu')):
+                snapshot['pending'] = target
+                write_json(root / 'data/latticevale/resource-burst-state.json', snapshot)
+            changes = perform(root, expected, actual, target)
+            final = inspect_containers(root, expected)
+            if not _same_limits(final, {k: {**actual[k], **target[k]} for k in expected}):
+                raise RuntimeError('resource decision not verified')
+            sample_report['status'] = 'committed'
             history.append(sample_report)
             snapshot['decisionHistory'] = history[-24:]
-            snapshot['pending'] = target
-            write_json(root / 'data/latticevale/resource-burst-state.json', snapshot)
-            changes = perform(root, expected, actual, target)
             snapshot['pending'] = None
-            snapshot['services'] = {k: {**actual[k], **target[k], **counters[k]} for k in expected}
+            snapshot['services'] = {k: {**final[k], **counters[k]} for k in expected}
             if changes:
                 snapshot['lastUpdate'] = time.time()
                 print(f'Adjusted bounded resource pool; RAM={sum(x["mem"] for x in target.values())}MiB; CPU={sum(x["cpu"] for x in target.values())}m')
@@ -1476,8 +1646,17 @@ def reconcile_static_limits(root):
                 print('Preserved verified dynamic leases; rebound canonical replacement(s): ' + ', '.join(replacements))
                 return 0
         snapshot = read_json(root / 'data/latticevale/resource-burst-state.json', {})
-        if isinstance(snapshot, dict) and snapshot.get('policyFingerprint') == state['POLICY_FINGERPRINT'] and snapshot.get('pending') is not None:
-            raise RuntimeError('incomplete burst-controller transaction; refusing to overwrite pending changes')
+        if isinstance(snapshot, dict) and snapshot.get('pending') is not None:
+            if snapshot.get('policyFingerprint') != state['POLICY_FINGERPRINT']:
+                raise RuntimeError('pending transaction fingerprint mismatch; refusing static overwrite')
+            if (not isinstance(snapshot.get('services'), dict) or not isinstance(snapshot.get('pending'), dict) or
+                set(snapshot['services']) != set(managed) or set(snapshot['pending']) != set(managed)):
+                raise RuntimeError('incomplete burst-controller transaction: pending journal has mismatched topology')
+            live = inspect_containers(root, managed)
+            recover_pending_transaction(root, managed, state, live, snapshot)
+            verify_snapshot(root)
+            print('Verified pending resource transaction recovery; preserving live leases')
+            return 0
         desired = _static_compose_limits(root, managed)
         current = _static_live_limits(root, desired)
         target_changes = [(k, metric, current[k][metric], desired[k][metric])
@@ -1549,7 +1728,8 @@ def explain_resources(root, as_json=False):
         raise RuntimeError('incomplete controller transaction; explanations require verified stable state')
     usage = read_usage(root, expected)
     history = saved.get('decisionHistory') or []
-    recent = history[-1] if history else None
+    committed = [row for row in history if isinstance(row, dict) and row.get('status') == 'committed']
+    recent = committed[-1] if committed else None
     if recent and recent.get('policyFingerprint') != state['POLICY_FINGERPRINT'][:64]:
         recent = None
     sampled = recent.get('sampledAt') if recent else None
@@ -1664,7 +1844,7 @@ def main():
             try:
                 verify_snapshot(root)
             except (RuntimeError, ValueError, OSError):
-                return run_once(root, restore=True)
+                return run_once(root, restore=True, prepare_repair=True)
             print('Existing verified bounded resource leases preserved during repair')
             return 0
         if a.reconcile_static:

@@ -19,7 +19,7 @@ service_name=latticevale-directml-gateway.service
 opt_text() { jq -r ".${1} // empty" install-options.json; }
 opt_port() { local key="$1" default="$2" v; v="$(jq -r --arg k "$key" --argjson d "$default" '.[$k] // $d' install-options.json)"; [[ "$v" =~ ^[0-9]+$ && "$v" -ge 1 && "$v" -le 65535 ]] || v="$default"; printf '%s' "$v"; }
 local_text_backend() { local v; v="$(opt_text localTextBackend)"; [[ "$v" == ollama || "$v" == directml ]] || v=ollama; printf '%s' "$v"; }
-gpu_acceleration_enabled() { jq -e '(.useGpuAcceleration // true) == true' install-options.json >/dev/null 2>&1; }
+gpu_acceleration_enabled() { jq -e '(.useGpuAcceleration == null or .useGpuAcceleration == true)' install-options.json >/dev/null 2>&1; }
 directml_fallback_policy() {
   local v b
   v="$(opt_text directmlFallbackPolicy)"

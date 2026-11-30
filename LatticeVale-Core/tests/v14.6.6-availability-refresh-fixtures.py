@@ -128,3 +128,33 @@ with tempfile.TemporaryDirectory(prefix='lv-image-audit-') as tmp:
     assert audit_mod.recorded_floating_image_digests(Path(tmp)/'not-present') == []
 
 print('v14.6.6 conditional managed-update fixtures: PASS')
+
+# Real selected-channel check: a matching ROCm digest is current; explicit
+# CPU fallback takes precedence over the requested AMD mode.
+with patch.object(mod,'command',side_effect=current_cmd):
+    options={'honcho':True,'ollamaBackend':'managed','ollamaAcceleration':'amd'}
+    images={'OLLAMA_IMAGE':'ollama/ollama:rocm','LATTICEVALE_OLLAMA_IMAGE_AUTO':'ollama/ollama:rocm','LATTICEVALE_OLLAMA_ACCELERATION':'amd'}
+    assert mod.image_updates(images,options)==([],[])
+    images.update(OLLAMA_IMAGE='ollama/ollama:latest',LATTICEVALE_OLLAMA_IMAGE_AUTO='ollama/ollama:latest',LATTICEVALE_OLLAMA_ACCELERATION='cpu')
+    assert mod.image_updates(images,options)==([],[])
+    images.update(OLLAMA_IMAGE='private.invalid/custom:1')
+    assert mod.image_updates(images,options)==([],[])
+import re
+for name in ('configure-stack.sh','manage.sh','directml-gateway.sh'):
+    text=(ROOT/'stack'/name).read_text()
+    expression=re.search(r"jq -e '(\(\.useGpuAcceleration[^']+)'",text)
+    assert expression, name
+    for value, truth in ((False,False),(True,True),(None,True)):
+        opts={} if value is None else {'useGpuAcceleration':value}
+        result=subprocess.run(['jq','-e',expression.group(1)],input=json.dumps(opts),capture_output=True,text=True)
+        assert (result.returncode==0)==truth,(name,value,result.stdout)
+print('PASS effective ROCm channel, CPU fallback and explicit GPU-disablement')
+
+# A DirectML-only text backend without a fallback/embedding role must not
+# request a managed Ollama image. CPU opt-out restores the Ollama text role.
+opts={'hermesLocalAI':True,'localTextBackend':'directml','directmlFallbackPolicy':'none','ollamaBackend':'managed'}
+assert not mod.selected(opts,'ollama')
+assert mod.selected({**opts,'useGpuAcceleration':False},'ollama')
+assert mod.selected({**opts,'honcho':True},'ollama')
+assert mod.selected({**opts,'directmlFallbackPolicy':'managed'},'ollama')
+assert not mod.selected({**opts,'honcho':True,'ollamaBackend':'windows-native'},'ollama')

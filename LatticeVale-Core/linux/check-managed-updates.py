@@ -89,7 +89,16 @@ def selected(options: dict, service: str) -> bool:
     if service == "hermes":
         return True
     if service == "ollama":
-        return options.get("ollamaBackend") != "windows-native" and bool(options.get("honcho") or options.get("hermesLocalAI"))
+        if options.get("ollamaBackend") == "windows-native":
+            return False
+        honcho = options.get("honcho") is True
+        local = honcho or options.get("hermesLocalAI") is True
+        directml = (options.get("useGpuAcceleration") is not False and
+                    options.get("localTextBackend") == "directml")
+        fallback = options.get("directmlFallbackPolicy")
+        if fallback not in ("none", "managed", "windows-native"):
+            fallback = "managed" if directml else "none"
+        return honcho or (local and (not directml or fallback != "none"))
     return bool(options.get(service))
 
 
@@ -99,6 +108,16 @@ def image_updates(env: dict[str, str], options: dict) -> tuple[list[str], list[s
     for key, feature, desired in IMAGES:
         if not selected(options, feature):
             continue
+        if key == "OLLAMA_IMAGE":
+            # The installed resolved acceleration takes precedence over the requested
+            # mode (which may be auto or may have fallen back to CPU).
+            acceleration = env.get("LATTICEVALE_OLLAMA_ACCELERATION")
+            if not acceleration:
+                acceleration = options.get("ollamaAcceleration")
+                if acceleration not in ("amd", "cpu", "nvidia", "intel"):
+                    acceleration = "amd" if env.get("LATTICEVALE_OLLAMA_IMAGE_AUTO") == "ollama/ollama:rocm" else "cpu"
+            if acceleration == "amd":
+                desired = "ollama/ollama:rocm"
         # Never query or replace an explicitly user-owned image reference.
         if not owned(env, key, desired):
             continue

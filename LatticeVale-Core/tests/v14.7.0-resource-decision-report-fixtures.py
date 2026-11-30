@@ -71,6 +71,8 @@ with tempfile.TemporaryDirectory() as tmp:
         if args[:3] == ['docker', 'compose', 'ps']:
             result = json.dumps([{'ID': 'id_hermes_123', 'Service': 'hermes',
                                   'State': 'running', 'Health': 'healthy'}])
+        elif args[:3] == ['docker', 'compose', 'config']:
+            result = 'hermes\n'
         elif args[:2] == ['docker', 'stats']:
             result = json.dumps({'CPUPerc': '5.00%'})
         elif args[:3] == ['docker', 'compose', 'logs']:
@@ -92,7 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def wait(self, timeout): return 0
         def kill(self): raise AssertionError('The bounded probe should not need killing')
 
-    times = iter([0, 61])
+    times = iter([0, 1, 61, 61])
     report = {'result': 'fail', 'passCriteria': {}}
     calls.clear()
     with patch.object(qualification, 'command', fake_command), \
@@ -103,6 +105,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert report['result'] == 'pass' and report['failedStep'] is None
     assert report['passCriteria']['pressureAndWatchdog'] == 'observed-not-judged'
     assert any(args[:2] == ['docker', 'stop'] for args in calls)
+    times = iter([0, 61])
+    report = {'result': 'fail', 'passCriteria': {}}
+    with patch.object(qualification, 'command', fake_command), \
+         patch.object(qualification.subprocess, 'Popen', return_value=FakeProcess()), \
+         patch.object(qualification.time, 'sleep', return_value=None), \
+         patch.object(qualification.time, 'monotonic', side_effect=lambda: next(times)):
+        qualification.qualify(testroot, 60, report)
+    assert report['samples'] == 0 and report['result'] == 'fail'
+
 
 print('PASS opt-in qualification failure report, scoped Docker evidence and mocked success path')
 
@@ -163,6 +174,7 @@ fake_state = {
     'CPU_DIRECTML_RESERVE_MILLI': '0', 'DIRECTML_SELECTED': 'false',
     'POLICY_FINGERPRINT': 'z' * 64,
 }
+sample['status'] = 'committed'
 reader_record = {'services': {'hermes': {'idle': 0}, 'qmd-indexer': {'idle': 3}},
                  'decisionHistory': [sample]}
 with _patch.object(module, 'load_expected', return_value=(ro_expected, fake_state)), \
@@ -182,20 +194,29 @@ with _patch.object(module, 'load_expected', return_value=(ro_expected, fake_stat
     assert view['services']['qmd-indexer']['verifiedIdleDonorHeadroomMiB'] >= 0
     assert view['services']['hermes']['lastDecisionReasonCodes']['memory'] == 'measured-demand-transfer'
 
-assert qualification.observe_transfers(
-    {'lastSampleAt': 100},
-    {'history': [{'sampledAt': 101, 'services': {'hermes': {
-        'cpuMilli': {'before': 500, 'after': 550},
-        'memoryMiB': {'before': 1000, 'after': 1000}}}}]}) == {
-            'freshControllerSamples': 1,
-            'changedServicesAndResources': ['hermes:cpuMilli'],
-            'borrowedServicesAndResources': ['hermes:cpuMilli'],
-            'repaidServicesAndResources': [],
-            'redistributionObserved': True, 'borrowAndReturnObserved': False,
-            'qualification': 'transfer-observed-but-return-unproven'}
-assert qualification.observe_transfers({'lastSampleAt': 100}, {'history': [
-    {'sampledAt': 101, 'services': {'hermes': {'memoryMiB': {'before': 1000, 'after': 1128}}}},
-    {'sampledAt': 102, 'services': {'hermes': {'memoryMiB': {'before': 1128, 'after': 1064}}}},
-]})['qualification'] == 'borrow-and-return-observed'
-assert qualification.observe_transfers({'lastSampleAt': 100}, {'history': []})['qualification'] == 'not-demonstrated'
+def observed_row(t, field, old, new, *, baseline=500, status='committed', ident='id', fingerprint='f'*64):
+    return {'sampledAt':t,'status':status,'policyFingerprint':fingerprint,'services':{'hermes':{
+        'containerId':ident,'canonicalLimits':{field:baseline},field:{'before':old,'after':new}}}}
+
+def observe(*rows):
+    return qualification.observe_transfers({'lastSampleAt':100},{'history':list(rows)})
+assert observe(observed_row(101,'cpuMilli',500,550)) == {
+    'freshControllerSamples':1,'changedServicesAndResources':['hermes:cpuMilli'],
+    'borrowedServicesAndResources':['hermes:cpuMilli'],'repaidServicesAndResources':[],
+    'redistributionObserved':True,'borrowAndReturnObserved':False,
+    'qualification':'transfer-observed-but-return-unproven'}
+assert observe(observed_row(101,'memoryMiB',1000,1128,baseline=1000),
+               observed_row(102,'memoryMiB',1128,1064,baseline=1000))['qualification']=='borrow-and-return-observed'
+assert not observe(observed_row(101,'cpuMilli',400,500),observed_row(102,'cpuMilli',500,400))['borrowAndReturnObserved']
+assert not observe(observed_row(101,'cpuMilli',500,550,status='planned'))['redistributionObserved']
+assert not observe(observed_row(101,'cpuMilli',500,550),observed_row(102,'cpuMilli',550,500,ident='replacement'))['borrowAndReturnObserved']
+assert observe()['qualification']=='not-demonstrated'
 print('PASS read-only explain, real planner trace, resource qualification observation')
+
+# Do not allow a successful parse to conceal malformed status rows.
+assert len(qualification.parse_compose_ps('{"Service":"hermes"}\n{"Service":"qmd"}'))==2
+for bad in ('[]','[{},3]','{"Service":"hermes"}\nnot-json'):
+    try:qualification.parse_compose_ps(bad)
+    except (ValueError,RuntimeError):pass
+    else:raise AssertionError('accepted incomplete/malformed status')
+assert qualification.compose_status(Path('/not-used'),[{'Service':'hermes','State':'running','Health':'starting'}])==(1,1,1)

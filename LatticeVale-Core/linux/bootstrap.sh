@@ -1112,7 +1112,7 @@ WorkingDirectory=$stack_dir
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=DOCKER_HOST=unix:///var/run/docker.sock
 ExecStart=/usr/bin/python3 $stack_dir/resource-burst-controller.py --stack $stack_dir
-TimeoutStartSec=40
+TimeoutStartSec=5min
 NoNewPrivileges=true
 PrivateTmp=true
 EOF_BURST_SERVICE

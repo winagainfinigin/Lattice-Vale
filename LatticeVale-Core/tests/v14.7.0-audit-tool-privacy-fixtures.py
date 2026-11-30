@@ -18,3 +18,20 @@ assert 'if _args.include_all_profiles:' in structure
 assert 'if not _args.include_paths:' in structure
 assert "LV_AUDIT_INCLUDE_PATHS=" in structure
 print('PASS opt-in redaction controls for supplied Hermes audit tools')
+
+import importlib.util
+import subprocess
+from unittest.mock import patch
+spec=importlib.util.spec_from_file_location('kanban_export',REPO/'tools/hermes_kanban_export.py')
+export=importlib.util.module_from_spec(spec);spec.loader.exec_module(export)
+with patch.dict(export.os.environ,{'HERMES_REPORT_DESKTOP':'/tmp/custom'}):
+    assert export.default_output()==Path('/tmp/custom/Hermes-Kanban-All-Cards.txt')
+with patch.dict(export.os.environ,{},clear=True), patch.object(export.subprocess,'run',side_effect=[
+    subprocess.CompletedProcess([],0,'D:\\Users\\Example\\OneDrive\\Desktop\n',''),
+    subprocess.CompletedProcess([],0,'/mnt/d/Users/Example/OneDrive/Desktop\n','')]):
+    assert export.default_output()==Path('/mnt/d/Users/Example/OneDrive/Desktop/Hermes-Kanban-All-Cards.txt')
+with patch.dict(export.os.environ,{},clear=True), patch.object(export.subprocess,'run',side_effect=FileNotFoundError()):
+    try: export.default_output()
+    except RuntimeError as exc: assert '--output' in str(exc)
+    else: raise AssertionError('guessed a desktop location')
+print('PASS portable report destination, explicit override, unavailable interop')
