@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import subprocess
@@ -43,6 +44,35 @@ def command(args: list[str], timeout: int = 30, *, cwd: Path | None = None) -> s
             env.pop(key, None)
         env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
     return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def honcho_checkout_command(stack: Path, repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Read user-owned Git metadata as the actual stack owner, never grant root Git trust."""
+    if repo.is_symlink() or (repo / ".git").is_symlink() or repo.resolve() != stack.resolve() / "vendor" / "honcho":
+        raise OSError("Unsafe Honcho checkout path")
+    uid = stack.stat().st_uid
+    if repo.stat().st_uid != uid or (repo / ".git").stat().st_uid != uid:
+        raise OSError("Honcho ownership differs from the stack owner")
+    if os.geteuid() == uid and uid != 0:
+        return command(["git", "-C", str(repo), *args], 10)
+    if os.geteuid() != 0 or not 1000 <= uid <= 65534:
+        raise OSError("No eligible Honcho checkout owner")
+    account = pwd.getpwuid(uid)
+    # Use a clean environment and the owner's UID. No global safe.directory
+    # change, no root execution of user Git configuration or hooks.
+    return command(["/usr/sbin/runuser", "-u", account.pw_name, "--", "/usr/bin/env", "-i",
+                    "HOME=" + account.pw_dir, "PATH=/usr/bin:/bin", "LC_ALL=C",
+                    "/usr/bin/git", "-C", str(repo), *args], 10)
+
+
+def update_scope(updates: list[str]) -> str:
+    """Only a known prerequisite-only change can bypass the full managed refresh."""
+    if not updates:
+        return "none"
+    prerequisites = PACKAGES[:PACKAGES.index("docker-ce")]
+    prerequisite_updates = {prefix + package for package in prerequisites
+                            for prefix in ("Missing managed Ubuntu package: ", "Ubuntu package update: ")}
+    return "prerequisites" if all(item in prerequisite_updates for item in updates) else "full"
 
 
 def load_env(path: Path) -> dict[str, str]:
@@ -259,8 +289,8 @@ def optional_sources(stack: Path, env: dict[str, str], options: dict) -> tuple[l
             if not (repo / ".git").is_dir():
                 updates.append("Managed Honcho source missing")
             else:
-                head = command(["git", "-C", str(repo), "rev-parse", "HEAD"], 10)
-                origin = command(["git", "-C", str(repo), "remote", "get-url", "origin"], 10)
+                head = honcho_checkout_command(stack, repo, ["rev-parse", "HEAD"])
+                origin = honcho_checkout_command(stack, repo, ["remote", "get-url", "origin"])
                 current = head.stdout.strip()
                 official = origin.stdout.strip() in ("https://github.com/plastic-labs/honcho.git", "https://github.com/plastic-labs/honcho")
                 installer_owned = official and (bool(previous_auto) and current == previous_auto or
@@ -288,7 +318,7 @@ def optional_sources(stack: Path, env: dict[str, str], options: dict) -> tuple[l
                         errors.append("Cannot determine latest Honcho stable tag")
                     elif current != max(stable)[1]:
                         updates.append("Newer or different official Honcho stable source")
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, KeyError, RuntimeError, subprocess.TimeoutExpired):
             errors.append("Cannot compare Honcho source")
     return updates, errors
 
@@ -325,6 +355,7 @@ def main() -> int:
         print("UNVERIFIED: " + item)
     verdict = "available" if updates else ("unknown" if unknown else "none")
     print("LATTICEVALE_MANAGED_UPDATE_STATUS=" + verdict)
+    print("LATTICEVALE_MANAGED_UPDATE_SCOPE=" + update_scope(updates))
     return 0
 
 

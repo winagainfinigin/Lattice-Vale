@@ -2153,9 +2153,9 @@ complete_repair_package_refresh() {
   mv -f -- "$tmp" .repair-package-refresh
   rm -f .repair-package-refresh-pending
   if [[ "$(opt_bool forceManagedUpdate)" == true ]]; then
-    echo 'Latest-supported package/image/source refresh completed. Subsequent Option 1 runs check for available updates without an age gate.'
+    echo 'Latest-supported package/image/source refresh completed; full installation verification is still pending. Subsequent Option 1 runs check for available updates without an age gate.'
   else
-    echo 'Managed package/image/source refresh completed. Future repairs use availability checks; a bundle-version change alone does not force an update.'
+    echo 'Managed package/image/source refresh completed; full installation verification is still pending. Future repairs use availability checks; a bundle-version change alone does not force an update.'
   fi
 }
 
@@ -2564,7 +2564,8 @@ hermes_api_container_health_ok() {
   timeout --foreground --kill-after=3s 10s docker exec -u hermes hermes-agent python -c '
 import json,sys,urllib.request
 try:
-    with urllib.request.urlopen("http://127.0.0.1:%s/health" % sys.argv[1], timeout=4) as response:
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open("http://127.0.0.1:%s/health" % sys.argv[1], timeout=4) as response:
         body=json.load(response)
         ok=response.status==200 and isinstance(body,dict) and body.get("status")=="ok" and body.get("platform")=="hermes-agent"
 except Exception:
@@ -2576,7 +2577,7 @@ raise SystemExit(0 if ok else 1)
 # Only public status/port metadata is emitted. In particular, do not print
 # Hermes environment files, API keys, Matrix tokens or unfiltered message logs.
 diagnose_hermes_api_readiness() {
-  local code curl_rc=0 state published image
+  local code curl_rc=0 state published image identity
   if code="$(curl -sS --noproxy '*' --connect-timeout 2 --max-time 5 \
       -o /dev/null -w '%{http_code}' "http://127.0.0.1:${HERMES_API_HOST_PORT}/health" 2>/dev/null)"; then
     :
@@ -2584,20 +2585,68 @@ diagnose_hermes_api_readiness() {
     curl_rc=$?
   fi
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=unavailable
-  state="$(docker inspect -f '{{.State.Status}}' hermes-agent 2>/dev/null || true)"
-  image="$(docker inspect -f '{{.Config.Image}}' hermes-agent 2>/dev/null || true)"
-  published="$(docker port hermes-agent 8642/tcp 2>/dev/null | head -n1 || true)"
-  echo "Hermes API diagnostics: host /health HTTP=${code}; curlExit=${curl_rc}; container=${state:-unavailable}; image=${image:-unavailable}; internal 8642/tcp publication=${published:-unavailable}." >&2
+  state="$(timeout --foreground --kill-after=3s 10s docker inspect -f '{{.State.Status}}' hermes-agent 2>/dev/null || true)"
+  image="$(timeout --foreground --kill-after=3s 10s docker inspect -f '{{.Image}}' hermes-agent 2>/dev/null || true)"
+  published="$(timeout --foreground --kill-after=3s 10s docker port hermes-agent 8642/tcp 2>/dev/null | head -n1 || true)"
+  [[ "$state" =~ ^(created|running|paused|restarting|removing|exited|dead)$ ]] || state=unavailable
+  [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || image=unavailable
+  [[ "$published" =~ ^[0-9a-fA-F.:]+$ || "$published" =~ ^\[[0-9a-fA-F:]+\]:[0-9]+$ ]] || published=unavailable
+  echo "Hermes API diagnostics: host /health HTTP=${code}; curlExit=${curl_rc}; container=${state:-unavailable}; immutableImageId=${image:-unavailable}; internal 8642/tcp publication=${published:-unavailable}." >&2
+  identity="$(timeout --foreground --kill-after=3s 10s docker inspect -f '{{.Id}} {{.State.Pid}} {{.RestartCount}} {{.State.OOMKilled}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}' hermes-agent 2>/dev/null || true)"
+  if [[ "$identity" =~ ^[0-9a-f]{64}[[:space:]][0-9]+[[:space:]][0-9]+[[:space:]](true|false)[[:space:]][0-9]+[[:space:]][0-9]+$ ]]; then
+    echo "Hermes API diagnostics: containerId hostPid restartCount oomKilled memoryBytes nanoCpus = $identity" >&2
+  fi
   if hermes_api_container_health_ok; then
-    echo 'Hermes API diagnostics: container-local /health=verified; host-side publication, port ownership or network path needs investigation.' >&2
+    echo 'Hermes API diagnostics: container-local /health=verified; if host API verification fails, investigate publication, port ownership or network path.' >&2
   else
     echo 'Hermes API diagnostics: container-local /health is unavailable or did not identify Hermes.' >&2
   fi
   timeout --foreground --kill-after=5s 15s docker exec -u hermes hermes-agent \
     /command/s6-svstat /run/hermes-service/gateway-default >&2 2>/dev/null || true
+  # These observations are bounded and read-only. Lifetime counters are not proof
+  # of fresh pressure; a listener alone is not proof of a responsive API.
+  timeout --foreground --kill-after=3s 10s docker exec -u hermes hermes-agent python -c '
+from pathlib import Path
+import json,re
+out={}
+for name in ("memory.current","memory.max","memory.events","memory.swap.current","cpu.max","cpu.stat","cpu.pressure","memory.pressure"):
+    try:
+        with (Path("/sys/fs/cgroup")/name).open() as f:
+            value=f.read(4096).strip()
+        if re.fullmatch(r"[a-zA-Z0-9_ .\n=\-\t]+",value): out[name]=value
+    except OSError: pass
+ports=set()
+readable=False
+for name in ("/proc/net/tcp","/proc/net/tcp6"):
+    try:
+        with open(name) as f:
+            rows=f.readlines()
+        readable=True
+        for line in rows[1:]:
+            fields=line.split()
+            if len(fields)>3 and fields[3]=="0A": ports.add(int(fields[1].rsplit(":",1)[1],16))
+    except (OSError,ValueError): pass
+out["api8642Listening"]=8642 in ports if readable else None
+print("Hermes API diagnostics: container cgroup/listener observation (counters cumulative): "+json.dumps(out,sort_keys=True))
+' >&2 2>/dev/null || true
+  # Never echo raw gateway logs. Fixed categories can reveal the failure class
+  # without exposing credentials, prompt text, URLs or private traceback content.
+  timeout --foreground --kill-after=3s 10s docker exec -u hermes hermes-agent sh -c '
+log=/opt/data/logs/gateways/default/current
+if [ -f "$log" ] && [ ! -L "$log" ]; then tail -c 262144 "$log"; fi
+' 2>/dev/null | python3 -c '
+import collections,json,re,sys
+patterns={"api_bind_error":r"address already in use|EADDRINUSE|failed to bind", "api_start_error":r"api.server.{0,160}(?:failed|error|exception)|(?:failed|error).{0,160}api.server", "dependency_error":r"ModuleNotFoundError|ImportError", "gateway_watchdog":r"watchdog|event.loop.{0,80}(?:blocked|stall|delay)", "receipt_timeout":r"worker_receipt_timeout|execution unknown; retained by owner", "database_lock":r"database is locked|SQLITE_BUSY", "memory_error":r"MemoryError|out of memory|oom.kill", "install_sync_warning":r"install out of sync|pnpm: not installed"}
+counts=collections.Counter()
+sample=sys.stdin.buffer.read(262144)
+for line in sample.decode("utf-8","replace").splitlines():
+    for tag,pattern in patterns.items():
+        if re.search(pattern,line,re.I): counts[tag]+=1
+print("Hermes API diagnostics: classified bounded default gateway log tail (historical matches, not incident counts): "+json.dumps({"sampleBytes":len(sample),"categoryCounts":counts},sort_keys=True))
+' >&2 || true
   if ! timeout --foreground --kill-after=5s 15s docker exec -u hermes hermes-agent \
       sh -c 'command -v pnpm >/dev/null 2>&1' >/dev/null 2>&1; then
-    echo 'Hermes API diagnostics: pnpm not available in the current image; this is an upstream compatibility signal, not established as the API failure cause.' >&2
+    echo 'Hermes API diagnostics: pnpm not available in the current image; upstream Docker runtime images can intentionally omit it. Absence alone does not establish an API failure.' >&2
   fi
 }
 
@@ -3036,8 +3085,63 @@ fi
 ' sh "$name" >&2 || true
 }
 
+profile_gateway_shared_intent_configure() {
+  # A marker proves intended routing, not liveness. A verified live host can
+  # establish routing even when the marker has not yet been restored.
+  local name="$1" expected
+  [[ -f .installer-managed-profiles ]] || return 1
+  grep -Fxq -- "$name" .installer-managed-profiles || return 1
+  expected="$(managed_multiplex_profiles_configure)" || return 2
+  grep -Fxq -- "$name" <<< "$expected" || return 1
+  [[ -e .installer-gateway-multiplex-owned ]] && return 0
+  verify_live_multiplex_gateway_configure >/dev/null 2>&1
+}
+
+reconcile_completed_matrix_profile_gateway_configure() {
+  local name="$1" before="$2" after route_rc=0
+  profile_gateway_shared_intent_configure "$name" || route_rc=$?
+  case "$route_rc" in
+    0)
+      after="$(sha256sum "data/hermes/profiles/$name/.env" | awk '{print $1}')" || return 1
+      if [[ -n "$before" && "$before" == "$after" ]] && \
+         verify_live_multiplex_gateway_configure >/dev/null 2>&1 && \
+         verify_matrix_adapter_runtime_configure default data/hermes/gateway_state.json "$name:matrix" >/dev/null 2>&1; then
+        echo "Matrix profile '$name' already has a verified shared gateway and unchanged runtime environment; preserving it."
+      else
+        # The final shared-host reconcile/reload owns this configuration. Persist the
+        # pending checkpoints; do not start a second independent profile gateway.
+        state_mark reconcile pending 'shared Matrix profile requires final topology/runtime verification' || return 1
+        state_mark kanban_gateway pending 'shared Matrix profile requires final gateway reconciliation' || return 1
+        echo "Matrix profile '$name' uses the shared gateway; deferring changed or unverified runtime state to final shared-host reconciliation."
+      fi
+      return 0 ;;
+    1) start_or_restart_profile_gateway_exact "$name" || return 1
+       wait_profile_gateway_up_exact "$name" ;;
+    *) echo "Cannot safely classify Matrix profile '$name' gateway topology; refusing independent activation." >&2; return 1 ;;
+  esac
+}
+
 start_or_restart_profile_gateway_exact() {
-  local name="$1" state action
+  local name="$1" state action route_rc=0
+  profile_gateway_shared_intent_configure "$name" || route_rc=$?
+  case "$route_rc" in
+    0)
+      # A shared profile's lifecycle is a host control operation, NOT an s6 slot.
+      # The upstream CLI may refuse a restart while live sessions exist. Do not
+      # bypass that refusal by opening or restarting an independent gateway.
+      if ! verify_live_multiplex_gateway_configure >/dev/null 2>&1; then
+        echo "Shared gateway for '$name' is not live-verified; preserving profile state for final reconciliation." >&2
+        return 1
+      fi
+      if ! timeout --foreground --kill-after=5s 60s docker exec -u hermes hermes-agent hermes -p "$name" gateway restart >/dev/null; then
+        echo "Shared profile '$name' lifecycle request failed; no independent s6 fallback was attempted." >&2
+        return 1
+      fi
+      wait_matrix_adapter_runtime_configure default data/hermes/gateway_state.json "$name:matrix" 30
+      return $? ;;
+    1) : ;;
+    *) echo "Cannot safely classify profile '$name' gateway topology." >&2; return 1 ;;
+  esac
   if ! state="$(profile_gateway_s6_state "$name")"; then
     echo "Unable to determine exact s6 state for profile '$name' before gateway activation." >&2
     return 1
@@ -5183,6 +5287,7 @@ EOF_MATRIX_HANDOFF_HEADER
     [[ -d "$pdir" ]] || { echo "Profile '$name' does not exist; Matrix provisioning will not create an identity detached from a Hermes profile." >&2; return 1; }
     hermes_model_configured "$pdir/config.yaml" || { echo "Profile '$name' has no configured model; complete its model selection before Matrix is started." >&2; return 1; }
     touch "$penv"; chmod 0600 "$penv"
+    profile_env_before="$(sha256sum "$penv" | awk '{print $1}')"
 
     provisioning_state=''
     if [[ -s "$secret" ]]; then
@@ -5507,15 +5612,10 @@ EOF_MATRIX_PROFILE_HANDOFF
       continue
     fi
 
-    # Completed Matrix profiles must also have their exact profile gateway running; a
-    # joined room with a stopped gateway is not a working communication path.
+    # Completed profiles may be served by the shared host, not a separate s6 slot.
     ensure_matrix_online 30
-    if ! start_or_restart_profile_gateway_exact "$name"; then
-      echo "WARNING: Profile '$name' Matrix gateway could not be started; preserving its completed Matrix identity and continuing the core stack." >&2
-      continue
-    fi
-    if ! wait_profile_gateway_up_exact "$name"; then
-      echo "WARNING: Profile '$name' Matrix gateway did not become running; preserving its completed Matrix identity and continuing the core stack." >&2
+    if ! reconcile_completed_matrix_profile_gateway_configure "$name" "$profile_env_before"; then
+      echo "WARNING: Profile '$name' Matrix gateway could not be reconciled; preserving its completed Matrix identity for final verification." >&2
       continue
     fi
     cat >> MATRIX-SECONDARY-PROFILES.txt <<EOF_MATRIX_PROFILE_HANDOFF
@@ -5535,7 +5635,7 @@ stage_matrix_profile_cross_signing() {
   [[ "$(opt_bool matrix)" != true ]] && return 0
   mapfile -t matrix_workers < <(jq -c '.workers[]? | select(.matrix.enabled == true)' install-options.json)
   ((${#matrix_workers[@]})) || return 0
-  local worker name pdir penv secret recovery host_once token
+  local worker name pdir penv secret recovery host_once token profile_env_before
   for worker in "${matrix_workers[@]}"; do
     name="$(jq -r '.name' <<<"$worker")"
     pdir="data/hermes/profiles/$name"; penv="$pdir/.env"; secret="secrets/matrix-profiles/$name.env"; host_once="$pdir/matrix-recovery-key.once"
@@ -5557,6 +5657,7 @@ stage_matrix_profile_cross_signing() {
       fi
     fi
     [[ "$provisioning_state" == complete ]] || { echo "WARNING: Matrix profile '$name' has unexpected provisioning state '$provisioning_state'; skipping this profile without blocking the stack." >&2; continue; }
+    profile_env_before="$(sha256sum "$penv" | awk '{print $1}')"
     recovery="$(sed -n 's/^MATRIX_RECOVERY_KEY=//p' "$secret" | head -n1)"
     set_env "$secret" LATTICEVALE_CROSS_SIGNING_STATE pending
     set_env ".matrix-profiles/$name.info" MATRIX_CROSS_SIGNING_STATUS pending
@@ -5605,7 +5706,7 @@ stage_matrix_profile_cross_signing() {
     set_env "$secret" LATTICEVALE_CROSS_SIGNING_STATE complete
     set_env ".matrix-profiles/$name.info" MATRIX_CROSS_SIGNING_STATUS complete
     chmod 0600 "$secret" "$penv" ".matrix-profiles/$name.info"
-    if ! start_or_restart_profile_gateway_exact "$name"; then
+    if ! reconcile_completed_matrix_profile_gateway_configure "$name" "$profile_env_before"; then
       echo "WARNING: Matrix profile '$name' gateway reload after cross-signing failed; recovery state is safely persisted and the core stack will continue. Normal start/repair will retry gateway activation." >&2
       continue
     fi
@@ -6321,6 +6422,11 @@ PY_UNOWNED_GATEWAY_CANDIDATES
     rm -f .installer-temporary-standalone-profiles.json
   fi
 fi
+# Observe the boundary immediately before resource reconciliation. The earlier
+# readiness barrier already succeeded, but topology changes can have occurred.
+# This is evidence only: never bypass a later readiness gate or infer causation.
+local api_before_resource=unavailable
+if hermes_api_health_ok; then api_before_resource=verified; fi
 # Compose can leave a previously-running container at its old HostConfig
 # limits even when the new effective Compose model is valid. Reconcile only
 # installer-owned Docker hard limits in place, without restarting healthy
@@ -6339,6 +6445,7 @@ verify_live_resource_policy_limits || {
 # the earlier readiness barrier. Recheck the *actual* Hermes API after the last
 # mutation; do not treat an s6 PID, Matrix connectivity, or generic 2xx as proof.
 if ! wait_hermes_gateway_surfaces 'post-resource reconciliation' 15 true; then
+  echo "Hermes API diagnostics: host readiness immediately before resource reconciliation=${api_before_resource:-unknown}; final combined readiness failed (not proof of resource causation)." >&2
   if hermes_api_health_ok; then
     echo 'Hermes API is healthy, but Dashboard is unavailable after resource reconciliation; leaving the live gateway untouched.' >&2
     diagnose_hermes_api_readiness
@@ -6349,12 +6456,14 @@ if ! wait_hermes_gateway_surfaces 'post-resource reconciliation' 15 true; then
     diagnose_hermes_api_readiness
     return 1
   fi
-  echo 'Hermes API remained unavailable inside and outside its container after the bounded settle window; attempting one exact default-gateway lifecycle recovery.' >&2
+  echo 'Hermes API remained unavailable inside and outside its container after the bounded settle window; capturing evidence before one exact default-gateway lifecycle recovery.' >&2
+  diagnose_hermes_api_readiness
   if ! start_or_restart_default_gateway_exact; then
     diagnose_hermes_api_readiness
     return 1
   fi
   if ! wait_hermes_gateway_surfaces 'exact default-gateway API recovery' 30; then
+    echo 'Hermes API recovery did not converge; preserving failure evidence and resumable state.' >&2
     return 1
   fi
   if [[ "$(opt_bool matrix)" == true ]]; then

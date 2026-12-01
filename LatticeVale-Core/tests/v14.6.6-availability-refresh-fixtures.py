@@ -202,3 +202,112 @@ assert mod.selected({**opts,'useGpuAcceleration':False},'ollama')
 assert mod.selected({**opts,'honcho':True},'ollama')
 assert mod.selected({**opts,'directmlFallbackPolicy':'managed'},'ollama')
 assert not mod.selected({**opts,'honcho':True,'ollamaBackend':'windows-native'},'ollama')
+
+
+# Confirmed prerequisite-only drift must not request a full application refresh.
+# An unrelated unknown source remains unknown; it does not manufacture an update.
+assert mod.update_scope([]) == 'none'
+assert mod.update_scope(['Ubuntu package update: ca-certificates']) == 'prerequisites'
+assert mod.update_scope(['Missing managed Ubuntu package: jq', 'Ubuntu package update: curl']) == 'prerequisites'
+for update in ('Ubuntu package update: docker-ce', 'Newer managed Docker image digest: HERMES_IMAGE',
+               'Newer or different official Honcho stable source', 'unrecognized update category'):
+    assert mod.update_scope([update]) == 'full'
+    assert mod.update_scope(['Ubuntu package update: ca-certificates', update]) == 'full'
+assert 'LATTICEVALE_MANAGED_UPDATE_SCOPE=' in checker
+assert "$updateScope -eq 'prerequisites'" in ps
+assert '$refreshPrerequisitesOnly = $true' in ps
+assert '$refreshPrerequisitesOnlyArg' in ps
+assert 'refresh_prerequisites_only="${7:-false}"' in boot
+# Execute the actual bootstrap refresh decision with disposable marker files.
+# A prerequisite-only run must never create a new full-refresh handoff, but
+# interrupted full refreshes and explicit Option 6 retain their existing semantics.
+import os
+start = boot.index('repair_refresh_state="$stack_dir/.repair-package-refresh"')
+end = boot.index('\n. /etc/os-release', start)
+decision = boot[start:end]
+for root_only, full, saved, expected in (
+    (True, False, None, 'false false'),
+    (False, True, None, 'true true'),
+    (False, False, None, 'false false'),
+    (True, False, 5, 'true false'),
+    (True, False, 4, 'true true'),
+    (False, True, 5, 'true false'),
+):
+    with tempfile.TemporaryDirectory() as td:
+        target = Path(td)
+        if saved is not None:
+            (target / '.repair-package-refresh-pending').write_text(f'POLICY_REVISION={saved}\nINSTALLER_VERSION=14.7.0\n')
+        script = 'set -Eeuo pipefail\nrepair_run=true\nrepair_refresh_revision=5\ninstaller_version=14.7.0\n' + decision + '\nprintf "RESULT=%s %s\\n" "$repair_refresh_pending" "$repair_root_refresh_needed"\n'
+        env = dict(os.environ, stack_dir=td, force_managed_update=str(full).lower(), refresh_prerequisites_only=str(root_only).lower())
+        result = subprocess.run(['bash','-c',script], env=env, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0 and f'RESULT={expected}' in result.stdout, (result.stdout,result.stderr)
+        assert (target / '.repair-package-refresh-pending').exists() == (saved is not None)
+# Root-only actually enters the prerequisite install branch, without changing the
+# marker-writing condition or full Docker refresh predicate.
+assert 'if [[ "$repair_root_refresh_needed" == true || "$refresh_prerequisites_only" == true ]]; then' in boot
+assert 'if [[ "$docker_packages_ready" != true || "$repair_root_refresh_needed" == true ]]; then' in boot
+marker_write = boot.index('> "$repair_refresh_pending_file"')
+assert boot.rfind('if [[ "$repair_root_refresh_needed" == true ]]; then',0,marker_write) > boot.rfind('fi\n',0,marker_write)
+# Exercise the actual prerequisite branch without invoking APT, Docker, or root.
+prereq_branch=boot[boot.index('prereq_packages=('):boot.index('python3 -m json.tool "$tmp_options"')]
+for scope, expected in (('prerequisites',True),('full',True),('none',False)):
+    harness = r"""set -Eeuo pipefail
+repair_run=true
+force_managed_update=false
+repair_root_refresh_needed=false
+refresh_prerequisites_only=false
+if [[ "$SCOPE" == full ]]; then repair_root_refresh_needed=true; force_managed_update=true; fi
+if [[ "$SCOPE" == prerequisites ]]; then refresh_prerequisites_only=true; fi
+dpkg-query() { printf 'install ok installed\n'; }
+run_apt_update_with_progress() { printf 'MOCK_APT_INDEX\n'; }
+lv_apt_install() { printf 'MOCK_APT_INSTALL %s\n' "$*"; }
+""" + prereq_branch
+    result=subprocess.run(['bash','-c',harness],env=dict(os.environ,SCOPE=scope),capture_output=True,text=True,timeout=10)
+    assert result.returncode==0,(scope,result.stderr)
+    assert ('MOCK_APT_INSTALL' in result.stdout)==expected,(scope,result.stdout)
+    if expected:
+        assert 'ca-certificates' in result.stdout and 'docker-ce' not in result.stdout,result.stdout
+print('PASS prerequisite scope, full refresh, and interrupted refresh decision matrix')
+
+# Real ownership regression: Git's root invocation refuses a normal user-owned
+# checkout. The checker must inspect it as the selected stack owner instead.
+# On ordinary non-root CI, exercise the same exact Git reader under the CI user.
+import pwd
+import shutil
+with tempfile.TemporaryDirectory() as td:
+    base=Path(td); base.chmod(0o755)
+    stack=base/'stack'; repo=stack/'vendor'/'honcho'; repo.mkdir(parents=True)
+    for args in (['init','-q'], ['remote','add','origin','https://github.com/plastic-labs/honcho.git'],
+                 ['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','fixture']):
+        subprocess.run(['git','-C',str(repo),*args],check=True,capture_output=True,timeout=10)
+    expected=subprocess.run(['git','-C',str(repo),'rev-parse','HEAD'],check=True,capture_output=True,text=True,timeout=10).stdout.strip()
+    if os.geteuid()==0:
+        eligible=next((a for a in pwd.getpwall() if 1000<=a.pw_uid<=65534 and a.pw_dir.startswith('/') and Path(a.pw_dir).is_dir() and a.pw_name!='nobody'),None)
+        if eligible is not None and shutil.which('runuser'):
+            for path in (stack,*stack.rglob('*')):
+                os.chown(path,eligible.pw_uid,eligible.pw_gid)
+            # Isolate Git configuration in the negative control. Do not alter any
+            # global safe.directory settings or depend on the host configuration.
+            clean_env=dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+            clean_env.pop('SUDO_UID',None)
+            failed=subprocess.run(['git','-C',str(repo),'rev-parse','HEAD'],env=clean_env,capture_output=True,text=True,timeout=10)
+            assert failed.returncode != 0 and 'dubious ownership' in failed.stderr, failed.stderr
+            good=mod.honcho_checkout_command(stack,repo,['rev-parse','HEAD'])
+            assert good.returncode == 0 and good.stdout.strip()==expected, good.stderr
+            origin=mod.honcho_checkout_command(stack,repo,['remote','get-url','origin'])
+            assert origin.returncode==0 and origin.stdout.strip()=='https://github.com/plastic-labs/honcho.git'
+            print('PASS real root Git dubious-ownership reproduction and owner-context correction')
+        else:
+            print('Root Git ownership reproduction not run: no eligible local user')
+    else:
+        good=mod.honcho_checkout_command(stack,repo,['rev-parse','HEAD'])
+        assert good.returncode==0 and good.stdout.strip()==expected,good.stderr
+        print('PASS owner-context Git inspection as non-root')
+    # An unrelated checkout reached through a symlink is not trusted.
+    foreign=stack/'vendor'/'foreign'; repo.rename(foreign); repo.symlink_to(foreign,target_is_directory=True)
+    try:
+        mod.honcho_checkout_command(stack,repo,['rev-parse','HEAD'])
+    except OSError:
+        pass
+    else:
+        raise AssertionError('symlinked Honcho checkout was trusted')

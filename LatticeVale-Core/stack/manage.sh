@@ -969,7 +969,9 @@ wait_hermes_gateway_surfaces_manage() {
     api_ok=false
     dashboard_ok=true
     if timeout --foreground --kill-after=5s 15s docker exec -u hermes hermes-agent hermes --version >/dev/null 2>&1 && \
-       http_status_ok_manage "http://127.0.0.1:${HERMES_API_HOST_PORT}/health"; then
+       curl -fsS --noproxy '*' --connect-timeout 2 --max-time 5 \
+         "http://127.0.0.1:${HERMES_API_HOST_PORT}/health" 2>/dev/null | \
+         jq -e 'type == "object" and .status == "ok" and .platform == "hermes-agent"' >/dev/null 2>&1; then
       api_ok=true
     fi
     if [[ "$(opt_bool dashboard)" == true ]] && ! http_status_ok_manage "http://127.0.0.1:${DASHBOARD_HOST_PORT}/"; then

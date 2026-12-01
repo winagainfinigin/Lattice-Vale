@@ -14,7 +14,7 @@ Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 
 ## Function indices
 
-### `LatticeVale-Core/Install-LatticeVale.ps1` (228 detected functions; 10099 lines)
+### `LatticeVale-Core/Install-LatticeVale.ps1` (228 detected functions; 10107 lines)
 
 | Line | Function |
 | ---: | --- |
@@ -247,7 +247,7 @@ Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 | 7498 | `Show-LatticeValeReadOnlyVerification` |
 | 7534 | `Ensure-WindowsTailscaleConnected` |
 
-### `LatticeVale-Core/stack/configure-stack.sh` (185 detected functions; 6629 lines)
+### `LatticeVale-Core/stack/configure-stack.sh` (187 detected functions; 6738 lines)
 
 | Line | Function |
 | ---: | --- |
@@ -387,52 +387,54 @@ Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 | 2542 | `http_status_ok` |
 | 2551 | `hermes_api_health_ok` |
 | 2560 | `hermes_api_container_health_ok` |
-| 2578 | `diagnose_hermes_api_readiness` |
-| 2604 | `wait_hermes_gateway_surfaces` |
-| 2625 | `verify_prepare_config` |
-| 2694 | `verify_infrastructure` |
-| 2723 | `verify_matrix` |
-| 2759 | `verify_matrix_cross_signing` |
-| 2782 | `stage_matrix_cross_signing` |
-| 2883 | `verify_provider` |
-| 2901 | `profile_gateway_s6_state` |
-| 2923 | `profile_gateway_is_running_exact` |
-| 2929 | `wait_profile_gateway_registered_exact` |
-| 2941 | `register_missing_gateway_slot_exact` |
-| 2998 | `wait_profile_gateway_up_exact` |
-| 3025 | `profile_gateway_log_tail_exact` |
-| 3039 | `start_or_restart_profile_gateway_exact` |
-| 3100 | `start_or_restart_default_gateway_exact` |
-| 3154 | `wait_profile_gateway_down_exact` |
-| 3166 | `stop_profile_gateway_exact` |
-| 3175 | `stop_profile_gateway_after_matrix_failure` |
-| 3179 | `quiesce_profile_gateway_for_credential_write` |
-| 3238 | `verify_profiles` |
-| 3263 | `verify_matrix_profiles` |
-| 3339 | `verify_matrix_profile_cross_signing` |
-| 3373 | `verify_integrations` |
-| 3522 | `verify_reconcile` |
-| 3620 | `verify_kanban_gateway` |
-| 3656 | `verify_finalize` |
-| 3671 | `choose_honcho_timeout` |
-| 3697 | `apply_honcho_timeout_policy` |
-| 3728 | `stage_prepare_config` |
-| 3796 | `remove_installer_owned_containers_configure` |
-| 4287 | `qmd_tail_logs` |
-| 4294 | `qmd_quarantine_index` |
-| 4311 | `start_qmd_resilient` |
-| 4341 | `selected_infrastructure_services` |
-| 4352 | `service_ready_for_local_repair` |
-| 4360 | `start_existing_infrastructure_for_repair` |
-| 4392 | `reconcile_model_aware_ollama_resources` |
-| 4409 | `repair_directml_gateway` |
-| 4438 | `stage_infrastructure` |
-| 4556 | `stage_matrix_bootstrap` |
-| 4877 | `stage_provider_setup` |
-| 4932 | `stage_profiles` |
-| 5130 | `cleanup_matrix_profile_stage` |
-| 5534 | `stage_matrix_profile_cross_signing` |
-| 5616 | `stage_integrations` |
-| 6140 | `stage_reconcile` |
-| 6370 | `stage_kanban_gateway` |
-| 6468 | `stage_finalize` |
+| 2579 | `diagnose_hermes_api_readiness` |
+| 2653 | `wait_hermes_gateway_surfaces` |
+| 2674 | `verify_prepare_config` |
+| 2743 | `verify_infrastructure` |
+| 2772 | `verify_matrix` |
+| 2808 | `verify_matrix_cross_signing` |
+| 2831 | `stage_matrix_cross_signing` |
+| 2932 | `verify_provider` |
+| 2950 | `profile_gateway_s6_state` |
+| 2972 | `profile_gateway_is_running_exact` |
+| 2978 | `wait_profile_gateway_registered_exact` |
+| 2990 | `register_missing_gateway_slot_exact` |
+| 3047 | `wait_profile_gateway_up_exact` |
+| 3074 | `profile_gateway_log_tail_exact` |
+| 3088 | `profile_gateway_shared_intent_configure` |
+| 3100 | `reconcile_completed_matrix_profile_gateway_configure` |
+| 3124 | `start_or_restart_profile_gateway_exact` |
+| 3204 | `start_or_restart_default_gateway_exact` |
+| 3258 | `wait_profile_gateway_down_exact` |
+| 3270 | `stop_profile_gateway_exact` |
+| 3279 | `stop_profile_gateway_after_matrix_failure` |
+| 3283 | `quiesce_profile_gateway_for_credential_write` |
+| 3342 | `verify_profiles` |
+| 3367 | `verify_matrix_profiles` |
+| 3443 | `verify_matrix_profile_cross_signing` |
+| 3477 | `verify_integrations` |
+| 3626 | `verify_reconcile` |
+| 3724 | `verify_kanban_gateway` |
+| 3760 | `verify_finalize` |
+| 3775 | `choose_honcho_timeout` |
+| 3801 | `apply_honcho_timeout_policy` |
+| 3832 | `stage_prepare_config` |
+| 3900 | `remove_installer_owned_containers_configure` |
+| 4391 | `qmd_tail_logs` |
+| 4398 | `qmd_quarantine_index` |
+| 4415 | `start_qmd_resilient` |
+| 4445 | `selected_infrastructure_services` |
+| 4456 | `service_ready_for_local_repair` |
+| 4464 | `start_existing_infrastructure_for_repair` |
+| 4496 | `reconcile_model_aware_ollama_resources` |
+| 4513 | `repair_directml_gateway` |
+| 4542 | `stage_infrastructure` |
+| 4660 | `stage_matrix_bootstrap` |
+| 4981 | `stage_provider_setup` |
+| 5036 | `stage_profiles` |
+| 5234 | `cleanup_matrix_profile_stage` |
+| 5634 | `stage_matrix_profile_cross_signing` |
+| 5717 | `stage_integrations` |
+| 6241 | `stage_reconcile` |
+| 6479 | `stage_kanban_gateway` |
+| 6577 | `stage_finalize` |

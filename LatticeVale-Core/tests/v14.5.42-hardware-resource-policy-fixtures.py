@@ -238,6 +238,8 @@ wait_live_multiplex_gateway_configure() { printf 'multiplex\n' >> trace; }
         calls = (temp / 'trace').read_text(encoding='utf-8').splitlines()
         assert ('restart' in calls) == restart_expected, (scenario, calls)
         assert calls.count('restart') <= 1, (scenario, calls)
+        if restart_expected:
+            assert 'diagnose' in calls and calls.index('diagnose') < calls.index('restart'), calls
         if scenario == 'restart_success':
             assert calls[-2:] == ['matrix', 'multiplex'], calls
         if scenario in {'dashboard_only', 'host_port_only'}:
@@ -285,3 +287,34 @@ for path in (ROOT / "README.md", ROOT / "AUDIT.md", REPO / "docs/README.md", REP
     assert "resource-policy-report.txt" in path.read_text(encoding="utf-8"), path
 
 print("v14.5.42 HARDWARE / CANONICAL RESOURCE / RELEASE CONSISTENCY FIXTURES: PASS")
+
+
+# The container-local health probe must ignore proxies; otherwise a healthy local
+# endpoint could be mislabeled down and trigger an unnecessary gateway restart.
+inner = cfg[cfg.index('hermes_api_container_health_ok() {'):cfg.index('diagnose_hermes_api_readiness() {')]
+assert 'urllib.request.ProxyHandler({})' in inner
+# Exercise the real management waiter: a generic 200 with invalid JSON is not
+# Hermes health. The stricter installer identity contract applies to manage too.
+manage = (ROOT/'stack/manage.sh').read_text()
+waiter = manage[manage.index('wait_hermes_gateway_surfaces_manage() {'):manage.index('matrix_backend_ready_from_hermes_manage() {')]
+for raw, expected in (('{"status":"ok","platform":"hermes-agent"}',0),('{"status":"ok","platform":"other"}',1),('Unauthorized',1)):
+    harness = r'''set -Eeuo pipefail
+HERMES_API_HOST_PORT=8642
+DASHBOARD_HOST_PORT=9119
+opt_bool() { echo false; }
+timeout() { return 0; }
+curl() { printf '%s' "$MOCK_HEALTH_JSON"; }
+sleep() { :; }
+''' + waiter + '\nwait_hermes_gateway_surfaces_manage test\n'
+    result=subprocess.run(['bash','-c',harness],env=dict(os.environ,MOCK_HEALTH_JSON=raw),capture_output=True,text=True,timeout=10)
+    assert result.returncode == expected,(raw,result.returncode,result.stderr)
+# Gateway diagnostic classifier emits only fixed category counts, never raw
+# messages or secrets. It is diagnostic evidence, not an inference of causation.
+start=cfg.index('import collections,json,re,sys',cfg.index('diagnose_hermes_api_readiness() {'))
+end=cfg.index("\n' >&2 || true",start)
+classifier=cfg[start:end]
+secret='PRIVATE_FIXTURE_TOKEN_never_print'
+result=subprocess.run([sys.executable,'-c',classifier],input=f'ERROR API server failed {secret}\nworker_receipt_timeout {secret}\nModuleNotFoundError {secret}\n',capture_output=True,text=True,timeout=10)
+assert result.returncode==0 and secret not in result.stdout+result.stderr
+assert '"api_start_error": 1' in result.stdout and '"receipt_timeout": 1' in result.stdout and '"dependency_error": 1' in result.stdout,result.stdout
+print('PASS pre-recovery evidence, proxy-independent local probe, strict management API and classified diagnostic privacy')

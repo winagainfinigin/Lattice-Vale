@@ -9226,6 +9226,7 @@ $skipPreInstallBackup = $false
 if ($repairMaintenance) {
     $skipPreInstallBackup = Read-ChoiceExplicit 'Skip the pre-install safety backup for this run?' 'A verified managed-stack backup is normally created before this repair/reconciliation changes installer-managed files. Choose YES only if you accept proceeding without a fresh rollback point. This choice applies to this run only.' 'The verified pre-install safety backup will run.' $false $false
 }
+$refreshPrerequisitesOnly = $false
 # v14.6.6: Option 1 performs a source-aware update availability check on every
 # ordinary resume. No age-gate or forced blanket refresh is used when all selected
 # managed components are current. A failed remote check is reported as unverified,
@@ -9238,14 +9239,20 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
     Write-Step 'Checking latest-supported managed software for Option 1'
     $updateCheck = Invoke-NativeProcessCapture 'wsl.exe' @('-d', $DistroName, '-u', 'root', '--', 'python3', '-', $stackLinuxPath) 600 $updateCheckFile
     $updateVerdict = 'unknown'
+    $updateScope = 'unknown'
     if ($updateCheck.Success) {
         $updateMatch = [regex]::Match([string]$updateCheck.StdOut, '(?m)^LATTICEVALE_MANAGED_UPDATE_STATUS=(available|none|unknown)\s*$')
         if ($updateMatch.Success) { $updateVerdict = $updateMatch.Groups[1].Value }
+        $scopeMatch = [regex]::Match([string]$updateCheck.StdOut, '(?m)^LATTICEVALE_MANAGED_UPDATE_SCOPE=(prerequisites|full|none)\s*$')
+        if ($scopeMatch.Success) { $updateScope = $scopeMatch.Groups[1].Value }
     }
     foreach ($line in @(([string]$updateCheck.StdOut) -split "`n")) {
         if ($line -match '^(UPDATE:|UNVERIFIED:)') { Write-Info $line.Trim() }
     }
-    if ($updateVerdict -eq 'available') {
+    if ($updateVerdict -eq 'available' -and $updateScope -eq 'prerequisites') {
+        $refreshPrerequisitesOnly = $true
+        Write-Info 'Only Ubuntu prerequisite changes were confirmed. Refreshing those packages without forcing application pulls, rebuilds or model validation; ordinary live repair and pending full refresh recovery remain enabled.'
+    } elseif ($updateVerdict -eq 'available' -and $updateScope -eq 'full') {
         $forceManagedUpdate = $true
         $options['forceManagedUpdate'] = $true
         Write-Info 'At least one newer/missing managed component was detected. Running the existing compatibility-bounded controlled update and repair; explicit overrides are preserved.'
@@ -9260,8 +9267,8 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
     }
 }
 $skipUbuntuAptRefresh = $false
-$aptRefreshNeeded = (-not $repairMaintenance) -or $forceManagedUpdate
-if ($repairMaintenance -and -not $forceManagedUpdate) {
+$aptRefreshNeeded = (-not $repairMaintenance) -or $forceManagedUpdate -or $refreshPrerequisitesOnly
+if ($repairMaintenance -and -not $forceManagedUpdate -and -not $refreshPrerequisitesOnly) {
     $aptRefreshProbeScript = @'
 set -u
 stack="$1"
@@ -9478,7 +9485,8 @@ try {
     $windowsHardwareB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($windowsHardwareJson))
     $forceManagedUpdateArg = if ($forceManagedUpdate) { 'true' } else { 'false' }
     $skipUbuntuAptRefreshArg = if ($skipUbuntuAptRefresh) { 'true' } else { 'false' }
-    Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg) 14400 30 20 4
+    $refreshPrerequisitesOnlyArg = if ($refreshPrerequisitesOnly) { 'true' } else { 'false' }
+    Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg) 14400 30 20 4
 } finally {
     [void](Invoke-WslDirectCapture $DistroName 'root' 'rm' @('-rf', $stageLinux))
 }

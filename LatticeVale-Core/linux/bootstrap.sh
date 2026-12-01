@@ -13,6 +13,9 @@ installer_version="${3:-v13}"
 force_managed_update="${4:-false}"
 windows_hardware_b64="${5:-}"
 skip_ubuntu_apt_refresh="${6:-false}"
+refresh_prerequisites_only="${7:-false}"
+[[ "$refresh_prerequisites_only" == true || "$refresh_prerequisites_only" == false ]] || { echo 'Invalid prerequisite-only update flag.' >&2; exit 2; }
+[[ "$refresh_prerequisites_only" != true || "$force_managed_update" != true ]] || { echo 'Conflicting managed update flags.' >&2; exit 2; }
 [[ "$force_managed_update" == true || "$force_managed_update" == false ]] || { echo 'Invalid force-managed-update control flag.' >&2; exit 2; }
 [[ "$skip_ubuntu_apt_refresh" == true || "$skip_ubuntu_apt_refresh" == false ]] || { echo 'Invalid skip-Ubuntu-APT-refresh control flag.' >&2; exit 2; }
 if [[ -z "$linux_user" ]] || ! id "$linux_user" >/dev/null 2>&1; then
@@ -94,7 +97,7 @@ if [[ "$repair_run" == true && -d /run/systemd/system ]] && command -v systemctl
   systemctl stop latticevale-resource-burst.timer >/dev/null 2>&1 || true
   systemctl stop latticevale-resource-burst.service >/dev/null 2>&1 || true
 fi
-if [[ "$force_managed_update" == true && "$repair_run" != true ]]; then
+if [[ ( "$force_managed_update" == true || "$refresh_prerequisites_only" == true ) && "$repair_run" != true ]]; then
   echo 'Update / repair is valid only for an existing installer-managed LatticeVale stack.' >&2
   exit 2
 fi
@@ -216,7 +219,11 @@ if [[ "$repair_run" == true ]]; then
       repair_root_refresh_needed=true
       echo "A supported managed update was explicitly requested or confirmed by the v${installer_version} Option 1 availability check; performing compatibility-bounded refresh."
     else
-      echo 'No managed software refresh was requested or confirmed; preserving installed application images/sources without a time-gated pull or rebuild.'
+      if [[ "$refresh_prerequisites_only" == true ]]; then
+        echo 'Confirmed prerequisite-only update; preserving installed application images/sources without forcing a full refresh.'
+      else
+        echo 'No managed software refresh was requested or confirmed; preserving installed application images/sources without a time-gated pull or rebuild.'
+      fi
     fi
   fi
   unset marker
@@ -234,7 +241,7 @@ missing_prereqs=()
 for pkg in "${prereq_packages[@]}"; do
   dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed' || missing_prereqs+=("$pkg")
 done
-if [[ "$repair_root_refresh_needed" == true ]]; then
+if [[ "$repair_root_refresh_needed" == true || "$refresh_prerequisites_only" == true ]]; then
   if [[ "$force_managed_update" == true ]]; then
     echo 'Update / repair: refreshing APT metadata and upgrading/installing only LatticeVale prerequisite packages plus the managed Docker package set; unrelated Ubuntu packages are not broadly upgraded.'
   else

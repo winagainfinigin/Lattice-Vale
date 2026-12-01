@@ -213,3 +213,79 @@ with tempfile.TemporaryDirectory() as td_raw:
 
 assert 'matrix_cross_signing) [[ -e .matrix-cross-signing-pending ]] ;;' in cfg
 print('v14.3.30 default Matrix legacy-pending semantics fixtures: PASS')
+
+# Same-version shared-profile repair: exercise the production route classifier,
+# completed-profile activation and exact lifecycle fallback on disposable profiles.
+# Upstream Hermes routes named-profile operations through the shared host, so
+# an independent s6 restart after a CLI refusal is not safe for a shared profile.
+import hashlib
+import os
+import tempfile
+route_helpers = cfg[cfg.index('profile_gateway_shared_intent_configure() {'):cfg.index('\n\nstart_or_restart_default_gateway_exact() {')]
+roster_helper = cfg[cfg.index('managed_multiplex_profiles_configure() {'):cfg.index('\nverify_live_multiplex_gateway_configure() {')]
+assert 'reconcile_completed_matrix_profile_gateway_configure "$name" "$profile_env_before"' in stage
+assert 'reconcile_completed_matrix_profile_gateway_configure "$name" "$profile_env_before"' in xs
+assert stage.index('profile_env_before=') < stage.index('# Re-apply installer-owned profile Matrix values')
+assert xs.index('profile_env_before=') < xs.index('set_env "$penv" MATRIX_RECOVERY_KEY "$recovery"')
+for case, expected in (
+    ('shared_unchanged', ['shared', 'adapter:default:assistant:matrix']),
+    ('shared_changed', ['pending:reconcile', 'pending:kanban_gateway']),
+    ('shared_adapter_down', ['shared', 'adapter:default:assistant:matrix', 'pending:reconcile', 'pending:kanban_gateway']),
+    ('shared_marker_stale', ['shared', 'pending:reconcile', 'pending:kanban_gateway']),
+    ('shared_marker_missing', ['shared', 'shared', 'adapter:default:assistant:matrix']),
+    ('shared_cli_refused', ['shared', 'cli:assistant']),
+    ('shared_cli_ok', ['shared', 'cli:assistant', 'wait_adapter:default:assistant:matrix']),
+    ('standalone', ['slot:observer', 'cli:observer', 'wait_slot:observer', 'wait_slot:observer']),
+    ('malformed', []),
+):
+    with tempfile.TemporaryDirectory() as temp:
+        td = Path(temp)
+        (td/'.installer-managed-profiles').write_text('assistant\nobserver\n')
+        if case != 'shared_marker_missing':
+            (td/'.installer-gateway-multiplex-owned').touch()
+        for profile in ('assistant', 'observer'):
+            home = td/'data/hermes/profiles'/profile
+            home.mkdir(parents=True)
+            (home/'config.yaml').write_text('gateway: {standalone: '+('true' if profile == 'observer' else 'false')+'}\n')
+            (home/'.env').write_text('MATRIX_HOME_ROOM=fixture\n')
+        if case == 'malformed':
+            (td/'data/hermes/profiles/assistant/config.yaml').write_text('gateway: invalid\n')
+        before = hashlib.sha256((td/'data/hermes/profiles/assistant/.env').read_bytes()).hexdigest()
+        if case == 'shared_changed':
+            (td/'data/hermes/profiles/assistant/.env').write_text('MATRIX_HOME_ROOM=changed\n')
+        harness = r'''set -Eeuo pipefail
+verify_live_multiplex_gateway_configure() { echo shared >>trace; [[ "$CASE" != shared_marker_stale ]]; }
+verify_matrix_adapter_runtime_configure() { echo "adapter:$1:$3" >>trace; [[ "$CASE" != shared_adapter_down ]]; }
+wait_matrix_adapter_runtime_configure() { echo "wait_adapter:$1:$3" >>trace; }
+state_mark() { [[ "$2" == pending ]]; echo "pending:$1" >>trace; }
+profile_gateway_s6_state() { echo "slot:$1" >>trace; printf 'up\n'; }
+wait_profile_gateway_up_exact() { echo "wait_slot:$1" >>trace; }
+register_missing_gateway_slot_exact() { echo 'unexpected-registration' >>trace; return 1; }
+profile_gateway_log_tail_exact() { :; }
+timeout() {
+  while [[ "$1" == --* ]]; do shift; done
+  shift
+  "$@"
+}
+docker() {
+  if [[ "$*" == *'gateway restart' ]]; then
+    echo "cli:$7" >>trace
+    [[ "$CASE" != shared_cli_refused ]]
+  else
+    echo "unexpected-docker:$*" >>trace; return 1
+  fi
+}
+''' + roster_helper + '\n' + route_helpers + r'''
+case "$CASE" in
+  shared_cli_refused|shared_cli_ok) start_or_restart_profile_gateway_exact assistant ;;
+  standalone) reconcile_completed_matrix_profile_gateway_configure observer "$BEFORE" ;;
+  *) reconcile_completed_matrix_profile_gateway_configure assistant "$BEFORE" ;;
+esac
+'''
+        # The CLI arguments are exec -u hermes hermes-agent hermes -p NAME gateway restart.
+        result = subprocess.run(['bash','-c',harness],cwd=td,env=dict(os.environ,CASE=case,BEFORE=before),text=True,capture_output=True,timeout=10)
+        want_success = case not in ('shared_cli_refused','malformed')
+        assert (result.returncode == 0) == want_success, (case,result.stdout,result.stderr)
+        actual = (td/'trace').read_text().splitlines() if (td/'trace').exists() else []
+        assert actual == expected, (case,actual,expected,result.stderr)
+print('PASS shared Matrix profile routing: unchanged, changed, missing/stale marker, unavailable adapter, refused lifecycle, standalone, malformed topology')
