@@ -81,6 +81,29 @@ def recorded_floating_image_digests(root: Path) -> list[str]:
     return rows
 
 
+def recorded_hermes_image_identity(root: Path) -> str:
+    """Print only validated recorded identity fields, never a custom image reference."""
+    inventory = read_json(root / "data/latticevale/managed-upstreams.json", {})
+    item = inventory.get("hermesContainer") if isinstance(inventory, dict) else None
+    if not isinstance(item, dict) or item.get("available") is not True:
+        return "unavailable"
+    image = item.get("imageId")
+    container = item.get("containerId")
+    if (not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+            or not isinstance(container, str) or not re.fullmatch(r"[0-9a-f]{64}", container)):
+        return "unavailable"
+    rev = item.get("revisionLabel")
+    revision = rev if isinstance(rev, str) and re.fullmatch(r"[0-9a-f]{40}", rev) else "unavailable"
+    match = item.get("matchesDeclaredImage")
+    running = item.get("running")
+    observed = inventory.get("resolvedAt")
+    stamp = observed if isinstance(observed, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z", observed) else "unavailable"
+    return (f"at={stamp} image={image} container={container} "
+            f"running={str(running).lower() if type(running) is bool else 'unknown'} "
+            f"matches-declared-tag={str(match).lower() if type(match) is bool else 'unknown'} "
+            f"revision-label={revision}")
+
+
 def parse_memory_size_bytes(value: Any) -> int:
     """Parse Docker/Compose memory-size syntax using Docker's binary k/m/g semantics."""
     if isinstance(value, (int, float)):
@@ -1776,6 +1799,7 @@ def main() -> int:
             print("Windows follow-up remains optional to Linux-stack health; rerun the PowerShell installer only if you want to repair those Windows integrations.")
         floating = recorded_floating_image_digests(root)
         print("Floating image tags (recorded digests): " + ("; ".join(floating) if floating else "none recorded"))
+        print("Hermes container image (recorded observation, not live): " + recorded_hermes_image_identity(root))
         print(f"Overall: {report['overall']}")
         if report.get("overall") == "STOPPED":
             print("The stack is configured but stopped; use ./manage.sh start or Resume / repair to start/reconcile it without treating stop state as corruption.")

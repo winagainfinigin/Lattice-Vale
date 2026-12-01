@@ -80,4 +80,66 @@ assert "torch-directml==0.2.5.dev240914" in req
 assert "torch==2.4.1+cpu" in req
 assert "torchvision==0.19.1+cpu" in req
 
+# Actual container observation is distinct from the declared tag; all Docker calls
+# are mocked. A replaced/foreign container or unparseable observation fails closed.
+import json
+import subprocess
+from unittest.mock import patch
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    image = 'sha256:' + 'a'*64
+    cid = 'b'*64
+    rev = 'c'*40
+    raw = [cid, image, True, 'hermesstack', str(root), 'hermes']
+    metadata = {'Id': image, 'Config': {'Labels': {'org.opencontainers.image.revision': rev, 'secret': 'hidden'}, 'Env': ['TOKEN=hidden']},
+                'RepoDigests': ['nousresearch/hermes-agent@sha256:'+'d'*64, 'user:secret@bad.invalid@sha256:'+'e'*64]}
+    def observation(cmd, **kwargs):
+        if cmd[:3] == ['docker','container','inspect']:
+            assert cmd[3] == 'hermes-agent'
+            return subprocess.CompletedProcess(cmd,0,json.dumps(raw),'')
+        assert cmd == ['docker','image','inspect',image], cmd
+        return subprocess.CompletedProcess(cmd,0,json.dumps([metadata]),'')
+    with patch.object(mod,'run',side_effect=observation):
+        actual = mod.inspect_hermes_container(root, {'imageId': image})
+        assert actual == {'available': True, 'containerId': cid, 'imageId': image, 'running': True,
+                          'matchesDeclaredImage': True, 'repoDigestValues': ['sha256:'+'d'*64], 'revisionLabel': rev}
+        assert mod.inspect_hermes_container(root, {'imageId':'sha256:'+'f'*64})['matchesDeclaredImage'] is False
+        assert mod.inspect_hermes_container(root, None)['matchesDeclaredImage'] is None
+        assert 'hidden' not in json.dumps(actual) and 'secret' not in json.dumps(actual)
+        for index, value in [(0,'bad'),(1,'bad'),(2,'true'),(3,'foreign'),(4,str(root/'foreign')),(5,'other')]:
+            original = raw[index]; raw[index] = value
+            assert mod.inspect_hermes_container(root, None) == {'available': False}
+            raw[index] = original
+        metadata['Config']['Labels']['org.opencontainers.image.revision'] = 'arbitrary-secret'
+        assert mod.inspect_hermes_container(root, None)['revisionLabel'] is None
+        metadata['Id'] = 'sha256:'+'f'*64
+        assert mod.inspect_hermes_container(root, None) == {'available': False}
+        metadata['Id'] = image
+    first = subprocess.CompletedProcess([],0,json.dumps(raw),'')
+    second = subprocess.CompletedProcess([],0,json.dumps([metadata]),'')
+    replacement = subprocess.CompletedProcess([],0,json.dumps(['f'*64,*raw[1:]]),'')
+    with patch.object(mod,'run',side_effect=[first,second,replacement]):
+        assert mod.inspect_hermes_container(root, None) == {'available':False}
+    with patch.object(mod,'run',side_effect=subprocess.TimeoutExpired('docker',20)):
+        assert mod.inspect_hermes_container(root, None) == {'available':False}
+    # Optional observations must not turn an old schema-1 record into a failure.
+    audit_spec = importlib.util.spec_from_file_location('state_audit_identity',ROOT/'stack/state-audit.py')
+    audit_mod = importlib.util.module_from_spec(audit_spec); audit_spec.loader.exec_module(audit_mod)
+    inventory = root/'data/latticevale/managed-upstreams.json'
+    inventory.parent.mkdir(parents=True)
+    inventory.write_text(json.dumps({'schema':1}))
+    assert audit_mod.recorded_hermes_image_identity(root) == 'unavailable'
+    inventory.write_text(json.dumps({'schema':1,'resolvedAt':'2026-11-30T23:00:00Z','hermesContainer':actual}))
+    rendered = audit_mod.recorded_hermes_image_identity(root)
+    assert image in rendered and rev in rendered and 'matches-declared-tag=true' in rendered
+    actual['revisionLabel'] = 'do-not-print-me'; actual['matchesDeclaredImage'] = 'do-not-print-me'
+    inventory.write_text(json.dumps({'schema':1,'resolvedAt':'do-not-print-me','hermesContainer':actual}))
+    assert 'do-not-print-me' not in audit_mod.recorded_hermes_image_identity(root)
+    actual['imageId'] = 'do-not-print-me'
+    inventory.write_text(json.dumps({'schema':1,'hermesContainer':actual}))
+    assert audit_mod.recorded_hermes_image_identity(root) == 'unavailable'
+assert configure.rindex('managed-upstreams.py record') > configure.rindex('run_stage finalize')
+assert configure.rindex('managed-upstreams.py record') > configure.rindex('if ! verify_adaptive_runtime_policy; then')
+assert configure.rindex('managed-upstreams.py record') < configure.rindex('state_finish')
+
 print("V14.6.2 LATEST-SUPPORTED UPSTREAM FIXTURES: PASS")

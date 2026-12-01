@@ -141,3 +141,7 @@ verify the snapshot without mutating it. See `RESOURCE-POLICY.md`.
 ### 14.6.8 recorded floating image digest audit
 
 The normal `state-audit.py` text output includes a `Floating image tags (recorded digests)` line; the existing JSON output contract is unchanged. These are **locally recorded** immutable registry digest references from `data/latticevale/managed-upstreams.json` for managed `:latest` image tags. Missing or malformed records print `unavailable` or are omitted; no remote registry request is made. This is provenance information, not proof of trust or a malware verdict.
+
+### Hermes image identity (14.7.0 follow-up)
+
+`./manage.sh audit` reports `Hermes container image (recorded observation, not live)`. The optional `hermesContainer` section of `data/latticevale/managed-upstreams.json` records the exact Compose-owned container ID, actual immutable image ID, running state, sanitized digest values, and an OCI revision label if present. The declared image ID remains separate. The installer writes the observation after final verification, and the managed update command records it after its existing gateway checks. Older inventories without this section remain supported. Missing, replaced, foreign, or unreadable identities are unavailable. A tag match or revision label is not proof of image contents, worker persistence, or compatibility with a database rollback. Do not admit a prerelease solely because a label matches upstream source.

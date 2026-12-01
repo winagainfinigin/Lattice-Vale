@@ -35,8 +35,14 @@ DIGEST = re.compile(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", re.MULTILINE)
 VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
 
 
-def command(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+def command(args: list[str], timeout: int = 30, *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = None
+    if args[0] == "docker":
+        env = os.environ.copy()
+        for key in ("DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"):
+            env.pop(key, None)
+        env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
 
 
 def load_env(path: Path) -> dict[str, str]:
@@ -102,7 +108,56 @@ def selected(options: dict, service: str) -> bool:
     return bool(options.get(service))
 
 
-def image_updates(env: dict[str, str], options: dict) -> tuple[list[str], list[str]]:
+def official_hermes_ref(ref: object) -> bool:
+    return isinstance(ref, str) and ref in {
+        "nousresearch/hermes-agent:latest", "docker.io/nousresearch/hermes-agent:latest",
+        "index.docker.io/nousresearch/hermes-agent:latest",
+    }
+
+
+def hermes_effective_channel(stack: Path) -> str:
+    """Distinguish an installer-owned channel from an effective Compose override."""
+    proc = command(["docker", "compose", "config", "--format", "json"], 30, cwd=stack)
+    if proc.returncode:
+        return "unknown"
+    data = json.loads(proc.stdout)
+    if not isinstance(data, dict) or data.get("name") != "hermesstack":
+        return "unknown"
+    services = data.get("services")
+    if not isinstance(services, dict) or not isinstance(services.get("hermes"), dict):
+        return "unknown"
+    ref = services["hermes"].get("image")
+    if not isinstance(ref, str) or not ref:
+        return "unknown"
+    return "managed" if official_hermes_ref(ref) else "override"
+
+
+def hermes_container_drift(stack: Path, local_id: str) -> str:
+    """Compare an exact owned container with the local tag, not with its mutable name."""
+    fields = [
+        "{{json .Image}}", "{{json .Config.Image}}",
+        '{{json (index .Config.Labels "com.docker.compose.project")}}',
+        '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}',
+        '{{json (index .Config.Labels "com.docker.compose.service")}}',
+    ]
+    proc = command(["docker", "container", "inspect", "hermes-agent", "--format", "\n".join(fields)], 20)
+    if proc.returncode:
+        # Missing containers are handled by ordinary resume/repair, not by forcing
+        # a network refresh. Other daemon failures are unknown.
+        return "absent" if re.search(r"(?im)\bno such (?:container|object):\s*hermes-agent\s*$", proc.stderr) else "unknown"
+    values = [json.loads(line) for line in proc.stdout.splitlines()]
+    if len(values) != len(fields):
+        return "unknown"
+    image_id, ref, project, workdir, service = values
+    if (project != "hermesstack" or service != "hermes" or not isinstance(workdir, str)
+            or not workdir or Path(workdir).resolve() != stack.resolve()
+            or not official_hermes_ref(ref) or not isinstance(image_id, str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)):
+        return "unknown"
+    return "current" if image_id == local_id else "stale"
+
+
+def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list[str], list[str]]:
     updates: list[str] = []
     errors: list[str] = []
     for key, feature, desired in IMAGES:
@@ -126,11 +181,32 @@ def image_updates(env: dict[str, str], options: dict) -> tuple[list[str], list[s
             updates.append(f"Installer-owned image channel changed: {key}")
             continue
         try:
-            local = command(["docker", "image", "inspect", current, "--format", "{{json .RepoDigests}}"], 20)
+            if key == "HERMES_IMAGE":
+                channel = hermes_effective_channel(stack)
+                if channel == "override":
+                    continue
+                if channel != "managed":
+                    errors.append("Cannot verify effective Hermes Compose image channel")
+                    continue
+                fmt = "{{json .Id}}\n{{json .RepoDigests}}"
+            else:
+                fmt = "{{json .RepoDigests}}"
+            local = command(["docker", "image", "inspect", current, "--format", fmt], 20)
             if local.returncode:
-                updates.append(f"Managed Docker image not installed: {key}")
+                if key == "HERMES_IMAGE" and not re.search(r"(?im)\bno such (?:image|object):", local.stderr):
+                    errors.append(f"Cannot inspect locally imported Docker image: {key}")
+                else:
+                    updates.append(f"Managed Docker image not installed: {key}")
                 continue
-            digests = json.loads(local.stdout)
+            if key == "HERMES_IMAGE":
+                lines = local.stdout.splitlines()
+                if len(lines) != 2:
+                    raise ValueError("Malformed Hermes image observation")
+                local_id, digests = (json.loads(line) for line in lines)
+                if not isinstance(local_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", local_id):
+                    raise ValueError("Invalid Hermes image ID")
+            else:
+                digests = json.loads(local.stdout)
             if not isinstance(digests, list) or not digests:
                 errors.append(f"Cannot verify locally imported Docker image digest: {key}")
                 continue
@@ -142,7 +218,13 @@ def image_updates(env: dict[str, str], options: dict) -> tuple[list[str], list[s
             remote = match.group(1)
             if not any(str(d).rsplit("@", 1)[-1] == remote for d in digests):
                 updates.append(f"Newer managed Docker image digest: {key}")
-        except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
+            elif key == "HERMES_IMAGE":
+                drift = hermes_container_drift(stack, local_id)
+                if drift == "stale":
+                    updates.append("Managed Hermes container image ID differs from the local channel image")
+                elif drift == "unknown":
+                    errors.append("Cannot verify owned Hermes container image ID")
+        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError, TypeError):
             errors.append(f"Cannot compare image digests: {key}")
     return updates, errors
 
@@ -223,7 +305,7 @@ def check(stack: Path) -> tuple[list[str], list[str]]:
         return [], ["Managed options or environment cannot be read"]
     updates, errors = latest_apt()
     for probe in (image_updates,):
-        available, unknown = probe(env, options)
+        available, unknown = probe(env, options, stack)
         updates.extend(available)
         errors.extend(unknown)
     available, unknown = optional_sources(stack, env, options)

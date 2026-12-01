@@ -247,7 +247,7 @@ Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 | 7498 | `Show-LatticeValeReadOnlyVerification` |
 | 7534 | `Ensure-WindowsTailscaleConnected` |
 
-### `LatticeVale-Core/stack/configure-stack.sh` (185 detected functions; 6627 lines)
+### `LatticeVale-Core/stack/configure-stack.sh` (185 detected functions; 6629 lines)
 
 | Line | Function |
 | ---: | --- |

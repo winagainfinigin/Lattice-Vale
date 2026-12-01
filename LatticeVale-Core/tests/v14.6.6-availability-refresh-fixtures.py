@@ -47,7 +47,15 @@ with tempfile.TemporaryDirectory() as td:
         'docker': process(json.dumps(['docker.io/nousresearch/hermes-agent@'+digest])),
     }
 
-    def current_cmd(args, timeout=30):
+    current_image_id = 'sha256:' + 'c' * 64
+    def current_cmd(args, timeout=30, *, cwd=None):
+        if args[:3] == ['docker','compose','config']:
+            assert cwd == stack
+            return process(json.dumps({'name':'hermesstack','services':{'hermes':{'image':'nousresearch/hermes-agent:latest'}}}))
+        if args[:3] == ['docker','container','inspect']:
+            return process('\n'.join(map(json.dumps,[current_image_id,'nousresearch/hermes-agent:latest','hermesstack',str(stack),'hermes'])))
+        if args[:3] == ['docker','image','inspect'] and args[3] == 'nousresearch/hermes-agent:latest':
+            return process(json.dumps(current_image_id)+'\n'+json.dumps(['docker.io/nousresearch/hermes-agent@'+digest]))
         if args[:3] == ['docker','buildx','imagetools']:
             return process(f'Name: docker.io/nousresearch/hermes-agent:latest\nDigest: {digest}\n')
         if args[0] == 'dpkg':
@@ -57,14 +65,50 @@ with tempfile.TemporaryDirectory() as td:
     with patch.object(mod,'command',side_effect=current_cmd):
         updates, errors = mod.check(stack)
         assert not updates and not errors, (updates, errors)
-    with patch.object(mod,'command',side_effect=lambda args, timeout=30: process(f'Digest: {changed}\n') if args[:3]==['docker','buildx','imagetools'] else current_cmd(args,timeout)):
+    with patch.object(mod,'command',side_effect=lambda args, timeout=30, **kw: process(f'Digest: {changed}\n') if args[:3]==['docker','buildx','imagetools'] else current_cmd(args,timeout,**kw)):
         updates, errors = mod.check(stack)
         assert updates == ['Newer managed Docker image digest: HERMES_IMAGE'] and not errors, (updates, errors)
 
     # An unavailable remote registry is UNKNOWN, not a made-up update.
-    with patch.object(mod,'command',side_effect=lambda args, timeout=30: process(rc=1) if args[:3]==['docker','buildx','imagetools'] else current_cmd(args,timeout)):
+    with patch.object(mod,'command',side_effect=lambda args, timeout=30, **kw: process(rc=1) if args[:3]==['docker','buildx','imagetools'] else current_cmd(args,timeout,**kw)):
         updates, errors = mod.check(stack)
         assert not updates and errors == ['Cannot verify registry digest: HERMES_IMAGE'], (updates, errors)
+
+    # A pulled tag is not proof that the existing container has adopted it.
+    def container_observation(args, timeout=30, *, cwd=None, **changes):
+        if args[:3] == ['docker','container','inspect']:
+            values = [changes.get('id', 'sha256:'+'d'*64),
+                      changes.get('ref','nousresearch/hermes-agent:latest'),
+                      changes.get('project','hermesstack'),
+                      changes.get('workdir',str(stack)),
+                      changes.get('service','hermes')]
+            return process('\n'.join(map(json.dumps,values)))
+        return current_cmd(args,timeout,cwd=cwd)
+    with patch.object(mod,'command',side_effect=container_observation):
+        assert mod.check(stack)==(['Managed Hermes container image ID differs from the local channel image'],[])
+    for changes in ({'project':'foreign'}, {'workdir':str(stack/'foreign')},
+                    {'service':'other'}, {'ref':'private.invalid/custom:42'},
+                    {'id':'invalid'}):
+        with patch.object(mod,'command',side_effect=lambda args,timeout=30,**kw: container_observation(args,timeout,**kw,**changes)):
+            assert mod.check(stack)==([],['Cannot verify owned Hermes container image ID'])
+    for err, expected in (('Error: No such container: hermes-agent',([],[])),
+                          ('Cannot connect to the Docker daemon',([],['Cannot verify owned Hermes container image ID']))):
+        with patch.object(mod,'command',side_effect=lambda args,timeout=30,**kw: process(rc=1,stderr=err) if args[:3]==['docker','container','inspect'] else current_cmd(args,timeout,**kw)):
+            assert mod.check(stack)==expected
+    # A Compose override takes precedence even when .env retains the managed tag.
+    def custom_compose(args, timeout=30, *, cwd=None):
+        if args[:3] == ['docker','compose','config']:
+            return process(json.dumps({'name':'hermesstack','services':{'hermes':{'image':'private.invalid/custom:42'}}}))
+        assert args[0] != 'docker', args
+        return current_cmd(args,timeout,cwd=cwd)
+    with patch.object(mod,'command',side_effect=custom_compose):
+        assert mod.check(stack)==([],[])
+    with patch.object(mod,'command',side_effect=lambda args,timeout=30,**kw: process(rc=1) if args[:3]==['docker','compose','config'] else current_cmd(args,timeout,**kw)):
+        assert mod.check(stack)==([],['Cannot verify effective Hermes Compose image channel'])
+    with patch.object(mod,'command',side_effect=lambda args,timeout=30,**kw: process(rc=1,stderr='permission denied') if args[:3]==['docker','image','inspect'] else current_cmd(args,timeout,**kw)):
+        assert mod.check(stack)==([],['Cannot inspect locally imported Docker image: HERMES_IMAGE'])
+    with patch.object(mod,'command',side_effect=lambda args,timeout=30,**kw: process(rc=1,stderr='Error: No such image: nousresearch/hermes-agent:latest') if args[:3]==['docker','image','inspect'] else current_cmd(args,timeout,**kw)):
+        assert mod.check(stack)==(['Managed Docker image not installed: HERMES_IMAGE'],[])
 
     # Explicit user-owned image overrides are never compared or silently updated.
     (stack / '.env').write_text('HERMES_IMAGE=example.local/private:1.2\nLATTICEVALE_HERMES_IMAGE_AUTO=nousresearch/hermes-agent:latest\n')
@@ -134,11 +178,11 @@ print('v14.6.6 conditional managed-update fixtures: PASS')
 with patch.object(mod,'command',side_effect=current_cmd):
     options={'honcho':True,'ollamaBackend':'managed','ollamaAcceleration':'amd'}
     images={'OLLAMA_IMAGE':'ollama/ollama:rocm','LATTICEVALE_OLLAMA_IMAGE_AUTO':'ollama/ollama:rocm','LATTICEVALE_OLLAMA_ACCELERATION':'amd'}
-    assert mod.image_updates(images,options)==([],[])
+    assert mod.image_updates(images,options,stack)==([],[])
     images.update(OLLAMA_IMAGE='ollama/ollama:latest',LATTICEVALE_OLLAMA_IMAGE_AUTO='ollama/ollama:latest',LATTICEVALE_OLLAMA_ACCELERATION='cpu')
-    assert mod.image_updates(images,options)==([],[])
+    assert mod.image_updates(images,options,stack)==([],[])
     images.update(OLLAMA_IMAGE='private.invalid/custom:1')
-    assert mod.image_updates(images,options)==([],[])
+    assert mod.image_updates(images,options,stack)==([],[])
 import re
 for name in ('configure-stack.sh','manage.sh','directml-gateway.sh'):
     text=(ROOT/'stack'/name).read_text()

@@ -130,3 +130,7 @@ the effective Compose model; an image-only override remains eligible. See
 Option 1 checks latest-supported managed software on every run, without a 30-day waiting gate. `MANAGED_REPAIR_REFRESH_DAYS` remains in the 14.6.x compatibility contract for older installers and validation; current update decisions do not use elapsed days. The read-only Linux state audit reports floating `:latest` image tags with **recorded** SHA-256 registry digests from `data/latticevale/managed-upstreams.json`. An unavailable digest is reported as unknown, never freshly fetched, and does not indicate compromise. Live Windows/WSL/Docker security and recovery qualification is still required.
 
 Current package: v14.6.8. For safety and release details see [CHANGELOG](CHANGELOG.md) and [FUNCTION-INDEX](FUNCTION-INDEX.md) where applicable.
+
+### 14.7.0 Hermes image convergence check
+
+For the installer-managed Hermes stable channel, Option 1 resolves the effective Compose image and compares the local image ID with the owned container's actual image ID after confirming the registry digest. A difference requests the existing controlled refresh path; a missing container uses ordinary repair, and ambiguous ownership or unreadable metadata is unverified. Explicit custom Compose image selections are not treated as stale managed stable images. No canary is selected automatically. The pre-install backup and existing preservation rules still apply.

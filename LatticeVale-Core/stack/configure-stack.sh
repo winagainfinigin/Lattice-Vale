@@ -6599,7 +6599,6 @@ run_stage infrastructure 'Start and verify selected supporting infrastructure' v
 run_uncheckpointed_repair_step repair_database_maintenance 'Maintain aged installer-managed databases safely' repair_database_maintenance
 run_stage matrix_bootstrap 'Bootstrap and verify Matrix identity/room' verify_matrix stage_matrix_bootstrap
 run_stage provider_setup 'Configure and verify default Hermes provider/model' verify_provider stage_provider_setup
-python3 ./managed-upstreams.py record --stack . --installer-version "$INSTALLER_VERSION" || { echo 'Could not record exact managed-upstream resolution state.' >&2; exit 1; }
 run_stage profiles 'Create/repair and verify Hermes profiles' verify_profiles stage_profiles
 complete_repair_package_refresh
 run_stage matrix_profiles 'Provision and verify profile-specific Matrix identities/rooms' verify_matrix_profiles stage_matrix_profiles
@@ -6615,6 +6614,9 @@ if ! verify_adaptive_runtime_policy; then
   echo 'Final repair verification failed: adaptive runtime/RAM policy is still stale or incomplete. The installer will not report success while runtimePolicy remains PARTIAL.' >&2
   exit 1
 fi
+# Record the actual reconciled Hermes container only after the selected stack
+# and final adaptive policy have passed their installer verification gates.
+python3 ./managed-upstreams.py record --stack . --installer-version "$INSTALLER_VERSION" || { echo 'Could not record exact managed-upstream resolution state.' >&2; exit 1; }
 # This is intentionally advisory rather than an implicit resource-policy rewrite
 # or restart. A current fingerprint does not prove an earlier OOM is resolved.
 if report_unresolved_container_oom; then

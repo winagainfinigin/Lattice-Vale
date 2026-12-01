@@ -332,6 +332,51 @@ def inspect_image(ref: str) -> dict[str, object] | None:
         return {"declaredRef": ref, "unavailable": True}
 
 
+def inspect_hermes_container(stack: Path, declared: object) -> dict[str, object]:
+    """Record actual container identity separately from the mutable declared tag.
+
+    This is an observation, not proof of health, upstream source, or rollback safety.
+    Never record arbitrary container labels, environment, or custom image names here.
+    """
+    fields = ["{{json .Id}}", "{{json .Image}}", "{{json .State.Running}}",
+              '{{json (index .Config.Labels "com.docker.compose.project")}}',
+              '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}',
+              '{{json (index .Config.Labels "com.docker.compose.service")}}']
+    cmd = ["docker", "container", "inspect", "hermes-agent", "--format", "[" + ",".join(fields) + "]"]
+    unknown = {"available": False}
+    try:
+        raw = json.loads(run(cmd, timeout=20).stdout)
+        if not isinstance(raw, list) or len(raw) != len(fields):
+            return unknown
+        container, image, running, project, directory, service = raw
+        if (not isinstance(container, str) or not re.fullmatch(r"[0-9a-f]{64}", container)
+                or not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+                or type(running) is not bool or project != "hermesstack" or service != "hermes"
+                or not isinstance(directory, str) or not directory
+                or Path(directory).resolve() != stack.resolve()):
+            return unknown
+        data = json.loads(run(["docker", "image", "inspect", image], timeout=30).stdout)
+        if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+            return unknown
+        obj = data[0]
+        if obj.get("Id") != image or json.loads(run(cmd, timeout=20).stdout) != raw:
+            return unknown
+        config = obj.get("Config") or {}
+        labels = config.get("Labels") or {} if isinstance(config, dict) else {}
+        rev = labels.get("org.opencontainers.image.revision") if isinstance(labels, dict) else None
+        revision = rev if isinstance(rev, str) and re.fullmatch(r"[0-9a-f]{40}", rev) else None
+        digests = obj.get("RepoDigests")
+        digest_values = sorted({m.group(1) for value in digests if isinstance(value, str)
+                                if (m := re.fullmatch(r"[A-Za-z0-9._:/-]+@(sha256:[0-9a-f]{64})", value))}) if isinstance(digests, list) else []
+        declared_id = declared.get("imageId") if isinstance(declared, dict) else None
+        matches = image == declared_id if isinstance(declared_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", declared_id) else None
+        return {"available": True, "containerId": container, "imageId": image,
+                "running": running, "matchesDeclaredImage": matches,
+                "repoDigestValues": digest_values, "revisionLabel": revision}
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        return unknown
+
+
 def git_value(repo: Path, args: list[str]) -> str | None:
     try:
         value = run(["git", "-C", str(repo), *args], timeout=20).stdout.strip()
@@ -363,6 +408,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         "policy": "latest-supported-upstream",
         "channels": {key: get_env(lines, key) for key in [*image_keys, "QMD_VERSION"] if get_env(lines, key)},
         "images": images,
+        "hermesContainer": inspect_hermes_container(stack, images.get("HERMES_IMAGE")),
         "honcho": honcho,
         "directml": {
             "policy": "LatticeVale compatibility envelope",
