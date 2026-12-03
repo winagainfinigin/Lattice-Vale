@@ -311,3 +311,134 @@ with tempfile.TemporaryDirectory() as td:
         pass
     else:
         raise AssertionError('symlinked Honcho checkout was trusted')
+
+# Regression for the actual Option 1 traceback: stable v-prefixed tags used to
+# pass the filter but then call .groups() on a failed word-boundary search.
+# Execute both real selectors against actual lightweight and annotated Git refs.
+import io
+from contextlib import redirect_stdout
+from http.client import IncompleteRead
+import sys
+up_spec = importlib.util.spec_from_file_location('honcho_upstream_selector', ROOT/'stack/managed-upstreams.py')
+upstream = importlib.util.module_from_spec(up_spec); up_spec.loader.exec_module(upstream)
+with tempfile.TemporaryDirectory(prefix='lv-honcho-tags-') as td:
+    stack = Path(td)
+    repo = stack/'vendor/honcho'
+    repo.mkdir(parents=True)
+    def git(*args):
+        return subprocess.run(['git','-C',str(repo),*args],check=True,capture_output=True,text=True,timeout=10).stdout
+    git('init','-q'); git('config','user.name','Fixture'); git('config','user.email','fixture@example.invalid')
+    git('config','commit.gpgsign','false'); git('config','tag.gpgsign','false')
+    git('commit','--allow-empty','-qm','first'); first = git('rev-parse','HEAD').strip()
+    git('tag','v3.7.0'); git('tag','3.10.0')
+    git('commit','--allow-empty','-qm','second'); latest = git('rev-parse','HEAD').strip()
+    git('tag','-a','v3.10.0','-m','annotated'); git('tag','v9.0.0-rc.1'); git('tag','malformed')
+    annotated = git('rev-parse','refs/tags/v3.10.0').strip()
+    full = git('ls-remote','--tags',str(repo)); unpeeled = git('ls-remote','--tags','--refs',str(repo))
+    assert annotated != latest and f'{latest}\trefs/tags/v3.10.0^{{}}' in full
+    official = 'https://github.com/plastic-labs/honcho.git'
+    env = {'LATTICEVALE_HONCHO_SOURCE_AUTO':latest, 'HERMES_IMAGE':'private.invalid/user:1'}
+    options = {'honcho':True,'qmd':False,'ollamaBackend':'windows-native'}
+    (stack/'install-options.json').write_text(json.dumps(options))
+    (stack/'.env').write_text('\n'.join(k+'='+v for k,v in env.items())+'\n')
+    def checkout(current=latest, origin=official, rc=0):
+        return [process(current,rc),process(origin)]
+    # Exercise the same optional_sources path as the crash, rather than merely
+    # testing a regex. This assertion raises AttributeError on the old source.
+    with patch.object(mod,'honcho_checkout_command',side_effect=checkout()), patch.object(mod,'command',return_value=process(full)):
+        assert mod.optional_sources(stack,env,options)==([],[])
+    for listing in (full, '\n'.join(reversed(full.splitlines())), full+full):
+        assert mod.latest_honcho_stable_commit(listing)==latest
+    assert mod.latest_honcho_stable_commit(first+'\trefs/tags/3.7.0\n')==first
+    for listing in (unpeeled, '\n'.join(reversed(unpeeled.splitlines())),unpeeled+unpeeled):
+        with patch.object(upstream,'run',return_value=process(listing)):
+            assert upstream.latest_honcho_stable_tag(official)=='v3.10.0'
+    for invalid in ('', 'broken response', 'not-a-sha\trefs/tags/v3.10.0',
+                    latest+'\trefs/tags/v9.0.0-rc.1', latest+'\trefs/tags/v9.0.0+build',
+                    full+first+'\trefs/tags/v3.10.0\n',latest+'\trefs/tags/v3.10.0^{}\n'):
+        assert mod.latest_honcho_stable_commit(invalid) is None, invalid
+    with patch.object(mod,'honcho_checkout_command',side_effect=checkout(first)),patch.object(mod,'command',return_value=process(full)):
+        assert mod.optional_sources(stack,{**env,'LATTICEVALE_HONCHO_SOURCE_AUTO':first},options)==(['Newer or different official Honcho stable source'],[])
+    for remote in (process(full,rc=128),process('bad'),process('')):
+        with patch.object(mod,'honcho_checkout_command',side_effect=checkout()),patch.object(mod,'command',return_value=remote):
+            assert mod.optional_sources(stack,env,options)==([],['Cannot determine latest Honcho stable tag'])
+    for checkout_result in (checkout(rc=128),checkout(current=''),checkout(origin='')):
+        with patch.object(mod,'honcho_checkout_command',side_effect=checkout_result),patch.object(mod,'command') as remote:
+            assert mod.optional_sources(stack,env,options)==([],['Cannot inspect Honcho checkout'])
+            remote.assert_not_called()
+    for current, origin in ((first,official),(latest,'https://example.invalid/custom.git')):
+        with patch.object(mod,'honcho_checkout_command',side_effect=checkout(current,origin)),patch.object(mod,'command') as remote:
+            assert mod.optional_sources(stack,env,options)==([],[])
+            remote.assert_not_called()
+    with patch.object(mod,'honcho_checkout_command',side_effect=OSError('permission denied')):
+        assert mod.optional_sources(stack,env,options)==([],['Cannot compare Honcho source'])
+    with patch.object(mod,'honcho_checkout_command',side_effect=checkout()),patch.object(mod,'command',side_effect=subprocess.TimeoutExpired('git',30)):
+        assert mod.optional_sources(stack,env,options)==([],['Cannot compare Honcho source'])
+    # A malformed or failed QMD probe cannot discard a confirmed Honcho update.
+    both = {**options,'qmd':True}
+    def mixed_cmd(args, timeout=30, **kw):
+        if args[:2]==['docker','run']:
+            assert args[args.index('--pull')+1]=='never'
+            return process('qmd 2.5.3')
+        assert args[:2]==['git','ls-remote'],args
+        return process(full)
+    for payload in ([],None,{'version':None},{'version':123},{'version':'2.6.0-rc.1'}, {'version':'junk 2.6.0'}):
+        with patch.object(mod,'command',side_effect=mixed_cmd),patch.object(mod,'urlopen',return_value=io.BytesIO(json.dumps(payload).encode())),patch.object(mod,'honcho_checkout_command',side_effect=checkout(first)):
+            assert mod.optional_sources(stack,{**env,'LATTICEVALE_HONCHO_SOURCE_AUTO':first},both)==(['Newer or different official Honcho stable source'],['Cannot determine current QMD stable release'])
+    for exc in (IncompleteRead(b'partial'), OSError('offline'), RecursionError('malformed nested JSON'), UnicodeDecodeError('utf-8',b'\xff',0,1,'invalid')):
+        with patch.object(mod,'command',side_effect=mixed_cmd),patch.object(mod,'urlopen',side_effect=exc),patch.object(mod,'honcho_checkout_command',side_effect=checkout(first)):
+            assert mod.optional_sources(stack,{**env,'LATTICEVALE_HONCHO_SOURCE_AUTO':first},both)==(['Newer or different official Honcho stable source'],['Cannot compare QMD npm versions'])
+    # Captured official GitHub tag objects and peeled commits (verified by
+    # read-only GitHub API). This is a fixed sample, not a latest-release pin.
+    official_refs = (
+        '207a52a6e864de404570a2ad11cc1526d756e557\trefs/tags/v3.7.0\n'
+        '2addbf6231ea9cd318a5532b4156c095b6463217\trefs/tags/v3.7.0^{}\n'
+        '7e76e89ff8e2d5ed939741e61f382d435d589cdb\trefs/tags/v3.6.2\n'
+        'e212feef9bb0e085b2a660a0181d13234dbf858b\trefs/tags/v3.6.2^{}\n'
+    )
+    assert mod.latest_honcho_stable_commit(official_refs)=='2addbf6231ea9cd318a5532b4156c095b6463217'
+    with patch.object(upstream,'run',return_value=process('\n'.join(row for row in official_refs.splitlines() if not row.endswith('^{}')))):
+        assert upstream.latest_honcho_stable_tag(official)=='v3.7.0'
+    def qmd_then_failed_honcho(args,timeout=30,**kw):
+        if args[:2]==['docker','run']:
+            return process('qmd 2.5.3')
+        return process(rc=128)
+    with patch.object(mod,'command',side_effect=qmd_then_failed_honcho),patch.object(mod,'urlopen',return_value=io.BytesIO(b'{"version":"2.10.0"}')),patch.object(mod,'honcho_checkout_command',side_effect=checkout()):
+        assert mod.optional_sources(stack,env,both)==(['Newer QMD npm release'],['Cannot determine latest Honcho stable tag'])
+    with patch.object(mod,'command') as command_mock,patch.object(mod,'honcho_checkout_command') as checkout_mock:
+        assert mod.optional_sources(stack,env,{'honcho':False,'qmd':False})==([],[])
+        command_mock.assert_not_called(); checkout_mock.assert_not_called()
+    with patch.object(mod,'command') as command_mock:
+        assert mod.optional_sources(stack,{**env,'QMD_VERSION':'2.5.3-custom'}, {'qmd':True})==([],[])
+        command_mock.assert_not_called()
+    with tempfile.TemporaryDirectory() as empty:
+        assert mod.optional_sources(Path(empty),{}, {'honcho':True})==(['Managed Honcho source missing'],[])
+    # The actual CLI protocol must retain verified prerequisite updates when a
+    # separate source is unknown; Option 1 then selects the prerequisites path.
+    with patch.object(mod,'latest_apt',return_value=(['Ubuntu package update: ca-certificates'],[])),patch.object(mod,'image_updates',return_value=([],[])),patch.object(mod,'honcho_checkout_command',side_effect=checkout()),patch.object(mod,'command',return_value=process('bad',128)),patch.object(mod.os,'geteuid',return_value=0),patch.object(sys,'argv',['checker',str(stack)]),redirect_stdout(io.StringIO()) as out:
+        assert mod.main()==0
+    assert out.getvalue().splitlines()==['UPDATE: Ubuntu package update: ca-certificates','UNVERIFIED: Cannot determine latest Honcho stable tag','LATTICEVALE_MANAGED_UPDATE_STATUS=available','LATTICEVALE_MANAGED_UPDATE_SCOPE=prerequisites']
+    for tags, expected in ((full,'none'),('', 'unknown')):
+        with patch.object(mod,'latest_apt',return_value=([],[])),patch.object(mod,'image_updates',return_value=([],[])),patch.object(mod,'honcho_checkout_command',side_effect=checkout()),patch.object(mod,'command',return_value=process(tags)),patch.object(mod.os,'geteuid',return_value=0),patch.object(sys,'argv',['checker',str(stack)]),redirect_stdout(io.StringIO()) as out:
+            assert mod.main()==0
+        assert out.getvalue().splitlines()[-2:]==['LATTICEVALE_MANAGED_UPDATE_STATUS='+expected,'LATTICEVALE_MANAGED_UPDATE_SCOPE=none']
+    # A confirmed application update survives an unavailable prerequisite source.
+    with patch.object(mod,'latest_apt',return_value=([],['APT unavailable'])),patch.object(mod,'image_updates',return_value=([],[])),patch.object(mod,'honcho_checkout_command',side_effect=checkout()),patch.object(mod,'command',return_value=process(first+'\trefs/tags/v4.0.0\n')):
+        updates, errors=mod.check(stack)
+        assert updates==['Newer or different official Honcho stable source'] and errors==['APT unavailable'] and mod.update_scope(updates)=='full'
+    with patch.object(mod,'command',return_value=process(rc=125,stderr='permission denied')):
+        assert mod.optional_sources(stack,{}, {'qmd':True})==([],['Cannot determine installed QMD version'])
+    with patch.object(mod,'command',return_value=process(rc=125,stderr='docker: Error response from daemon: No such image: hermes-qmd:local')):
+        assert mod.optional_sources(stack,{}, {'qmd':True})==(['QMD image missing or its installed version is unreadable'],[])
+    # Probe errors are not evidence of missing optional Docker images.
+    with patch.object(mod,'command',return_value=process(rc=1,stderr='permission denied')):
+        assert mod.image_updates({'HERMES_IMAGE':'private.invalid/user:1'}, {'matrix':True,'ollamaBackend':'windows-native'},stack)==([],['Cannot inspect locally imported Docker image: SYNAPSE_IMAGE','Cannot inspect locally imported Docker image: POSTGRES_IMAGE'])
+    with patch.object(mod,'command',return_value=process('[null]')):
+        assert mod.image_updates({'HERMES_IMAGE':'private.invalid/user:1'}, {'matrix':True,'ollamaBackend':'windows-native'},stack)==([],['Cannot verify locally imported Docker image digest: SYNAPSE_IMAGE','Cannot verify locally imported Docker image digest: POSTGRES_IMAGE'])
+    def apt_cmd(args,timeout=30):
+        if args[0]=='apt-cache': return process('Installed: 1.0\nCandidate: 2.0\n')
+        if args[0]=='dpkg': return process(rc=2)
+        return process()
+    with patch.object(mod,'command',side_effect=apt_cmd):
+        assert mod.latest_apt()==([],['Cannot compare package versions: '+p for p in mod.PACKAGES])
+print('PASS actual Git tag inventory, cross-selector agreement, original traceback, source isolation and update scope')

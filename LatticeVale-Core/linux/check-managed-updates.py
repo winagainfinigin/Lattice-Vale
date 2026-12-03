@@ -7,6 +7,7 @@ LatticeVale state. A failed remote check is UNKNOWN, not proof of currency.
 """
 from __future__ import annotations
 
+from http.client import HTTPException
 import json
 import os
 import pwd
@@ -37,9 +38,9 @@ VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
 
 
 def command(args: list[str], timeout: int = 30, *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    env = None
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
     if args[0] == "docker":
-        env = os.environ.copy()
         for key in ("DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"):
             env.pop(key, None)
         env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
@@ -94,7 +95,7 @@ def latest_apt() -> tuple[list[str], list[str]]:
         if refresh.returncode != 0 or "failed to fetch" in refresh.stderr.lower() or "some index files failed" in refresh.stderr.lower():
             errors.append("Ubuntu package index refresh was incomplete")
             return updates, errors
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         errors.append("Ubuntu package index refresh was unavailable")
         return updates, errors
     for package in PACKAGES:
@@ -108,9 +109,13 @@ def latest_apt() -> tuple[list[str], list[str]]:
             current, proposed = installed.group(1), candidate.group(1)
             if current == "(none)":
                 updates.append(f"Missing managed Ubuntu package: {package}")
-            elif command(["dpkg", "--compare-versions", proposed, "gt", current], 5).returncode == 0:
-                updates.append(f"Ubuntu package update: {package}")
-        except (OSError, subprocess.TimeoutExpired):
+            else:
+                comparison = command(["dpkg", "--compare-versions", proposed, "gt", current], 5)
+                if comparison.returncode == 0:
+                    updates.append(f"Ubuntu package update: {package}")
+                elif comparison.returncode != 1:
+                    errors.append(f"Cannot compare package versions: {package}")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             errors.append(f"Cannot compare package versions: {package}")
     return updates, errors
 
@@ -223,7 +228,7 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                 fmt = "{{json .RepoDigests}}"
             local = command(["docker", "image", "inspect", current, "--format", fmt], 20)
             if local.returncode:
-                if key == "HERMES_IMAGE" and not re.search(r"(?im)\bno such (?:image|object):", local.stderr):
+                if not re.search(r"(?im)\bno such (?:image|object):", local.stderr):
                     errors.append(f"Cannot inspect locally imported Docker image: {key}")
                 else:
                     updates.append(f"Managed Docker image not installed: {key}")
@@ -237,7 +242,8 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                     raise ValueError("Invalid Hermes image ID")
             else:
                 digests = json.loads(local.stdout)
-            if not isinstance(digests, list) or not digests:
+            if not isinstance(digests, list) or not digests or not all(
+                    isinstance(d, str) and re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", d) for d in digests):
                 errors.append(f"Cannot verify locally imported Docker image digest: {key}")
                 continue
             registry = command(["docker", "buildx", "imagetools", "inspect", current], 30)
@@ -246,7 +252,7 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                 errors.append(f"Cannot verify registry digest: {key}")
                 continue
             remote = match.group(1)
-            if not any(str(d).rsplit("@", 1)[-1] == remote for d in digests):
+            if not any(d.rsplit("@", 1)[-1] == remote for d in digests):
                 updates.append(f"Newer managed Docker image digest: {key}")
             elif key == "HERMES_IMAGE":
                 drift = hermes_container_drift(stack, local_id)
@@ -259,14 +265,53 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
     return updates, errors
 
 
+def latest_honcho_stable_commit(output: str) -> str | None:
+    """Select the same stable tag as managed-upstreams.py, using its peeled commit.
+
+    The checker runs via stdin before staging, so it cannot import the stack
+    reconciler. Keep the stable grammar and (version, tag) tie-break identical;
+    regression fixtures exercise both with the same Git ref inventory.
+    """
+    refs: dict[str, str] = {}
+    versions: dict[str, tuple[int, int, int]] = {}
+    peeled_refs: dict[str, str] = {}
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) != 2 or not parts[1].startswith("refs/tags/"):
+            return None
+        sha, ref = parts
+        name = ref[len("refs/tags/"):]
+        peeled = name.endswith("^{}")
+        tag = name[:-3] if peeled else name
+        match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", tag)
+        if not match:
+            continue
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return None
+        target = peeled_refs if peeled else refs
+        if tag in target and target[tag] != sha:
+            return None
+        target[tag] = sha
+        versions[tag] = tuple(map(int, match.groups()))
+    if not refs or not peeled_refs.keys() <= refs.keys():
+        return None
+    tag = max(refs, key=lambda name: (versions[name], name))
+    return peeled_refs.get(tag, refs[tag])
+
+
 def optional_sources(stack: Path, env: dict[str, str], options: dict) -> tuple[list[str], list[str]]:
     updates: list[str] = []
     errors: list[str] = []
     if options.get("qmd") and owned(env, "QMD_VERSION", "latest"):
         try:
-            local = command(["docker", "run", "--rm", "--network", "none", "--entrypoint", "qmd", "hermes-qmd:local", "--version"], 20)
+            local = command(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "qmd", "hermes-qmd:local", "--version"], 20)
             if local.returncode:
-                updates.append("QMD image missing or its installed version is unreadable")
+                if re.search(r"(?im)\bno such image:\s*(?:docker.io/library/)?hermes-qmd:local(?:\s|$)", local.stderr):
+                    updates.append("QMD image missing or its installed version is unreadable")
+                else:
+                    errors.append("Cannot determine installed QMD version")
             else:
                 match = VERSION.search(local.stdout + local.stderr)
                 if not match:
@@ -274,13 +319,14 @@ def optional_sources(stack: Path, env: dict[str, str], options: dict) -> tuple[l
                 else:
                     request = Request("https://registry.npmjs.org/@tobilu%2Fqmd/latest", headers={"User-Agent": "LatticeVale-update-check/14.7.0"})
                     with urlopen(request, timeout=15) as response:
-                        release = json.load(response).get("version", "")
-                    proposed = VERSION.search(release)
+                        payload = json.load(response)
+                    release = payload.get("version") if isinstance(payload, dict) else None
+                    proposed = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", release) if isinstance(release, str) else None
                     if not proposed:
                         errors.append("Cannot determine current QMD stable release")
                     elif tuple(map(int, proposed.groups())) > tuple(map(int, match.groups())):
                         updates.append("Newer QMD npm release")
-        except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, HTTPException, RecursionError, subprocess.TimeoutExpired):
             errors.append("Cannot compare QMD npm versions")
     if options.get("honcho"):
         repo = stack / "vendor" / "honcho"
@@ -295,30 +341,20 @@ def optional_sources(stack: Path, env: dict[str, str], options: dict) -> tuple[l
                 official = origin.stdout.strip() in ("https://github.com/plastic-labs/honcho.git", "https://github.com/plastic-labs/honcho")
                 installer_owned = official and (bool(previous_auto) and current == previous_auto or
                     not previous_auto and current in {"444897975c95393b0d48024470ece03c025d3aa4"})
-                if head.returncode or origin.returncode:
+                if (head.returncode or origin.returncode or not re.fullmatch(r"[0-9a-f]{40}", current)
+                        or not origin.stdout.strip()):
                     errors.append("Cannot inspect Honcho checkout")
                 elif installer_owned:
                     remote = command(["git", "ls-remote", "--tags", "https://github.com/plastic-labs/honcho.git"], 30)
-                    # Annotated Git tags have a tag-object SHA distinct from
-                    # the checked-out commit SHA. Prefer the peeled ^{} entry.
-                    tags: dict[str, str] = {}
-                    for line in remote.stdout.splitlines():
-                        parts = line.split()
-                        if len(parts) != 2 or not parts[1].startswith("refs/tags/"):
-                            continue
-                        name = parts[1][len("refs/tags/"):]
-                        peeled = name.endswith("^{}")
-                        tag = name[:-3] if peeled else name
-                        if not re.fullmatch(r"v?\d+\.\d+\.\d+", tag):
-                            continue
-                        if peeled or tag not in tags:
-                            tags[tag] = parts[0]
-                    stable = [(tuple(map(int, VERSION.search(tag).groups())), sha) for tag, sha in tags.items()]
-                    if remote.returncode or not stable:
+                    if remote.returncode:
                         errors.append("Cannot determine latest Honcho stable tag")
-                    elif current != max(stable)[1]:
-                        updates.append("Newer or different official Honcho stable source")
-        except (OSError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+                    else:
+                        latest = latest_honcho_stable_commit(remote.stdout)
+                        if latest is None:
+                            errors.append("Cannot determine latest Honcho stable tag")
+                        elif current != latest:
+                            updates.append("Newer or different official Honcho stable source")
+        except (OSError, KeyError, RuntimeError, ValueError, subprocess.TimeoutExpired):
             errors.append("Cannot compare Honcho source")
     return updates, errors
 

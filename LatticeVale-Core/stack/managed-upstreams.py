@@ -186,20 +186,25 @@ def stable_tag_key(tag: str) -> tuple[int, int, int]:
 
 def latest_honcho_stable_tag(origin: str) -> str:
     cp = run(["git", "ls-remote", "--tags", "--refs", origin], timeout=90)
-    tags: list[str] = []
+    tags: dict[str, str] = {}
     for raw in cp.stdout.splitlines():
+        if not raw.strip():
+            continue
         parts = raw.split()
         if len(parts) != 2 or not parts[1].startswith("refs/tags/"):
-            continue
+            raise RuntimeError("Malformed Honcho remote tag response")
         tag = parts[1][len("refs/tags/"):]
         try:
             stable_tag_key(tag)
         except ValueError:
             continue
-        tags.append(tag)
+        sha = parts[0]
+        if not re.fullmatch(r"[0-9a-f]{40}", sha) or (tag in tags and tags[tag] != sha):
+            raise RuntimeError("Invalid or conflicting Honcho stable tag identity")
+        tags[tag] = sha
     if not tags:
         raise RuntimeError("Honcho has no stable semantic-version tag reachable from its official origin")
-    return max(tags, key=stable_tag_key)
+    return max(tags, key=lambda tag: (stable_tag_key(tag), tag))
 
 
 def reconcile_honcho(stack: Path, lines: list[str], *, refresh: bool, fresh: bool) -> tuple[list[str], dict[str, object]]:

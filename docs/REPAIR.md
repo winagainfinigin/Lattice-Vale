@@ -135,6 +135,10 @@ Current package: v14.6.8. For safety and release details see [CHANGELOG](CHANGEL
 
 For the installer-managed Hermes stable channel, Option 1 resolves the effective Compose image and compares the local image ID with the owned container's actual image ID after confirming the registry digest. A difference requests the existing controlled refresh path; a missing container uses ordinary repair, and ambiguous ownership or unreadable metadata is unverified. Explicit custom Compose image selections are not treated as stale managed stable images. No canary is selected automatically. The pre-install backup and existing preservation rules still apply.
 
+### 14.7.0 managed update detection
+
+Honcho stable tag detection accepts both `v3.7.0` and `3.7.0`, orders versions numerically, and uses the peeled commit for annotated tags. Detection and refresh use the same deterministic version/tag ordering. Failed or malformed source probes are reported as `UNVERIFIED`; confirmed changes from other sources remain actionable. QMD version checks never pull images. A prerequisite-only result remains isolated from the full application refresh; Option 6 is still an explicit forced refresh.
+
 ### 14.7.0 prerequisite-only refresh and gateway evidence
 
 When Option 1 confirms only Ubuntu prerequisite changes (for example `ca-certificates`), it runs the prerequisite package phase without forcing application image pulls, rebuilds, model validation or a new full-refresh handoff. Ordinary live repair can still perform necessary work; a pending full refresh is resumed, and confirmed Docker/application changes and explicit Option 6 retain the existing full refresh. Unverified update sources do not manufacture a full-refresh request. Git metadata for an owned Honcho checkout is read under its existing eligible stack owner; mismatched ownership or unsafe paths remain unverified. No global Git trust is modified.
