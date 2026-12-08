@@ -1,4 +1,4 @@
-# LatticeVale 14.7.0 function and danger-zone index
+# LatticeVale 14.7.1 function and danger-zone index
 
 Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 **Documentation only**; line numbers are references, not API contracts. No code is moved.

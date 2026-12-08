@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic, sharded LatticeVale regression-suite runner.
 
-The release contract is intentionally explicit: v14.7.0 release ships 154 deterministic
+The release contract is intentionally explicit: v14.7.1 release ships 154 deterministic
 *-fixtures.py programs.  The suite can be run as six bounded shards to avoid CI or
 wrapper time ceilings, while invoking this file without --shard still executes all
 shards and reports one authoritative 154/154 result.
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import signal
+import shutil
 import time
 from typing import Iterable
 
@@ -23,6 +24,15 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
 EXPECTED_FIXTURE_COUNT = 154
+# External utilities used by the real shell/CLI fixtures, not their mocked services.
+REQUIRED_BINARIES = (
+    'bash', 'sh', 'python3', 'jq', 'git', 'awk', 'sed', 'grep', 'cut', 'tr',
+    'sort', 'head', 'tail', 'find', 'xargs', 'timeout', 'stat', 'readlink',
+    'realpath', 'sha256sum', 'mktemp', 'install', 'chmod', 'cp', 'mv', 'rm',
+    'mkdir', 'cat', 'date', 'tar', 'gzip', 'id', 'env', 'getent', 'curl',
+    'nproc', 'ps', 'sleep', 'dirname', 'basename', 'touch', 'wc', 'tee',
+    'df', 'du', 'cmp', 'uname', 'chown', 'findmnt',
+)
 SHARDS: tuple[tuple[str, int, int], ...] = (
     ("01-core", 1, 25),
     ("02-installer", 26, 50),
@@ -154,6 +164,12 @@ def main() -> int:
         for name, start, end in SHARDS:
             print(f"{name}: fixtures {start}-{end} ({end-start+1})")
         return 0
+
+    missing = [name for name in REQUIRED_BINARIES if shutil.which(name) is None]
+    if missing:
+        print('REGRESSION PREFLIGHT: missing required external binaries: ' + ', '.join(missing)
+              + '. Install the required Linux test utilities before running fixtures.', file=sys.stderr)
+        return 2
 
     try:
         all_fixtures = fixtures()

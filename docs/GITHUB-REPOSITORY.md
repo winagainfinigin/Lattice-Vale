@@ -6,7 +6,7 @@
 > **v14.6.6 current-release update policy:** installer-managed application software now uses latest-supported stable upstream resolution when a managed refresh is due; Option 6 forces that refresh after the per-run pre-install backup choice. Mutating existing-stack modes (Options 1, 2, 4, 5, and 6) offer the backup skip choice with live progress. A per-run Ubuntu APT refresh choice appears when refresh is planned or its need cannot be determined; targeted package installs still run when skipped. Explicit overrides remain preserved, stateful database/cache majors stay compatibility-bounded, and PyTorch/DirectML remains a qualified ABI envelope. Exact resolved artifacts are recorded in `data/latticevale/managed-upstreams.json`.
 
 
-This document describes the LatticeVale **v14.7.0** repository/release contract for GitHub.
+This document describes the LatticeVale **v14.7.1** repository/release contract for GitHub.
 
 The tag, `LatticeVale-Core/VERSION.txt`, verified source manifest, release ZIP, SHA-256 sidecar, and provenance record must identify the same source commit. Release assets are built by the pinned-action workflow from the tagged checkout, never from a separate working directory. The archive must contain exactly one `Lattice-Vale/` root and no `.git` metadata, bytecode, unmanifested files, or path escapes.
 
@@ -37,7 +37,7 @@ The publishable full release must:
 
 ## Repository patched-files ZIP
 
-**Latest 14.6.7 same-version cumulative repair overlay (2026-11-13):** The
+**Historical 14.6.7 same-version cumulative repair overlay (2026-11-13):** The
 budget-aware replacement recovery and Element/Adlice diagnostic cumulative
 changed-files ZIP is based on the verified 14.6.7 GitHub source at
 `8a72f5989ef438d5d92e1679656e89240b963991`, *not* the original 14.6.6
@@ -48,22 +48,22 @@ entries. All modified documentation must be rehashed before packaging.
 A passing manifest is not evidence of new GitHub Actions success or live WSL
 repair; those require separate tests.
 
-The patched-files archive is for updating a **source checkout**, not a live `~/hermes-stack`. The v14.6.7 changed-files-only overlay contains cumulative replacement files relative to the exact v14.6.6 GitHub baseline `74050427`; later corrections should explicitly declare their own baseline. It must use the single `Lattice-Vale/` root and contain only changed/new repository files relative to its declared base, plus any files needed to make the patch self-describing. Deletions, if ever required, must be represented by the repository's explicit delete-list mechanism rather than path tricks.
+The 14.7.1 changed-files archive targets exact GitHub main commit `44f3540da2c0f25d1af5a46e638960649b484251`. See [RELEASE.md](RELEASE.md#1471-source-identity). The patched-files archive is for updating a **source checkout**, not a live `~/hermes-stack`. The v14.6.7 changed-files-only overlay contains cumulative replacement files relative to the exact v14.6.6 GitHub baseline `74050427`; later corrections should explicitly declare their own baseline. It must use the single `Lattice-Vale/` root and contain only changed/new repository files relative to its declared base, plus any files needed to make the patch self-describing. Deletions, if ever required, must be represented by the repository's explicit delete-list mechanism rather than path tricks.
 
 Installed LatticeVale systems must use the full release and **Resume / repair installation** so backups, ownership checks, schema migration, derived-state regeneration, and checkpoint reconciliation run normally.
 
 ## Pre-publication checks
 
-Before publishing v14.6.7:
+Before publishing v14.7.1:
 
 - version/schema/policy/fixture-count documentation must agree with source;
-- all 151 deterministic fixtures across the six current shards and both resume simulations must pass in their supported environments;
+- all 154 deterministic fixtures across the six current shards and both resume simulations must pass in their supported environments;
 - the inherited v14.6.5 Matrix/Tailscale identity preservation, external reachability, and managed gateway-migration requirements must remain satisfied; v14.6.6 additionally verifies the bounded resource controller, overlay ownership, and static-to-dynamic resource-policy reconciliation; gateway migration recovery must accept nonzero Hermes results only when fresh state, the matching default s6 PID, and the expected managed-profile set prove convergence;
 - Bash/Python/static checks and Windows PowerShell parse/manifest checks must pass in CI; use the documented isolated Windows PowerShell verifier (`powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\installer\verify-release.ps1`) from the `Lattice-Vale` root;
 - `installer/SOURCE-SHA256SUMS.txt` must be regenerated after the final source/documentation change;
 - both ZIPs must have the required `Lattice-Vale/` root, valid CRCs, portable paths, no duplicate/case-colliding members, and byte-for-byte source equivalence; and
 - no individual repository file may exceed 100 MiB.
 
-The current full release is built from the qualified `main` commit. The `14.6.7` tag must identify that exact commit before publication; do not publish a ZIP against an older tag target.
+The current full release is built from the qualified `main` commit. The `14.7.1` tag must identify that exact commit before publication; do not publish a ZIP against an older tag target.
 
 GitHub's community-health checklist is a recommendation rather than a special LatticeVale runtime requirement. LatticeVale keeps its existing README, MIT license, contribution, security, support, issue-template, pull-request, and CI metadata synchronized so repository users receive current guidance.

@@ -1,6 +1,6 @@
-# LatticeVale 14.7.0 overlay verification and scope
+# LatticeVale 14.7.1 consolidation verification and scope
 
-The v14.7.0 changes described in [the development review](DEVELOPMENT-14.7.0-REVIEW.md) require the normal **154-fixture** contract, both resume simulations, full static audit, source-manifest regeneration with `tools/New-SourceManifest.ps1`, `installer/verify-release.ps1`, a clean GitHub Actions run, and Windows PowerShell 5.1/7 parsing. Linux fixture success does not prove DirectML GPU behavior, Hermes retry handling, backup restoration, Docker database version interoperability, or actual Windows/WSL end-to-end behavior. Do not claim completion of those gates without their output. Tests for the function index, read-only restore, preflight backup space, qualification failure reports, and DirectML HTTP behavior use executable/mocked behavior rather than grepping newly inserted source text.
+The inherited v14.7.0 changes described in [the development review](DEVELOPMENT-14.7.0-REVIEW.md) require the normal **154-fixture** contract, both resume simulations, full static audit, source-manifest regeneration with `tools/New-SourceManifest.ps1`, `installer/verify-release.ps1`, a clean GitHub Actions run, and Windows PowerShell 5.1/7 parsing. Linux fixture success does not prove DirectML GPU behavior, Hermes retry handling, backup restoration, Docker database version interoperability, or actual Windows/WSL end-to-end behavior. Do not claim completion of those gates without their output. Tests for the function index, read-only restore, preflight backup space, qualification failure reports, and DirectML HTTP behavior use executable/mocked behavior rather than grepping newly inserted source text.
 
 # LatticeVale 14.6.7 Test Confidence Levels
 
@@ -37,7 +37,7 @@ transaction rollback, and deterministic CPU/RAM invariant sweeps. It also
 exercises WSL-visible processor counts of 1, 2, 4, 8, 16, 32, and 64, and
 RAM allocations from 2 through 128 GiB for both ordinary and DirectML
 planning. Impossible full-stack topologies fail instead of manufacturing
-capacity. The overall regression file count stays at 151.
+capacity. At that historical stage the regression file count stayed at 151; the current contract is 154.
 
 These tests prove **source behavior and conserved envelopes**, not deployment
 or speed. For real qualification, compare the pre-burst canonical v13 policy,
@@ -98,7 +98,7 @@ The Windows Obsidian check now verifies an executable through registered Windows
 
 ### v14.6.6 bounded resource-burst hotfix verification
 
-The 151-fixture suite adds `v14.6.6-burst-resource-fixtures.py`. It tests
+The historical 151-fixture suite added `v14.6.6-burst-resource-fixtures.py`. It tests
 canonical host-budget relaxation, workload-derived CPU weights/memory floors,
 unused quota borrowing, aggregate conservation, DirectML transitions,
 CPU/memory/I/O pressure response, Docker OOM freshness, fake transaction
@@ -110,4 +110,9 @@ are not an end-to-end performance result.
 
 ### 14.6.8 source-candidate validation boundary
 
-The 151 deterministic fixtures retain their existing six shard ranges. The RAM-policy fixture substitutes a synthetic MemTotal only in a disposable source copy; it separately checks that insufficient RAM still fails closed. `state-audit.py` tests recorded floating-image digests offline. The Linux regression/mocked resume jobs do not prove Windows PowerShell parsing, actual WSL2 lifecycle, real Docker resource behavior, native Windows applications, Element/Adlice false-positive status, or destructive uninstaller safety. Avoid modifying high-impact PowerShell uninstall/backup/firewall logic until Windows 5.1/7 mocked behavioral tests and live qualification are available.
+The current 154 deterministic fixtures run across six shards; the 151-fixture statement applied to the historical 14.6.x suite. The RAM-policy fixture substitutes a synthetic MemTotal only in a disposable source copy; it separately checks that insufficient RAM still fails closed. `state-audit.py` tests recorded floating-image digests offline. The Linux regression/mocked resume jobs do not prove Windows PowerShell parsing, actual WSL2 lifecycle, real Docker resource behavior, native Windows applications, Element/Adlice false-positive status, or destructive uninstaller safety. Avoid modifying high-impact PowerShell uninstall/backup/firewall logic until Windows 5.1/7 mocked behavioral tests and live qualification are available.
+
+
+## 14.7.1 current preflight
+
+Run `python tests/run-regressions.py` from `LatticeVale-Core` with PyYAML and the required Linux utilities (including jq). The runner checks its external prerequisites before fixture execution. CI checks every tracked `.py` and `.sh` file individually. The current suite is 154 fixtures across the six existing shards; both resume simulations and the official Windows manifest and parsing gates remain mandatory.

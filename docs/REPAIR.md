@@ -1,4 +1,4 @@
-# LatticeVale 14.7.0 backup inspection and manual recovery
+# LatticeVale 14.7.1 backup inspection and manual recovery
 
 **Supported in this update:** `LatticeVale-Core/stack/manage.sh restore BACKUP-DIR --plan`. With a backup directory specified, `--plan` is also the default. This command is read-only; **no automatic restore or apply command exists**. It requires the stack's `install-options.json` and `compatibility.conf` to remain readable for compatibility comparison. It refuses missing/unsafe archives, schema mismatch, missing expected metadata and unparseable PostgreSQL dump files. Running `pg_restore --list` requires a locally installed PostgreSQL client. A valid `--plan` is evidence of readable backup components, **not** proof that an application-consistent full restore will succeed.
 

@@ -3,7 +3,7 @@ name: Package LatticeVale release
 on:
   push:
     tags:
-      - '14.7.0'
+      - '[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       publish_release:
@@ -21,6 +21,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
+      - name: Verify tag matches source version before packaging
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath '.\LatticeVale-Core\VERSION.txt' -Raw).Trim()
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid release version: $version" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $version) { throw "Release tag $env:GITHUB_REF_NAME does not match VERSION.txt $version" }
       - name: Verify source manifest
         shell: pwsh
         run: .\installer\verify-release.ps1
@@ -44,7 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = (Get-Content -LiteralPath '.\LatticeVale-Core\VERSION.txt' -Raw).Trim()
-          if ($env:GITHUB_REF_NAME -ne $version) { throw "Release tag $env:GITHUB_REF_NAME does not match VERSION.txt $version" }
+          if ($env:GITHUB_REF_TYPE -ne 'tag' -or $env:GITHUB_REF_NAME -cne $version) { throw "Release tag $env:GITHUB_REF_NAME does not match VERSION.txt $version" }
           $zip = Get-ChildItem -LiteralPath "$env:RUNNER_TEMP\latticevale-release" -Filter '*.zip' | Select-Object -First 1
           if ($null -eq $zip) { throw 'Release ZIP was not built.' }
           gh release view $version *> $null

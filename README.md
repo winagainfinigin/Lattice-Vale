@@ -1,43 +1,27 @@
-# LatticeVale v14.7.0
+# LatticeVale v14.7.1
 
-## Current source and same-version hotfixes (consolidated)
+## What’s new in 14.7.1
 
-The **14.7.0** version number and persistent data schemas remain unchanged. The current
-`main` source incorporates the original canonical resource planner, the v14.6.6
-CPU/RAM burst controller, later transaction/repair fixes, and the following same-version
-corrections. Historical patch-by-patch details are in [CHANGELOG](docs/CHANGELOG.md),
-[resource policy](docs/RESOURCE-POLICY.md), and [security](docs/SECURITY.md), rather
-than repeated through this README.
+This is a consolidation release of the 14.7.0 tag and subsequent same-version
+corrections already in GitHub main. Version, release packaging, CI, tests and
+documentation are updated; there is no new runtime behavior or schema migration.
 
-- **Whole-stack CPU delegation:** independent CPU/RAM idleness, responsive priority-aware
-  CPU borrowing/reclaim, fairer simultaneous demand handling, and unchanged aggregate
-  CPU/RAM envelopes and memory/rollback protections. This is a source-level change;
-  verify real throughput and latency separately.
-- **Resource diagnostics:** `./manage.sh resources --explain` or `--json` provides
-  verified limits, Docker/cgroup pressure, and timestamped historical decisions.
-- **v14.7.0 Ollama GPU-verification hotfix (same version):** request-scoped keep-alive prevents the offload verifier
-  from measuring an already-unloaded model; results still require live device proof.
-- **Local-service security:** the selected DirectML gateway requires an installer-owned
-  bearer credential; only minimal unauthenticated health is exposed. QMD uses a dedicated
-  bridge shared with Hermes and its indexer, retaining model-download egress.
-- **Option 1 — Resume / repair:** installs the latest source scripts even without a
-  version bump, provisions/retains DirectML client credentials, and reconciles QMD
-  networking and the dynamic controller. **Hermes gateway recovery:** if upstream
-  registration of a missing exact s6 slot fails with `PermissionError`, retry only
-  that registration through the image's root-assisted API; continue ordinary
-  gateway lifecycle as `hermes`, preserve existing profiles, and verify the exact
-  slot before declaring success. Never recursively chmod/chown the service tree.
-  **Resource recovery:** Option 1 also resumes identity-verified replacement
-  journals with CPU/RAM donation checks applied only to the resource actually
-  being reduced. Restored canonical values for an unrelated borrowed resource
-  no longer falsely block recovery; unverified state still fails closed.
-  No unrelated upstream updates are forced without a verified availability change;
-  preserve backups, user overrides, Matrix identities, models and managed data.
+- Resource delegation and diagnostics: independent CPU/RAM idleness, bounded fair CPU
+  borrowing, cgroup-aware RAM safety, and `./manage.sh resources --explain` / `--json`.
+- Ollama GPU-verification: request-scoped keep-alive retains the model for offload proof.
+- Local-service defense in depth: authenticated DirectML clients and private QMD bridge
+  with model-download egress.
+- Option 1 repair: current source staging, exact Hermes s6 registration recovery,
+  verified replacement journals, metric-specific CPU/RAM donation checks, and preserved
+  user data, credentials and overrides. Further replacement during a pending recovery
+  remains a known unresolved condition; this release does not change recovery logic.
+- Release tooling: tag/version guard, manifest-built release archives, full tracked
+  Bash/Python syntax coverage, and fail-fast fixture prerequisite checks.
 
-**Important:** A changed-files ZIP is a repository overlay, **not** a live WSL patch.
-Apply it only to the matching full GitHub source tree, regenerate/verify its source
-manifest, and run the normal Windows installer Option 1. The project uses manifest-built release archives. CI and fixture passes do not
-prove target Windows/WSL/Docker/DirectML performance or security in production.
+See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md),
+[release identity](docs/RELEASE.md), [resource policy](docs/RESOURCE-POLICY.md) and
+[security](docs/SECURITY.md). **Windows/WSL/Docker/DirectML behavior is not live-qualified
+by this consolidation.** A changed-files ZIP is a source-tree overlay, never a live WSL patch.
 
 ## Current documentation and historical compatibility
 
@@ -49,9 +33,9 @@ Read-only diagnosis includes `./manage.sh repair --plan`; the secret-free
 `resource-policy-report.txt` records derived resource budgets. Derivation proceeds
 **options → hardware → backend capability/health → resource policy → generated runtime configuration**.
 
-For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.0 installer source release and choose **Resume / repair installation**.
+For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.1 installer source release and choose **Resume / repair installation**.
 Changed-files ZIPs are **source-tree overlays**; never extract it directly into a live `~/hermes-stack`.
-Historical hotfix archives are **not a v14.7.0 installation requirement**.
+Historical hotfix archives are **not a v14.7.1 installation requirement**.
 The v14.6.2 upstream-availability check runs **without an elapsed-day gate**;
 a **bundle-version change by itself** does not trigger an unrelated managed software refresh.
 
@@ -59,7 +43,7 @@ a **bundle-version change by itself** does not trigger an unrelated managed soft
 
 The v14.6.2 bootstrap staging correction, v14.6.6 CPU/RAM demand scheduler,
 v14.6.7/8 transaction/rebind protections and v14.6.9 memory-pressure safeguards
-are inherited by v14.7.0. Their individual patch instructions belong in
+are inherited by v14.7.1. Their individual patch instructions belong in
 [CHANGELOG.md](docs/CHANGELOG.md), not this current-release guide.
 
 The earlier **Ubuntu Pro integration removed** policy does not uninstall an
@@ -76,7 +60,7 @@ wsl -d $Distro -u $LinuxUser -- bash -lc './manage.sh status'
 The previous resource policy **v9** tracked `HostConfig.Memory`,
 `HostConfig.NanoCpus`, and `OOMKilled=true`, with a 4608 MiB example and
 model-aware admission. These historical cases remain in regression coverage;
-policy v13 and the 14.7.0 controller are authoritative today.
+policy v13 and the inherited 14.7.0 controller remain authoritative today.
 
 ## Release history
 
@@ -88,7 +72,8 @@ policy v13 and the 14.7.0 controller are authoritative today.
 | **v14.6.6** | Release | Dynamic CPU/RAM borrowing |
 | **v14.6.8** | Release | Verified CPU/RAM replacement recovery |
 | **v14.6.9** | Release | Pressure telemetry and historical RAM cap regression |
-| **v14.7.0** | Current | Resource delegation, runtime diagnostics, source verification and same-version security hardening |
+| **v14.7.0** | Historical | Original release and subsequent corrections |
+| **v14.7.1** | Current | Consolidation of 14.7.0 source, packaging, documentation and CI |
 
 ## What LatticeVale manages
 

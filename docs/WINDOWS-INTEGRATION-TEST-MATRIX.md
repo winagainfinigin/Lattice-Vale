@@ -1,5 +1,5 @@
 
-## v14.7.0 resource transfer observation (optional, disposable only)
+## v14.7.1 resource transfer observation (optional, disposable only)
 
 On a dedicated Windows runner with the exact disposable stack marker, the
 manual qualification workflow offers `exercise_hermes_cpu` (default false).
@@ -20,7 +20,7 @@ subsequent Windows-side repair remain separately required.
 
 # Windows integration test matrix
 
-## v14.7.0 manual qualification workflow
+## v14.7.1 manual qualification workflow
 
 `live-qualification.yml` is manually dispatched and restricted to a self-hosted Windows runner labeled `latticevale-qualification`. It requires a WSL distro and stack path, plus a marker file named `.latticevale-qualification-stack` containing exactly `DISPOSABLE LATTICEVALE QUALIFICATION STACK`. Do not place this marker in a production stack.
 
@@ -30,10 +30,10 @@ The optional DirectML check verifies the gateway reports a ready DirectML runtim
 
 Before dispatching, confirm Docker is running in that WSL distro, the selected stack is disposable and independently backed up, and `alpine:3.21` is already present. The workflow does not install components, resolve updates, alter user options, or change persistent application data. The new self-hosted workflow was not run as part of source patch creation.
 
-## v14.7.0 acceptance cases
+## v14.7.1 acceptance cases
 
 - Run the complete 153-fixture suite, both PowerShell parsers, source-manifest verification, and package construction on Windows PowerShell 5.1.
-- Build from a clean `14.7.0` tag and verify source commit, manifest, one `Lattice-Vale/` root, absence of `.git` and bytecode, ZIP SHA-256, and provenance sidecar.
+- Build from a clean `14.7.1` tag and verify source commit, manifest, one `Lattice-Vale/` root, absence of `.git` and bytecode, ZIP SHA-256, and provenance sidecar.
 - On a marked disposable four-vCPU / low-RAM WSL stack, complete the manual health/pressure probe and confirm the resource decision history stays within the existing CPU/RAM envelope.
 - On the intended DirectML host, verify adapter identity and complete one short model inference with forced fallback disabled. Record actual Windows build, WSL version, GPU driver, model identifier, and inference result outside the sanitized workflow artifact.
 - Verify an existing non-disposable installation only through its normal backup-first installer path; do not add the qualification marker to it.

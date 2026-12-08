@@ -1,6 +1,21 @@
 # Changelog
 
-### 14.7.0 same-version Option 1 mixed-resource replacement recovery (2026-12-08)
+## 14.7.1 consolidated corrections (2026-12-08)
+
+Consolidation only: the tagged 14.7.0 release and all later changes present in the
+verified base `44f3540da2c0f25d1af5a46e638960649b484251` are packaged under a new identity. This release
+introduces no allocator, recovery, image/dependency pin, schema or data migration.
+The notes below describe inherited corrections, not new runtime edits.
+
+- Version, release tag guard, prerequisite preflight, complete tracked-source syntax
+  coverage, documentation and manifest synchronized. Native CI and live qualification
+  remain separate gates.
+- Earlier documentation and reviews retained under their original historical titles;
+  see [PATCH-NOTES.md](PATCH-NOTES.md) for the inherited Ollama offload and review records.
+- Known limitation: replacement of another container during pending recovery can still
+  block Option 1; this consolidation does not change the recovery architecture.
+
+### Inherited 14.7.0 same-version Option 1 mixed-resource replacement recovery (2026-12-08)
 
 - Correct the existing verified replacement journal's CPU/RAM donor check to
   examine only the metric being reduced. A Compose-replaced container may
@@ -12,7 +27,7 @@
   locking, memory-charge headroom, rollback, user ownership, and all existing
   resource/security/gateway corrections. Option 1 remains the deployment path.
 
-### 14.7.0 same-version CPU delegation correction (December 2026)
+### Inherited 14.7.0 same-version CPU delegation correction (December 2026)
 
 - Decouple the bounded controller's CPU-idle measurement from memory
   occupancy, preserving the historical RAM idle/protection logic. Backward
@@ -36,9 +51,6 @@
   Live Windows/WSL workload qualification is still required before asserting
   an end-to-end performance improvement.
 
-
-## 14.7.0 — reproducible releases, runtime qualification, and auditability
-
 - **Same-version security/Option 1 hotfix:** provision and preserve an installer-owned
   DirectML bearer key on existing installs; authenticate Hermes/Honcho and DirectML
   self-tests, minimize public health fields, keep QMD's unauthenticated search API
@@ -46,6 +58,15 @@
   and reapply the source-current resource controller through normal Option 1.
   Preserve the local Honcho database and other persistent/user-owned state.
   This is defense in depth, not evidence of a previously exploited vulnerability.
+
+- **Inherited Ollama offload and exact Hermes gateway recovery:** request-scoped
+  keep-alive retains the model through the GPU offload verifier; real device proof
+  remains mandatory. If upstream registration of a missing exact s6 gateway slot
+  fails with `PermissionError`, retry only that registration through the image's
+  root-assisted API. Ordinary gateway lifecycle remains unprivileged as `hermes`;
+  preserve profiles, verify the exact registered slot, and never recursively
+  chmod/chown the service tree. The same-version overlay is applied through normal
+  Option 1; unrelated upstream updates are not forced without verified availability.
 
 - **Same-version managed update detection correction:** parse stable Honcho Git tags once with the optional `v` prefix; compare numeric versions and the peeled commit of the same deterministically selected tag used by source reconciliation. Malformed/conflicting ref inventories, failed Git/registry/daemon/version probes and invalid QMD npm responses remain unverified; confirmed independent updates survive. QMD version probing uses a local-only `--pull never` run. Preserve prerequisite-only refresh, explicit Option 6, user overrides, ownership and image-identity checks. No gateway, resource, version or schema changes.
 
@@ -58,6 +79,8 @@
 - **Same-version bounded-resource and verification hotfix:** Fix the reproduced finite Docker memory-plus-swap update rejection without changing the allocation algorithm. Ordinary managed transactions retain the inspected swap-only allowance; journal and verify the paired changes by container identity. Recover exact bounded prior/applied vectors, or complete a new verified transaction only when safe; never replay an incompatible partial legacy target. Refuse unverified drift, unsafe memory reductions and unreconciled custom resource overrides. Count only verified committed decisions and above-canonical loans in qualification; reject missing or unhealthy service observations. Fail closed on backup service discovery errors, honor effective ROCm/CPU selection and explicit GPU opt-out, and resolve the Windows Desktop for Kanban export without a hard-coded account. The existing web-extraction compatibility correction remains unchanged. No new version/schema, allocator, image pin or persistent-data migration. Live installation and hardware qualification remain required.
 
 - **Same-version web-extraction compatibility hotfix:** Replace the unavailable Hermes v0.23.5 sensitive-query helper with a local credential-name check in the generated `latticevale-local` provider. Existing managed plugins are regenerated on repair; URL normalization, destination validation, connect-time SSRF protection and bounded extraction remain intact; explicitly disable inherited proxies as required by the existing local-extraction boundary. Explicit alternate providers are preserved. No resource-controller, gateway, dependency, or search-policy changes.
+
+## 14.7.0 — reproducible releases, runtime qualification, and auditability
 
 - **Same-version evidence-first resource diagnostics:** add planner-origin reason codes to the controller's bounded decision history and read-only `./manage.sh resources --explain|--json`, including WSL and Docker budgets, cgroup charge, timer state and qualified donor headroom. Extend explicitly marked disposable Windows/WSL qualification with an optional time-bounded Hermes CPU probe and before/after controller decisions; distinguish observed loans from demonstrated repayment. No second allocator, host-memory-reserve lending, version/schema change or production load test is included.
 

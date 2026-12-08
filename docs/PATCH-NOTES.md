@@ -1,3 +1,15 @@
+## v14.7.1 consolidated corrections
+
+The inherited 14.7.0 post-tag changes are recorded in the single consolidated section
+of [CHANGELOG.md](CHANGELOG.md#1471-consolidated-corrections-2026-12-08), including resource
+recovery, CPU delegation, security and repair corrections. The review sources remain
+available: [Ollama offload](HOTFIX-14.7.0-OLLAMA-OFFLOAD.md),
+[development review](DEVELOPMENT-14.7.0-REVIEW.md),
+[14.7.0 resource review](RESOURCE-POLICY-14.7.0-REVIEW.md) and
+[14.6.9 resource review](RESOURCE-POLICY-14.6.9-REVIEW.md).
+The exact 14.7.0 tag's patch notes follow unchanged. No runtime behavior is changed
+by 14.7.1, and Windows/WSL/Docker/DirectML live qualification remains required.
+
 ## v14.7.0 — reproducible package and qualification tooling
 
 - Builds the release ZIP solely from the verified source manifest, checks the exact archive root and forbidden metadata, and emits SHA-256 plus source-commit provenance.

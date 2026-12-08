@@ -7,18 +7,21 @@ builder = (REPO / 'tools/Build-LatticeVale-Release.ps1').read_text(encoding='utf
 release_workflow = (REPO / '.github/workflows/release.yml').read_text(encoding='utf-8')
 validate_workflow = (REPO / '.github/workflows/validate.yml').read_text(encoding='utf-8')
 
-assert version == '14.7.0'
+assert version == '14.7.1'
 assert 'SOURCE-SHA256SUMS.txt' in builder
 assert 'verify-release.ps1' in builder
 assert 'Lattice-Vale/' in builder
 assert 'CreateFromDirectory' in builder
 assert 'Forbidden release artifact' in builder
 assert 'sourceCommit' in builder and 'sha256' in builder
-assert "tags:\n      - '14.7.0'" in release_workflow
+assert "tags:\n      - '[0-9]+.[0-9]+.[0-9]+'" in release_workflow
+assert 'Verify tag matches source version before packaging' in release_workflow
+assert '$env:GITHUB_REF_TYPE' in release_workflow
+assert 'python tools/Check-SourceSyntax.py' in validate_workflow
 assert 'gh release upload' in release_workflow
 assert '11bd71901bbe5b1630ceea73d27597364c9af683' in release_workflow
 assert 'Build and inspect release archive' in validate_workflow
-print('PASS manifest-built v14.7.0 release packaging contract')
+print('PASS manifest-built v14.7.1 release packaging contract')
 
 # The index check executes source discovery rather than grepping a canned header.
 import subprocess

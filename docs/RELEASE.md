@@ -1,10 +1,19 @@
-## v14.7.0 release
+## v14.7.1 release
 
-Release ZIPs are built from the exact version tag using `tools/Build-LatticeVale-Release.ps1`. The builder stages only files listed in `installer/SOURCE-SHA256SUMS.txt`, verifies the staged source, enforces the single `Lattice-Vale/` archive root, and rejects `.git`, bytecode, path escapes, and unmanifested files. It emits the ZIP, a SHA-256 sidecar, and a provenance record containing the source commit and archive hash. The release workflow uploads those artifacts for tag `14.7.0`.
+Release ZIPs are built from the exact version tag using `tools/Build-LatticeVale-Release.ps1`. The builder stages only files listed in `installer/SOURCE-SHA256SUMS.txt`, verifies the staged source, enforces the single `Lattice-Vale/` archive root, and rejects `.git`, bytecode, path escapes, and unmanifested files. It emits the ZIP, a SHA-256 sidecar, and a provenance record containing the source commit and archive hash. The release workflow uploads those artifacts for a matching semver tag; tag `14.7.1` must match this qualified tree.
 
 Install-options schema 24 and runtime-policy schema 13 remain compatible. Hosted CI and the release package do not qualify the user's live Windows/WSL installation or GPU; use the opt-in [live qualification workflow](WINDOWS-INTEGRATION-TEST-MATRIX.md) only on a disposable marked stack. Keep the existing backup-first repair path for real installations.
 
-## 14.6.7 cumulative budget-recovery + Element/Adlice documentation overlay (2026-11-13)
+## 14.7.1 source identity
+
+- Declared base: GitHub main commit `44f3540da2c0f25d1af5a46e638960649b484251` (2026-12-08).
+- The original `14.7.0` tag is `84714ffc47ee27f44e1c6b800f0ad0e27f4ac520` (2026-11-22); it predates the later same-version changes. GitHub’s comparison identifies nine later commits touching 35 files, with no divergence from the tag. It remains historical and must not be moved.
+- `714200ae6cecd3e8134174a3622946fdde54149a` is the Ollama offload review's historical source base; `71ca6d940ad990b1a0e89cf7e3436bed370c14e3` is the subsequent development-review baseline. Neither is the current consolidation base.
+- The declared base is authoritative because its current source manifest and included bytes identify the accumulated main source. 14.7.1 is the first release tag intended to identify this consolidated tree, after successful PR/CI validation.
+- Current source overlay: apply to that exact base, not the old tag or installed WSL stack. Re-run the official manifest generator and verifier before committing. The full installer ZIP is manifest-scoped, not the entire Git repository; repository-only historical archives are excluded.
+- The existing resource-recovery architecture is intentionally unchanged. Live WSL/Docker/DirectML qualification and a real GitHub Actions run are required; a source-only build does not qualify runtime behavior.
+
+## Historical notes: 14.6.7 cumulative budget-recovery + Element/Adlice documentation overlay (2026-11-13)
 
 - **Distribution:** changed-files-only overwrite, not a standalone release or a direct WSL runtime patch. Apply over the complete *matching* 14.6.7 repository tree. Preserve `LatticeVale-Core/VERSION.txt` and all unchanged files; re-run `powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\installer\verify-release.ps1` from that root.
 - **Included behavior:** the budget-aware resource-controller recovery handles only verified Compose replacements that return prior borrowed memory; it retains unaffected leases and requires safe measured cgroup donor headroom, a bounded 16-MiB rebalance, locking, crash journal, and rollback safeguards. It never knowingly accepts a live envelope excess or forces model unloading.
@@ -12,7 +21,7 @@ Install-options schema 24 and runtime-policy schema 13 remain compatible. Hosted
 - **Manifest:** the earlier complete source contained 237 managed files; the security audit helper adds one file (238 entries). Documentation changes require regeneration and exact-coverage SHA-256 verification. The manifest does not list itself to avoid a self-hash cycle.
 - **Qualification:** confirm byte-for-byte reconstruction from baseline + cumulative overlay, all deterministic suites and Windows PowerShell 5.1/7 parsing, a **new** GitHub Actions run, and actual Ubuntu-D Option 1 repair plus repeat verification. Earlier passing CI or mocked tests do not establish end-to-end success. Accept the pre-install safety backup.
 
-> **v14.6.7 source packaging (2026-11-07):** The GitHub main branch has
+> **v14.6.7 source packaging (2026-11-07):** At that historical point GitHub main had
 > v14.6.7 source. The original changed-files ZIP applied to commit `74050427`
 > (14.6.6); a complete installer ZIP must instead be built from the fully
 > reconstructed source, with one `Lattice-Vale/` root and a verified manifest.
@@ -32,7 +41,7 @@ Install-options schema 24 and runtime-policy schema 13 remain compatible. Hosted
 > rollback, DirectML re-admission, repair restoration, and user overrides.
 > Windows/WSL live load testing remains separately required.
 
-> **v14.7.0 current release:** `VERSION.txt` is 14.7.0. Canonical installer-options schema is **24**, runtime-policy schema remains **13**, and managed-refresh revision remains **5**. Schema-23 install options remain readable and migrate to schema 24 without introducing a user-facing Matrix relay-limit setting; interim schema-24 relay-limit data is tolerated but ignored.
+> **v14.7.1 current release:** `VERSION.txt` is 14.7.1. Canonical installer-options schema is **24**, runtime-policy schema remains **13**, and managed-refresh revision remains **5**. Schema-23 install options remain readable and migrate to schema 24 without introducing a user-facing Matrix relay-limit setting; interim schema-24 relay-limit data is tolerated but ignored.
 
 > **v14.6.6 update policy:** Existing-install Option 1 checks current supported Ubuntu/Docker package candidates, installer-owned Docker image registry digests, the QMD npm release, and the official Honcho stable tag on every run, without a 30-day delay. It performs the existing compatibility-bounded managed refresh only when an update/missing managed component is established; otherwise it uses the local-first recovery path. Remote errors are reported as unverified and do not trigger a speculative refresh. Option 6 remains the explicit forced refresh. Selected user overrides, database major limits, native Windows Ollama ownership, and persistent state remain preserved. The deprecated `MANAGED_REPAIR_REFRESH_DAYS` value is retained for older metadata compatibility but is not a refresh trigger.
 
@@ -81,7 +90,7 @@ Historical v14.5.47 Hotfix 2 is retained as regression lineage, but v14.6.0 qual
 
 ## v14.5.43 historical release / inherited WSL lifecycle checks
 
-Run `LatticeVale-Core/tests/v14.4.84-wsl-shortcut-transport-fixtures.py` plus the full deterministic suite. The v14.4.84 fixture also verifies fresh-install shortcut creation uses schema 4 and the direct WSL `--cd` helper on first install, without depending on repair-only legacy-helper detection. Confirm the shipped shutdown launcher contains no targeted `wsl --terminate`; legacy owned-helper detection is exact/ownership-gated; mutating existing-stack repair performs bounded `wsl --shutdown` + `WslService` reset/re-probe before shortcut rewrite; the launch-recovery helper resets WslService after clean shutdown when elevated; no automatic HNS/vmcompute restart or distro/VHDX mutation is introduced; and the historical fixture verifies the then-current v14.5.46 identity only inside its archived compatibility context. Current repository/release metadata must identify v14.6.7.
+Run `LatticeVale-Core/tests/v14.4.84-wsl-shortcut-transport-fixtures.py` plus the full deterministic suite. The v14.4.84 fixture also verifies fresh-install shortcut creation uses schema 4 and the direct WSL `--cd` helper on first install, without depending on repair-only legacy-helper detection. Confirm the shipped shutdown launcher contains no targeted `wsl --terminate`; legacy owned-helper detection is exact/ownership-gated; mutating existing-stack repair performs bounded `wsl --shutdown` + `WslService` reset/re-probe before shortcut rewrite; the launch-recovery helper resets WslService after clean shutdown when elevated; no automatic HNS/vmcompute restart or distro/VHDX mutation is introduced; and the historical fixture verifies the then-current v14.5.46 identity only inside its archived compatibility context. Current repository/release metadata must identify v14.7.1.
 
 ## v14.4.83 Hotfix 2 public entry points
 
@@ -102,7 +111,7 @@ Confirm the core installer itself contains no direct `.wslconfig` networking wri
 
 ## v14.4.8 maintenance release checks
 
-Before packaging, confirm the final release ZIP contains exactly one top-level folder named `Lattice-Vale`, then run `LatticeVale-Core/tests/v14.4.7-web-extraction-fixtures.py` as the inherited web/extraction regression in addition to the full deterministic regression suite. Confirm the local extractor is generated only for managed profiles whose effective `web.extract_backend` is `latticevale-local`; missing browser selection becomes Hermes Local Browser / Chromium only when no explicit browser/backend/gateway/environment selection owns the choice; missing `auxiliary.web_extract.timeout` becomes `360`; explicit provider/browser/timeout choices remain preserved; and the integrations checkpoint is revision 4. Confirm the complete source manifest is regenerated after all files are final. For the archived v14.4.8/v14.5.46 lineage fixture, verify the historical expected identity only in fixture data; current `VERSION.txt`, root/user docs, GitHub issue metadata, and validation workflow must identify v14.6.7; confirm the current documentation set uses `PATCH-NOTES.md` rather than the removed one-off v14.x patch-note files. See [`PATCH-NOTES.md`](PATCH-NOTES.md).
+Before packaging, confirm the final release ZIP contains exactly one top-level folder named `Lattice-Vale`, then run `LatticeVale-Core/tests/v14.4.7-web-extraction-fixtures.py` as the inherited web/extraction regression in addition to the full deterministic regression suite. Confirm the local extractor is generated only for managed profiles whose effective `web.extract_backend` is `latticevale-local`; missing browser selection becomes Hermes Local Browser / Chromium only when no explicit browser/backend/gateway/environment selection owns the choice; missing `auxiliary.web_extract.timeout` becomes `360`; explicit provider/browser/timeout choices remain preserved; and the integrations checkpoint is revision 4. Confirm the complete source manifest is regenerated after all files are final. For the archived v14.4.8/v14.5.46 lineage fixture, verify the historical expected identity only in fixture data; current `VERSION.txt`, root/user docs, GitHub issue metadata, and validation workflow must identify v14.7.1; confirm the current documentation set uses `PATCH-NOTES.md` rather than the removed one-off v14.x patch-note files. See [`PATCH-NOTES.md`](PATCH-NOTES.md).
 
 For live v14.5.3 shortcut testing, verify both actions use direct WSL `--cd` lifecycle execution, return exit 0, and actually transition the stack. For existing-install repair testing, use **Shut Down LatticeVale** to stop the managed stack but leave the distro running. Confirm repair detects a legacy installer-owned targeted-termination helper, performs its bounded global WSL shutdown + `WslService` reset/re-probe, and rewrites the helper. Do not manually use `wsl --terminate <distro>` in this test path.
 

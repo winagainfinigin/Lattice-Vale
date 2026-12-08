@@ -1,8 +1,8 @@
-# LatticeVale v14.7.0 — Stable
+# LatticeVale v14.7.1 — Stable
 
-> **v14.7.0:** Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
+> **v14.7.1:** Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
 
-See [the 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [optional audit tools](TOOLS.md), and [Windows/WSL qualification matrix](WINDOWS-INTEGRATION-TEST-MATRIX.md).
+See [the historical 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [optional audit tools](TOOLS.md), and [Windows/WSL qualification matrix](WINDOWS-INTEGRATION-TEST-MATRIX.md).
 
 > **14.6.7 same-version budget-aware repair and Element/Adlice triage (2026-11-13):** If a verified Compose replacement restores a previously lent memory ceiling, the bounded-burst controller can recover the small resulting overage from unchanged, safely measured donors. It preserves valid leases and fails closed when reclaimable cgroup headroom is insufficient. An optional read-only Element Desktop file/signature/hash audit assists Adlice detection triage but cannot declare an alert false or modify antivirus exclusions. See [Resource Policy](RESOURCE-POLICY.md), [Repair](REPAIR.md), [Diagnostics](DIAGNOSTICS.md), [Security](SECURITY.md), and [Testing](TESTING.md). Live Windows/WSL and a new CI run remain separate verification gates.
 
@@ -25,7 +25,7 @@ See [the 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [optional aud
 
 **GPU paths:** managed Ollama supports Auto, CPU, NVIDIA CUDA, AMD/ROCm, and Vulkan; DirectML remains an optional WSL-host text backend with Ollama fallback; native Windows Ollama remains user-owned. Vulkan requires an existing WSL `/dev/dri/renderD*` device and real `ollama ps` offload proof before GPU execution is trusted. LatticeVale never installs/replaces Windows/vendor display drivers.
 
-**Release qualification:** the current v14.6.7 release requires exactly 151 deterministic fixtures across six shards, both resume simulations, source-tree contamination checks, the 14.6.2 and 14.6.4 upgrade baselines, exact declarative release-content/source-manifest verification, and fresh-extraction ZIP byte equivalence before artifacts are publishable.
+**Release qualification:** the current v14.7.1 release requires exactly 154 deterministic fixtures across six shards, both resume simulations, source-tree contamination checks, the 14.6.2 and 14.6.4 upgrade baselines, exact declarative release-content/source-manifest verification, and fresh-extraction ZIP byte equivalence before artifacts are publishable.
 
 **Resource diagnostics:** `~/hermes-stack/resource-policy-report.txt` remains the secret-free explanation of resource policy v13, GPU/offload state, generated ceilings, and hardware/policy fingerprints; `./manage.sh audit` independently verifies the same state.
 

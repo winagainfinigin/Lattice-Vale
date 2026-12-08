@@ -1,4 +1,4 @@
-# LatticeVale 14.7.0 consolidated resource policy (canonical schema 13, bounded runtime scheduler 14)
+# LatticeVale 14.7.1 consolidated resource policy (canonical schema 13, bounded runtime scheduler 14)
 
 ## v14.7.0 Option 1 replacement-resource recovery correction (2026-12-08)
 
@@ -127,7 +127,7 @@ model, particular RAM total, or vendor-specific hardware preset is introduced.
 
 ## v14.7.0 — release qualification and auditable bounded resource decisions
 
-The release version is **14.7.0**. Install-options schema 24 and runtime-policy
+The release version is **14.7.1**. Install-options schema 24 and runtime-policy
 schema 13 remain unchanged. The canonical installer policy is unchanged. The
 dynamic controller now keeps a bounded, credential-free history of host
 pressure, measured cgroup use, and per-service before/after limits. It still
