@@ -34,9 +34,13 @@ PAIRS = {
 # Priority-sensitive donor floors: background capacity is available for real
 # bottlenecks, while interactive services retain larger burst margins.
 # These ratios scale with canonical service quotas, not any PC/WSL hardware SKU.
-CPU_DONOR_FLOOR_BACKGROUND = 0.65
-CPU_DONOR_FLOOR_STANDARD = 0.80
-CPU_DONOR_FLOOR_INTERACTIVE = 0.90
+# CPU is preemptible. A measured-idle service may lend substantially more
+# quota than its RAM cap could ever safely lend. The 50m minimum is retained,
+# and each loan is returned at the next observed wake-up (including cooldown).
+# A hard quota is CPU *time*, not a reservation of an entire physical core.
+CPU_DONOR_FLOOR_BACKGROUND = 0.25
+CPU_DONOR_FLOOR_STANDARD = 0.50
+CPU_DONOR_FLOOR_INTERACTIVE = 0.65
 MEM_DONOR_FLOOR_BACKGROUND = 0.85
 MEM_DONOR_FLOOR_INTERACTIVE = 0.90
 CPU_QUANTUM_MILLI = 50
@@ -495,12 +499,21 @@ def plan(expected, current, usage, record, *, available_mib, memory_psi, cpu_psi
         saturated = (u.get('memory_limit_hit', False) or
                      u['mem'] >= max(1, int(cap_m * 0.82)) or
                      u['cpu_pct'] >= (cap_c / 10) * 0.82 or u.get('throttled', False))
-        idle = (not u.get('memory_limit_hit', False) and
-                u['mem'] < cap_m * 0.50 and u['cpu_pct'] < (cap_c / 10) * 0.35)
+        # Preserve the historical conservative RAM-donor classification.
+        # Memory occupancy is NOT a signal of CPU demand: an idle model can
+        # own most of its memory cap while consuming almost no CPU time.
+        memory_idle = (not u.get('memory_limit_hit', False) and
+                       u['mem'] < cap_m * 0.50 and u['cpu_pct'] < (cap_c / 10) * 0.35)
+        cpu_idle = (not u.get('throttled', False) and
+                    u['cpu_pct'] < (cap_c / 10) * 0.15)
         prev = record['services'][k]
+        # Older snapshots' idle counter proved *both* CPU and RAM idleness,
+        # so it is safe to seed the new CPU-only counter from that evidence.
+        cpu_prev = prev.get('cpuIdle', prev.get('idle', 0))
         counters[k] = {
             'up': min(5, int(prev.get('up', 0)) + 1) if saturated else 0,
-            'idle': min(5, int(prev.get('idle', 0)) + 1) if idle else 0,
+            'idle': min(5, int(prev.get('idle', 0)) + 1) if memory_idle else 0,
+            'cpuIdle': min(5, int(cpu_prev) + 1) if cpu_idle else 0,
         }
     for k in expected:
         if counters[k]['up'] < 2:
@@ -562,7 +575,11 @@ def plan(expected, current, usage, record, *, available_mib, memory_psi, cpu_psi
     # ordinary cooldown so a previously idle interactive worker can wake up.
     for awakened in sorted(expected, key=lambda k: (-PRIORITY[k], k)):
         missing = expected[awakened]['cpu'] - goal[awakened]['cpu']
-        if missing <= 0 or not (usage[awakened]['cpu_pct'] >= current[awakened]['cpu'] * .06 or
+        # Reclaim in the *same* scheduler pass as the first meaningful wake-up,
+        # even during the normal 45s cooldown. The lower 25%-of-quota trigger
+        # protects short, latency-sensitive work before full saturation.
+        if missing <= 0 or not (usage[awakened]['cpu_pct'] >=
+                                max(1.0, (current[awakened]['cpu'] / 10) * .25) or
                                 usage[awakened].get('throttled', False)):
             continue
         spare = max(0, usable_cpu - sum(x['cpu'] for x in goal.values()))
@@ -595,30 +612,70 @@ def plan(expected, current, usage, record, *, available_mib, memory_psi, cpu_psi
             spare += take
         goal[awakened]['mem'] += min(missing, spare)
 
-    def transfer_cpu_to_throttled_receivers():
-        # Within-envelope CPU-time transfers remain safe during memory/I/O PSI.
-        # Do not shrink a busy receiver's CPU quota just because RAM is pressured.
-        donors = [k for k in expected if counters[k]['idle'] >= 3 and
-                  not usage[k].get('throttled', False)]
-        donors.sort(key=lambda k: (PRIORITY[k], k))
-        receivers = [k for k in expected if usage[k].get('throttled', False)]
-        receivers.sort(key=lambda k: (-PRIORITY[k], k))
-        spare = max(0, usable_cpu - sum(x['cpu'] for x in goal.values()))
+    def lend_cpu(receivers):
+        """Share measured-idle, already-budgeted CPU across demanding services.
+
+        Round-based weighted allocation avoids starving QMD/Honcho behind
+        continuous Ollama inference. The 50m quantum and per-tick 400m limit
+        per recipient bound change amplitude; high-priority receivers receive
+        more rounds, but every eligible receiver gets a chance first.
+        """
         for receiver in receivers:
-            base, cur = expected[receiver]['cpu'], goal[receiver]['cpu']
-            ceiling = cpu_service_ceiling(receiver, base, cpus)
-            request = (min(400, max(0, ceiling - cur)) // CPU_QUANTUM_MILLI) * CPU_QUANTUM_MILLI
-            for donor in donors:
-                if spare >= request:
-                    break
-                floor = cpu_donor_floor(donor, expected[donor]['cpu'])
-                reclaim = (min(200, request - spare, max(0, goal[donor]['cpu'] - floor))
-                           // CPU_QUANTUM_MILLI) * CPU_QUANTUM_MILLI
-                goal[donor]['cpu'] -= reclaim
-                spare += reclaim
-            given = min(request, spare)
-            goal[receiver]['cpu'] += given
-            spare -= given
+            if cpu_service_ceiling(receiver, expected[receiver]['cpu'], cpus) <= goal[receiver]['cpu']:
+                decisions[receiver]['cpu'] = 'service-cpu-ceiling-reached'
+        receivers = [k for k in receivers if
+                     cpu_service_ceiling(k, expected[k]['cpu'], cpus) > goal[k]['cpu']]
+        receivers.sort(key=lambda k: (-PRIORITY[k], k))
+        if not receivers:
+            return
+        requests = {k: (min(400, max(0, cpu_service_ceiling(
+            k, expected[k]['cpu'], cpus) - goal[k]['cpu'])) // CPU_QUANTUM_MILLI
+                        ) * CPU_QUANTUM_MILLI for k in receivers}
+        total_requested = sum(requests.values())
+        spare = max(0, usable_cpu - sum(x['cpu'] for x in goal.values()))
+        # No speculative donation: reclaim no more than *current* receivers
+        # can accept, and never take CPU from another demanding or waking job.
+        donors = [k for k in expected if counters[k]['cpuIdle'] >= 2 and
+                  k not in receivers and not usage[k].get('throttled', False)]
+        donors.sort(key=lambda k: (PRIORITY[k], k))
+        for donor in donors:
+            shortage = total_requested - spare
+            if shortage <= 0:
+                break
+            floor = cpu_donor_floor(donor, expected[donor]['cpu'])
+            reclaim = (min(300, shortage, max(0, goal[donor]['cpu'] - floor))
+                       // CPU_QUANTUM_MILLI) * CPU_QUANTUM_MILLI
+            goal[donor]['cpu'] -= reclaim
+            spare += reclaim
+        # First pass: one CPU quantum per receiver, in priority order.
+        # Next passes: weighted, still round-robin, never monopolized by the
+        # highest-priority continuously-throttled container.
+        for receiver in receivers:
+            if spare < CPU_QUANTUM_MILLI:
+                break
+            if requests[receiver]:
+                goal[receiver]['cpu'] += CPU_QUANTUM_MILLI
+                requests[receiver] -= CPU_QUANTUM_MILLI
+                spare -= CPU_QUANTUM_MILLI
+        while spare >= CPU_QUANTUM_MILLI and any(requests.values()):
+            before_round = spare
+            for receiver in receivers:
+                weight = 1 + int(PRIORITY[receiver] >= 6) + int(PRIORITY[receiver] >= 9)
+                for _ in range(weight):
+                    if requests[receiver] < CPU_QUANTUM_MILLI or spare < CPU_QUANTUM_MILLI:
+                        break
+                    goal[receiver]['cpu'] += CPU_QUANTUM_MILLI
+                    requests[receiver] -= CPU_QUANTUM_MILLI
+                    spare -= CPU_QUANTUM_MILLI
+            if spare == before_round:
+                break
+        for receiver in receivers:
+            if requests[receiver] and goal[receiver]['cpu'] == current[receiver]['cpu']:
+                decisions[receiver]['cpu'] = 'no-transferable-cpu-headroom'
+
+    def transfer_cpu_to_throttled_receivers():
+        receivers = [k for k in expected if usage[k].get('throttled', False)]
+        lend_cpu(receivers)
 
     if high_pressure or fresh_oom:
         for k in expected:
@@ -660,42 +717,16 @@ def plan(expected, current, usage, record, *, available_mib, memory_psi, cpu_psi
     for k in expected:
         if k not in cpu_receivers and decisions[k]['cpu'] == 'not-evaluated':
             decisions[k]['cpu'] = 'cpu-below-receiver-threshold'
-    cpu_donors = [k for k in expected if counters[k]['idle'] >= 3 and k not in cpu_receivers]
-    cpu_donors.sort(key=lambda k: (PRIORITY[k], k))
-    available_cpu = max(0, usable_cpu - sum(x['cpu'] for x in goal.values()))
     if cpu_receivers:
         for k in cpu_receivers:
             decisions[k]['cpu'] = 'receiver-selected-for-cpu-loan'
-        # Allocate only what recipients can accept. Previously every idle donor
-        # was reduced even if no receiver had sufficient burst ceiling.
-        for target in cpu_receivers:
-            base, cur = expected[target]['cpu'], goal[target]['cpu']
-            ceiling = cpu_service_ceiling(target, base, cpus)
-            if cur >= ceiling:
-                decisions[target]['cpu'] = 'service-cpu-ceiling-reached'
-            requested = (min(400, max(0, ceiling - cur)) // CPU_QUANTUM_MILLI
-                         ) * CPU_QUANTUM_MILLI
-            for donor in cpu_donors:
-                shortage = requested - available_cpu
-                if shortage <= 0:
-                    break
-                donor_cur = goal[donor]['cpu']
-                floor = cpu_donor_floor(donor, expected[donor]['cpu'])
-                reclaim = (min(200, shortage, max(0, donor_cur - floor))
-                           // CPU_QUANTUM_MILLI) * CPU_QUANTUM_MILLI
-                goal[donor]['cpu'] -= reclaim
-                available_cpu += reclaim
-            added = min(requested, available_cpu)
-            goal[target]['cpu'] += added
-            available_cpu -= added
-            if requested and not added:
-                decisions[target]['cpu'] = 'no-transferable-cpu-headroom'
+        lend_cpu(cpu_receivers)
     else:
         # Return toward original weights once workloads quiet down.
         # Restore normal allocations when borrowing has ended. A service
         # reawakening from an earlier donation has priority over spare quotas.
         for k, e in expected.items():
-            if counters[k]['idle'] >= 3 and goal[k]['cpu'] > e['cpu']:
+            if counters[k]['cpuIdle'] >= 2 and goal[k]['cpu'] > e['cpu']:
                 goal[k]['cpu'] = max(e['cpu'], goal[k]['cpu'] - 200)
         spare_cpu = max(0, usable_cpu - sum(x['cpu'] for x in goal.values()))
         for k in sorted(expected, key=lambda k: (-PRIORITY[k], k)):
@@ -1791,6 +1822,14 @@ def explain_resources(root, as_json=False):
             'verifiedIdleDonorHeadroomMiB': reclaimable,
             'cpuBaselineMilli': baseline['cpu'], 'cpuLimitMilli': live['cpu'],
             'cpuPercent': round(usage[name]['cpu_pct'], 2),
+            'cpuIdleSamples': saved_service.get('cpuIdle', saved_service.get('idle', 0)),
+            'recentQualifiedCpuDonorHeadroomMilli': (
+                max(0, live['cpu'] - cpu_donor_floor(name, baseline['cpu']))
+                if (saved_service.get('cpuIdle', saved_service.get('idle', 0)) >= 2 and
+                    type(saved.get('lastSample')) in (int, float) and
+                    0 <= time.time() - saved['lastSample'] <= 90 and
+                    usage[name]['cpu_pct'] < (live['cpu'] / 10) * 0.15)
+                else None),
             'memoryBurstCeilingMiB': memory_service_ceiling(
                 name, baseline['mem'], int(state['MEM_MIB']), int(state['BUDGET_MIB'])),
             'cpuBurstCeilingMilli': cpu_service_ceiling(

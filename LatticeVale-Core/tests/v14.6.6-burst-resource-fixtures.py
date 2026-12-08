@@ -153,9 +153,9 @@ assert module.mem_from_stats('512MiB / 1GiB') == 512
 # Demand-matched CPU: a saturated receiver already at its legal cap cannot
 # cause a background donor to lose CPU quota needlessly.
 at_cpu_cap = {k: v.copy() for k, v in base.items()}
-at_cpu_cap['hermes']['cpu'] = 3000  # 75% of four logical CPUs.
-at_cpu_cap['qmd-indexer']['cpu'] = 700
-at_cpu_cap['ollama']['cpu'] = 500
+at_cpu_cap['hermes']['cpu'] = 3600  # 45% of eight logical CPUs.
+at_cpu_cap['qmd-indexer']['cpu'] = 400
+at_cpu_cap['ollama']['cpu'] = 200
 no_room_work = {
     'hermes': {'cpu_pct': 295, 'mem': 100, 'charged_mem': 120},
     'qmd-indexer': {'cpu_pct': 1, 'mem': 100, 'charged_mem': 120},
@@ -218,8 +218,8 @@ assert all(missing_memory[k]['mem'] == base[k]['mem'] for k in services)
 
 # Priority-aware floors preserve background borrowing while avoiding the old
 # 55% minimum for critical interactive services.
-assert module.cpu_donor_floor('qmd-indexer', 300) == 200
-assert module.cpu_donor_floor('hermes', 600) == 550
+assert module.cpu_donor_floor('qmd-indexer', 300) == 100
+assert module.cpu_donor_floor('hermes', 600) == 400
 assert module.memory_donor_floor('qmd-indexer', 2048, 1024, 1200) >= 1504
 assert module.memory_donor_floor('qmd-indexer', 2048, 1024, None) == 2048
 
@@ -1463,3 +1463,146 @@ for case in ('transfer','failed-decision','legacy','legacy-partial','withdrawn',
              'partial','applied','high-charge','unsafe-both','replacement','drift','swap-drift','malformed','stale','interrupt'):
     ordinary_recovery_fixture(case)
 print('PASS exact audited 12-role swap conflict, committed decisions, ordinary pending recovery, replacement and interruption')
+
+# v14.7.0 same-version CPU delegation repair: CPU and RAM idleness are
+# independent. Real-world regression: loaded Hermes/QMD memory cannot forbid
+# safe CPU lending while the 4-vCPU Docker 3600m envelope is fully assigned.
+audit_roles = {
+    'hermes': {'cpu': 850, 'mem': 1232, 'floor': 1024},
+    'honcho-api': {'cpu': 150, 'mem': 480, 'floor': 384},
+    'honcho-db': {'cpu': 150, 'mem': 240, 'floor': 192},
+    'honcho-deriver': {'cpu': 150, 'mem': 320, 'floor': 256},
+    'honcho-redis': {'cpu': 100, 'mem': 80, 'floor': 64},
+    'ollama': {'cpu': 1350, 'mem': 5936, 'floor': 5632},
+    'qmd': {'cpu': 150, 'mem': 1072, 'floor': 1024},
+    'qmd-indexer': {'cpu': 150, 'mem': 1088, 'floor': 1024},
+    'searxng': {'cpu': 150, 'mem': 240, 'floor': 192},
+    'searxng-valkey': {'cpu': 100, 'mem': 80, 'floor': 64},
+    'synapse': {'cpu': 150, 'mem': 240, 'floor': 192},
+    'synapse-db': {'cpu': 150, 'mem': 208, 'floor': 160},
+}
+assert sum(v['cpu'] for v in audit_roles.values()) == 3600
+assert sum(v['mem'] for v in audit_roles.values()) == 11216
+audit_current = {name: {'cpu': item['cpu'], 'mem': item['mem']}
+                 for name, item in audit_roles.items()}
+# Real audit had a QMD Indexer at 100m and SearXNG at 100m, with Ollama at
+# 1450m, and smaller RAM allocations for those two idle roles.
+audit_current['qmd-indexer']['cpu'] = 100
+audit_current['searxng']['cpu'] = 100
+audit_current['ollama']['cpu'] = 1450
+audit_current['qmd-indexer']['mem'] = 1024
+audit_current['searxng']['mem'] = 224
+audit_current['hermes']['mem'] = 1318
+# 64+16 MiB returned and 86 MiB borrowed by Hermes: live hard-limit sum
+# matches the 11222 MiB canonical Docker budget in the December audit.
+assert sum(v['cpu'] for v in audit_current.values()) == 3600
+assert sum(v['mem'] for v in audit_current.values()) == 11222
+
+def audit_decide(work, snapshot, live=None, *, mpsi=.09, iopsi=1, cooldown=False, directml=False):
+    return module.plan(
+        audit_roles, live or audit_current, work, snapshot,
+        available_mib=4150, memory_psi=mpsi, cpu_psi=98.5,
+        cpu_load1=3.7, io_psi=iopsi, cpus=4,
+        cpu_envelope=3600, directml_selected=directml,
+        directml_reserve=0, budget=11222, host_memory_mib=12468,
+        now=500)
+
+def audit_work():
+    u = {}
+    for k, item in audit_current.items():
+        u[k] = {'cpu_pct': 0.05, 'mem': int(item['mem'] * .83),
+                'charged_mem': int(item['mem'] * .88), 'throttled': False}
+    # Well below 15% of their CPU quota, despite substantial memory use.
+    u['hermes']['cpu_pct'] = 1.5
+    u['hermes']['mem'] = 1005  # 76% of live memory cap
+    u['hermes']['charged_mem'] = 1053
+    u['honcho-deriver']['mem'] = 262  # 82% of live memory cap
+    u['qmd-indexer']['mem'] = 2
+    u['searxng']['mem'] = 99
+    u['ollama'].update(cpu_pct=140.0, mem=5607, charged_mem=5767, throttled=True)
+    u['qmd'].update(cpu_pct=14.6, mem=765, charged_mem=1033, throttled=True)
+    return u
+
+audit_usage = audit_work()
+audit_state = {'lastUpdate': 497, 'services': {
+    k: {'up': 0, 'idle': 0, 'cpuIdle': 1 if k not in ('ollama', 'qmd') else 0}
+    for k in audit_roles}}
+# Fresh, sustained cgroup throttling bypasses cooldown for CPU transfers.
+audit_goal, audit_counts = audit_decide(audit_usage, audit_state)
+assert audit_counts['hermes']['idle'] == 0
+assert audit_counts['hermes']['cpuIdle'] == 2
+assert audit_counts['honcho-deriver']['idle'] == 0
+assert audit_counts['honcho-deriver']['cpuIdle'] == 2
+assert audit_goal['hermes']['cpu'] < audit_current['hermes']['cpu']
+assert audit_goal['ollama']['cpu'] > audit_current['ollama']['cpu']
+assert audit_goal['qmd']['cpu'] > audit_current['qmd']['cpu']
+assert audit_goal['ollama']['cpu'] <= module.cpu_service_ceiling('ollama', 1350, 4)
+assert audit_goal['qmd']['cpu'] <= module.cpu_service_ceiling('qmd', 150, 4)
+assert sum(v['cpu'] for v in audit_goal.values()) <= 3600
+assert sum(v['mem'] for v in audit_goal.values()) == 11222
+assert all(audit_goal[k]['mem'] == audit_current[k]['mem'] for k in audit_roles)
+assert all(audit_goal[k]['cpu'] >= 50 for k in audit_roles)
+# An active donated Hermes can promptly reclaim CPU even while Ollama and
+# QMD remain busy; no memory hard limit is reduced to make that possible.
+woken = {k: dict(v) for k, v in audit_usage.items()}
+woken['hermes']['cpu_pct'] = 25.0
+restored, restored_counts = audit_decide(woken,
+    {'lastUpdate': 499, 'services': {k: {**audit_state['services'][k],
+                                         **audit_counts[k]} for k in audit_roles}},
+    {k: dict(v) for k, v in audit_goal.items()})
+assert restored['hermes']['cpu'] >= audit_roles['hermes']['cpu']
+assert restored_counts['hermes']['cpuIdle'] == 0
+assert sum(v['cpu'] for v in restored.values()) <= 3600
+assert all(restored[k]['mem'] == audit_goal[k]['mem'] for k in audit_roles)
+
+# Resource fairness: two persistently throttled receivers must both gain
+# capacity whenever sufficient eligible donor quota exists, not let a higher
+# priority receiver absorb the entire conserved envelope.
+assert audit_goal['qmd']['cpu'] - audit_current['qmd']['cpu'] >= 50
+assert audit_goal['ollama']['cpu'] - audit_current['ollama']['cpu'] >= 50
+
+# Memory pressure does not prevent genuine CPU-only, *within-envelope* loans.
+pressure_goal, _ = audit_decide(audit_usage, audit_state, mpsi=5.0, iopsi=15.0)
+assert pressure_goal['qmd']['cpu'] > audit_current['qmd']['cpu']
+assert pressure_goal['ollama']['cpu'] > audit_current['ollama']['cpu']
+assert all(pressure_goal[k]['mem'] == audit_current[k]['mem'] for k in audit_roles)
+
+# Unknown or absent verified CPU donor capacity does not authorize borrowing.
+all_busy = {k: {**item, 'cpu_pct': (audit_current[k]['cpu']/10) * .85,
+                 'throttled': True} for k, item in audit_usage.items()}
+none_goal, none_counters = audit_decide(all_busy, audit_state)
+assert sum(v['cpu'] for v in none_goal.values()) <= 3600
+assert all(none_counters[k]['cpuIdle'] == 0 for k in audit_roles)
+
+# Historical v14 snapshots (idle but no cpuIdle) remain valid in-place.
+legacy = {'lastUpdate': 0, 'services': {
+    k: {'up': 0, 'idle': 3 if k == 'hermes' else 0} for k in audit_roles}}
+legacy_work = audit_work()
+legacy_goal, legacy_counters = audit_decide(legacy_work, legacy)
+assert legacy_counters['hermes']['cpuIdle'] == 4
+assert legacy_goal['ollama']['cpu'] > audit_current['ollama']['cpu']
+
+# When receiver demand disappears, release borrowed CPU even if the recipient
+# holds most of its RAM reservation; never require memory idleness to repay.
+quiet_after = {k: {'cpu_pct': .0, 'mem': int(audit_goal[k]['mem'] * .9),
+                   'charged_mem': int(audit_goal[k]['mem'] * .92),
+                   'throttled': False} for k in audit_roles}
+quiet_state = {'lastUpdate': 0, 'services': {k: {'idle': 0, 'cpuIdle': 2, 'up': 0}
+                                            for k in audit_roles}}
+quiet_goal, quiet_counts = audit_decide(quiet_after, quiet_state, audit_goal)
+assert quiet_goal['ollama']['cpu'] < audit_goal['ollama']['cpu']
+assert quiet_goal['qmd']['cpu'] < audit_goal['qmd']['cpu']
+assert quiet_counts['ollama']['idle'] == 0
+assert quiet_counts['ollama']['cpuIdle'] >= 2
+assert sum(v['cpu'] for v in quiet_goal.values()) <= 3600
+
+# Portable CPU floors must retain 50m headroom minimum, be ordered by role,
+# and never borrow above the same immutable canonical envelope or service cap.
+for baseline in (50, 100, 150, 300, 850, 1600, 3200):
+    assert 50 <= module.cpu_donor_floor('qmd-indexer', baseline) <= baseline
+    assert 50 <= module.cpu_donor_floor('honcho-api', baseline) <= baseline
+    assert 50 <= module.cpu_donor_floor('hermes', baseline) <= baseline
+    assert module.cpu_donor_floor('qmd-indexer', baseline) <= module.cpu_donor_floor('honcho-api', baseline)
+    assert module.cpu_donor_floor('honcho-api', baseline) <= module.cpu_donor_floor('hermes', baseline)
+
+print('PASS December 8 12-role CPU delegation: distinct idle metrics, fair loans, prompt reclaim, high PSI, legacy state')

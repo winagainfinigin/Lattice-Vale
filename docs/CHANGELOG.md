@@ -1,5 +1,30 @@
 # Changelog
 
+### 14.7.0 same-version CPU delegation correction (December 2026)
+
+- Decouple the bounded controller's CPU-idle measurement from memory
+  occupancy, preserving the historical RAM idle/protection logic. Backward
+  compatible `cpuIdle` counters qualify verified CPU-only donors after two
+  consecutive low-usage samples, even when Hermes/QMD retain model/cache RAM.
+- Rebalance CPU donor floors (25% background, 50% standard, 65% interactive;
+  minimum 50m) to make 100m/150m service quotas genuinely transferable,
+  while leaving canonical baselines, individual CPU burst ceilings and the
+  conserved aggregate Docker CPU envelope unchanged.
+- Share transferable CPU among simultaneous throttled receivers using
+  priority-weighted round-robin 50m quanta and bounded 400m-per-receiver
+  increases. Restore donors promptly on detected wake-up, and repay idle CPU
+  loans independently of resident RAM.
+- Retain all post-tag 14.7.0 swap-aware transaction recovery, ownership,
+  policy fingerprint, interruption/rollback, DirectML and cgroup RAM safety
+  improvements. Add a regression reproducing the 12-service, 4-vCPU,
+  3600m/11222MiB December audit plus fairness, cooldown, high PSI,
+  wake-up preemption, legacy record and protected memory invariants.
+- Expose recent qualified CPU-idle donor capacity in read-only controller
+  JSON; it remains observational, not an unbounded quota or predicted gain.
+  Live Windows/WSL workload qualification is still required before asserting
+  an end-to-end performance improvement.
+
+
 ## 14.7.0 — reproducible releases, runtime qualification, and auditability
 
 - **Same-version managed update detection correction:** parse stable Honcho Git tags once with the optional `v` prefix; compare numeric versions and the peeled commit of the same deterministically selected tag used by source reconciliation. Malformed/conflicting ref inventories, failed Git/registry/daemon/version probes and invalid QMD npm responses remain unverified; confirmed independent updates survive. QMD version probing uses a local-only `--pull never` run. Preserve prerequisite-only refresh, explicit Option 6, user overrides, ownership and image-identity checks. No gateway, resource, version or schema changes.

@@ -1,5 +1,65 @@
 # LatticeVale 14.7.0 consolidated resource policy (canonical schema 13, bounded runtime scheduler 14)
 
+## v14.7.0 same-version CPU delegation hotfix (December 2026)
+
+The existing dynamic CPU controller could repeatedly report `no-transferable-cpu-headroom`
+while an active Ollama or QMD container was almost continuously cgroup-throttled.
+Its legacy `idle` counter required **both** low CPU use and <50% of the memory
+limit, so memory-resident but CPU-idle services (including Hermes) could not
+lend CPU. Donor-floor rounding also left many 100m/150m background quotas with
+no transferable capacity. This is a longstanding functional delegation defect,
+not evidence that it was newly introduced by the v14.7.0 release.
+
+This **bounded CPU-only repair** leaves the canonical installer allocator,
+per-service baseline limits, Docker aggregate CPU/RAM envelopes, DirectML
+host reservation, model-aware memory floors, pressure/OOM guards, project
+identity, Compose override rules, transactions, verification and rollback
+intact. It does not change WSL's CPU or RAM allocation or Windows CPU/GPU power.
+
+- `cpuIdle` counts consecutive genuinely low CPU samples independently of
+  memory occupancy. An already proven legacy `idle` count safely seeds the
+  new counter. The original `idle` and memory telemetry still govern RAM
+  donor eligibility; fresh CPU quota throttling disqualifies CPU donation.
+- A service can offer CPU quota after **two** consecutive CPU-idle samples.
+  The measured-idle CPU quota floor is 25% of the canonical baseline for
+  background services, 50% for standard services, and 65% for high-priority
+  services, each rounded **up** to the existing 50-millicore quantum. No
+  service may be lowered below 50 millicores.
+- CPU lending still needs measured sustained demand or fresh cgroup throttle
+  evidence. It takes no quota without a receiver that can legally accept it.
+  Recipients receive one 50m turn first, then weighted round-robin turns by
+  service priority, rather than allowing one continuously throttled service
+  to consume every transfer. Each receiver grows by at most 400m in a tick,
+  below its existing role/WSL-scaled CPU ceiling. No unbounded CPU supply
+  or new controller authority is introduced.
+- A newly busy donor recovers its canonical baseline in the same controller
+  tick, even during normal cooldown, after exceeding 25% of its current
+  quota or exhibiting recent sustained quota throttling. A CPU-idle borrower
+  can repay borrowed CPU despite retaining high resident memory. This is
+  scheduler-tick preemption, **not** instantaneous kernel-level CPU sharing.
+- Under memory or I/O pressure, safely conserved CPU can still move to
+  measured throttled receivers; a fresh OOM suppresses new transfers.
+  Protected RAM remains unchanged and continues to require measured cgroup
+  charge plus safety margin before any reduction.
+
+Inspect from the installed WSL stack with `./manage.sh resources --json` and
+`./manage.sh resources --explain`. The JSON now exposes `cpuIdleSamples` and
+`recentQualifiedCpuDonorHeadroomMilli` for diagnostics; a donor observation
+is not a promise of a future transfer. For runtime qualification, compare
+**deltas** of `cpu.stat` throttling/usage, the controller decision history,
+service response times, PSI, memory.events, health and container identities
+under representative repeated work before and after installing through the
+normal preservation-first Windows installer Option 1. The existing timer
+remains ~25s between runs, so burst responsiveness is not identical to a
+shared parent-cgroup CPU budget.
+
+This is an in-place resource-controller hotfix, **not** a change to the
+full-stack cgroup layout. Hierarchical work-conserving scheduling would
+require separately verified systemd/Docker cgroup ownership, aggregate
+CPU enforcement, migration, repair and rollback on disposable test systems;
+weights alone cannot guarantee the 3.6-core example host reserve.
+
+
 
 ## v14.7.0 same-version resource explanations and qualification
 
