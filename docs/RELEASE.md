@@ -11,7 +11,13 @@ Install-options schema 24 and runtime-policy schema 13 remain compatible. Hosted
 - `714200ae6cecd3e8134174a3622946fdde54149a` is the Ollama offload review's historical source base; `71ca6d940ad990b1a0e89cf7e3436bed370c14e3` is the subsequent development-review baseline. Neither is the current consolidation base.
 - The declared base is authoritative because its current source manifest and included bytes identify the accumulated main source. 14.7.1 is the first release tag intended to identify this consolidated tree, after successful PR/CI validation.
 - Current source overlay: apply to that exact base, not the old tag or installed WSL stack. Re-run the official manifest generator and verifier before committing. The full installer ZIP is manifest-scoped, not the entire Git repository; repository-only historical archives are excluded.
-- The existing resource-recovery architecture is intentionally unchanged. Live WSL/Docker/DirectML qualification and a real GitHub Actions run are required; a source-only build does not qualify runtime behavior.
+- The original consolidation retained the resource-recovery architecture. The subsequent
+  **14.7.1 repository hotfix** is based on commit `beae47a6efdd90771f26837b6429b213f2b6bc62`
+  and corrects a later canonical container replacement during a pending recovery. Apply
+  its changed files only to that matching repository tree, then regenerate and verify
+  the official manifest. Do not move an existing release tag or imply that a previously
+  published 14.7.1 archive contains this hotfix. Live WSL/Docker/DirectML qualification
+  and a new GitHub Actions run remain required.
 
 ## Historical notes: 14.6.7 cumulative budget-recovery + Element/Adlice documentation overlay (2026-11-13)
 

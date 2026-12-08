@@ -812,7 +812,7 @@ def simulate(*, missing_charge=False, corrupt_owner=False, extra_drift=False,
         def fake_update(_root, container, metric, size):
             assert _root==root
             assert metric=='memory'
-            k=next(x for x in expect if expect[x]['name']==container)
+            k=next(x for x in expect if current[x]['id']==container)
             size//=MIB
             old=current[k]['mem']
             updates.append((k,old,size))
@@ -936,7 +936,7 @@ def recover_audit_32(*, unavailable_indexer=False, fail_second=False, interrupte
                        'cpu':v['cpu']*1000000} for k,v in expected.items()}
         def update(_root,container,metric,value):
             assert metric=='memory'
-            name=next(k for k in expected if expected[k]['name']==container)
+            name=next(k for k in expected if live[k]['id']==container)
             updates.append((name,live[name]['mem'],value//MIB))
             live[name]['mem']=value//MIB
             if fail_second and name=='qmd-indexer' and failures[0] == 0:
@@ -957,7 +957,7 @@ def recover_audit_32(*, unavailable_indexer=False, fail_second=False, interrupte
                 assert 'interruption' in error
                 assert json.loads(store.read_text())['pending'] is not None
                 # After interruption a second run completes the durable journal.
-                with patch.object(mod,'_static_update_limit',side_effect=lambda _r,c,m,v: live[next(k for k in expected if expected[k]['name']==c)].update(mem=v//MIB)):
+                with patch.object(mod,'_static_update_limit',side_effect=lambda _r,c,m,v: live[next(k for k in expected if live[k]['id']==c)].update(mem=v//MIB)):
                     assert mod.reconcile_static_limits(root)==0
                 error=None
             if error is None:
@@ -1076,7 +1076,7 @@ def cpu_recurrence(*, memory_excess=True, fail_cpu=False, crash_cpu=False,
             return {k:{'name':v['name'], 'memory':v['mem']*module.MIB,
                        'cpu':v['cpu']*1000000} for k,v in expect.items()}
         def update(_root,container,metric,value):
-            k=next(k for k in expect if expect[k]['name']==container)
+            k=next(k for k in expect if current[k]['id']==container)
             m='mem' if metric=='memory' else 'cpu'
             val=value//(module.MIB if m=='mem' else 1000000)
             changes.append((k,m,current[k][m],val))
@@ -1671,7 +1671,7 @@ def mixed_replacement_recovery_fixture(direction='cpu', *, case='success'):
                         'cpu': e['cpu'] * 1000000} for k,e in expected.items()}
 
         def update(_root, container, metric, value):
-            k = next(k for k in expected if expected[k]['name'] == container)
+            k = next(k for k in expected if live[k]['id'] == container)
             key = 'mem' if metric == 'memory' else 'cpu'
             v = value // (module.MIB if key == 'mem' else 1000000)
             updates.append((k, key, live[k][key], v))
@@ -1798,3 +1798,176 @@ for direction in ('cpu','mem'):
         mixed_replacement_recovery_fixture(direction,case=case)
 mixed_replacement_recovery_fixture('mem',case='high-charge')
 print('PASS December 8 mixed borrower/donor replacement: CPU, RAM, safety, rollback, interrupted journal, idempotent Option 1')
+
+# A subsequent Compose recreation can occur while replacement recovery is
+# already pending. Replay the audited vector, using synthetic identities.
+def later_replacement_fixture(case='exact', *, compact=False):
+    from copy import deepcopy
+    with tempfile.TemporaryDirectory(prefix='lv-later-replacement-') as tmp:
+        root = Path(tmp)
+        store = root / 'data/latticevale/resource-burst-state.json'
+        expected = {k: {**v, 'name': module.PAIRS[k]} for k, v in audit_roles.items()}
+        if compact:
+            # Different service selections and host-derived envelopes; no
+            # assumption that Synapse, Ollama or all 12 services are present.
+            expected = {k: expected[k] for k in ('hermes', 'qmd', 'qmd-indexer')}
+        saved = {k: {'id': 'saved-' + k, 'mem': v['mem'], 'cpu': v['cpu'],
+                     'swap': 0, 'memory_current_mib': 40} for k, v in expected.items()}
+        if compact:
+            saved['qmd'].update(cpu=500, mem=1104)
+        else:
+            for k, cpu in {'honcho-api': 200, 'honcho-deriver': 50, 'ollama': 1750,
+                           'searxng': 50, 'searxng-valkey': 150, 'synapse-db': 200}.items():
+                saved[k]['cpu'] = cpu
+            saved['ollama']['mem'] = 5984
+            saved['searxng']['mem'] = 224
+        target = {k: {m: v[m] for m in ('mem', 'cpu')} for k, v in saved.items()}
+        target['hermes']['cpu'] = 600
+        target['qmd-indexer'].update(mem=1056, cpu=50)
+        prior = {k: {**saved[k], 'id': 'original-' + k} for k in ('hermes', 'qmd-indexer')}
+        prior['hermes']['cpu'] = 600
+        prior['qmd-indexer'].update(mem=1024, cpu=50)
+        if not compact:
+            prior['hermes']['mem'] = 1318
+            prior['qmd'] = {**saved['qmd'], 'id': 'original-qmd', 'mem': 1024}
+            prior['honcho-db'] = {**saved['honcho-db'], 'id': 'original-honcho-db'}
+        budget = sum(v['mem'] for v in target.values()) + 6
+        envelope = sum(v['cpu'] for v in target.values())
+        assert sum(v['cpu'] for v in expected.values()) <= envelope
+        assert sum(v['mem'] for v in expected.values()) <= budget
+        if not compact:
+            assert (budget, envelope) == (11222, 3600)
+            assert sum(v['mem'] for v in saved.values()) == 11248
+            assert sum(v['cpu'] for v in saved.values()) == 3950
+        state = {'POLICY_FINGERPRINT': 'later-replacement', 'BUDGET_MIB': str(budget),
+                 'CPU_DOCKER_ENVELOPE_MILLI': str(envelope), 'DIRECTML_SELECTED': 'false'}
+        record = {'policyFingerprint': state['POLICY_FINGERPRINT'], 'services': saved,
+                  'pending': target, 'rebindBudgetRecovery': {'previousIds': prior, 'startedAt': 1}}
+        live = deepcopy(saved)
+        later = 'qmd' if compact else 'synapse'
+        live[later].update(id='later-' + later, mem=expected[later]['mem'], cpu=expected[later]['cpu'])
+        if not compact:
+            for k, charge in {'hermes':735, 'synapse':213, 'synapse-db':141, 'searxng':167,
+                              'searxng-valkey':29, 'qmd':115, 'qmd-indexer':41, 'ollama':5852,
+                              'honcho-db':131, 'honcho-redis':63, 'honcho-api':274, 'honcho-deriver':251}.items():
+                live[k]['memory_current_mib'] = charge
+        if case == 'repeat-donor':
+            live['qmd-indexer']['id'] = 'later-indexer'
+        if case == 'partial':
+            live['qmd-indexer']['mem'] = target['qmd-indexer']['mem']
+        if case == 'noncanonical':
+            live[later]['cpu'] += 50
+        if case == 'same-id-drift':
+            live['hermes']['cpu'] += 50
+        if case == 'high-charge':
+            live['qmd-indexer']['memory_current_mib'] = 1050
+        if case == 'missing-charge':
+            del live['qmd-indexer']['memory_current_mib']
+        if case == 'forged-target':
+            target['hermes']['cpu'] = 550
+        if case == 'old-identity':
+            live[later]['id'] = prior['hermes']['id']
+        if case == 'duplicate':
+            live[later]['id'] = live['hermes']['id']
+        if case == 'stale':
+            record['policyFingerprint'] = 'stale'
+        if case == 'borrower-lost':
+            assert not compact
+            live['ollama'].update(id='later-ollama', mem=expected['ollama']['mem'], cpu=expected['ollama']['cpu'])
+        if case == 'all-completed':
+            for k in expected:
+                live[k].update(target[k])
+        if case == 'no-reductions':
+            # Pending journal has a single reduction whose new canonical
+            # ceiling equals the target: rebind and commit without updates.
+            # The source was previously a borrower, not an original rebind.
+            target.update({k: {m: v[m] for m in ('mem', 'cpu')} for k, v in saved.items()})
+            saved[later]['cpu'] += 50
+            state['BUDGET_MIB'] = str(sum(v['mem'] for v in target.values()))
+            state['CPU_DOCKER_ENVELOPE_MILLI'] = str(sum(v['cpu'] for v in target.values()))
+        module.write_json(store, record)
+        original = store.read_bytes()
+        changes = []
+        inspections = [0]
+        armed = [True]
+        def inspect(*_args):
+            inspections[0] += 1
+            if case == 'ownership':
+                raise RuntimeError('unverified Docker ownership')
+            # First inspect is the static read-only verifier, second the live
+            # recovery snapshot, third the confirmation before journaling.
+            if case == 'race' and inspections[0] == 3:
+                live[later]['id'] = 'raced-' + later
+            return deepcopy(live)
+        def compose(*_args):
+            result = {k: {'name': v['name'], 'memory': v['mem'] * module.MIB,
+                          'cpu': v['cpu'] * 1000000} for k, v in expected.items()}
+            if case == 'compose-drift':
+                result[later]['cpu'] += 50_000_000
+            return result
+        def update(_root, identity, metric, value):
+            k = next(k for k, row in live.items() if row['id'] == identity)
+            key = 'mem' if metric == 'memory' else 'cpu'
+            goal = value // (module.MIB if key == 'mem' else 1000000)
+            changes.append((k, key, goal))
+            live[k][key] = goal
+            if armed[0] and case in ('interrupt', 'timeout'):
+                armed[0] = False
+                if case == 'interrupt':
+                    raise SystemExit('simulated interruption')
+                raise RuntimeError('simulated timeout after update')
+        rejects = ('noncanonical', 'same-id-drift', 'high-charge', 'missing-charge',
+                   'forged-target', 'old-identity', 'duplicate', 'stale', 'race',
+                   'ownership', 'compose-drift', 'override')
+        with (patch.object(module, 'load_expected', return_value=(expected, state)),
+              patch.object(module, 'inspect_containers', side_effect=inspect),
+              patch.object(module, '_static_compose_limits', side_effect=compose),
+              patch.object(module, 'override_eligible', return_value=case != 'override'),
+              patch.object(module, '_static_update_limit', side_effect=update)):
+            if case in rejects:
+                try:
+                    module.reconcile_static_limits(root)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError('unsafe recovery accepted: ' + case)
+                assert store.read_bytes() == original and not changes, case
+                return
+            if case in ('interrupt', 'timeout'):
+                try:
+                    module.reconcile_static_limits(root)
+                except (SystemExit, RuntimeError):
+                    pass
+                else:
+                    raise AssertionError('failure injection was not reached')
+                staged = json.loads(store.read_text())
+                assert staged['pending'] and staged['rebindBudgetRecovery']['laterReplacements']
+                assert staged['services'][later]['id'] == live[later]['id']
+                # Another subsequent replacement before the next invocation.
+                live[later]['id'] = 'third-' + later
+            if case == 'prepare-repair':
+                assert module.run_once(root, restore=True, prepare_repair=True) == 0
+            else:
+                assert module.reconcile_static_limits(root) == 0
+            assert module.verify_snapshot(root)
+            final = json.loads(store.read_text())
+            assert final['pending'] is None and 'rebindBudgetRecovery' not in final
+            assert final['services'][later]['id'] == live[later]['id']
+            assert sum(v['mem'] for v in live.values()) <= int(state['BUDGET_MIB'])
+            assert sum(v['cpu'] for v in live.values()) <= int(state['CPU_DOCKER_ENVELOPE_MILLI'])
+            assert all(live[k][m] <= target[k][m] for k in expected for m in ('mem', 'cpu'))
+            if case == 'exact':
+                assert set(changes) == {('hermes', 'cpu', 600), ('qmd-indexer', 'cpu', 50), ('qmd-indexer', 'mem', 1056)}
+            if case in ('all-completed', 'no-reductions'):
+                assert not changes
+            count = len(changes)
+            assert module.reconcile_static_limits(root) == 0 and len(changes) == count
+
+for case in ('exact', 'repeat-donor', 'partial', 'noncanonical', 'same-id-drift',
+             'high-charge', 'missing-charge', 'forged-target', 'old-identity', 'duplicate',
+             'stale', 'race', 'ownership', 'compose-drift', 'override', 'borrower-lost',
+             'all-completed', 'no-reductions', 'interrupt', 'timeout', 'prepare-repair'):
+    later_replacement_fixture(case)
+for case in ('exact', 'interrupt', 'timeout', 'noncanonical', 'no-reductions'):
+    later_replacement_fixture(case, compact=True)
+print('PASS pending later canonical replacement recovery: audit vector, topology variants, repeated recreation, interruption, rollback and fail-closed gates')

@@ -1182,8 +1182,8 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
         raise RuntimeError('invalid replacement budget recovery journal')
     old_ids = info.get('previousIds')
     if (record.get('policyFingerprint') != state['POLICY_FINGERPRINT'] or
-            not isinstance(old_ids, dict) or set(target) != set(expected) or
-            set(record.get('services', {})) != set(expected) or
+            not isinstance(old_ids, dict) or not isinstance(record.get('services'), dict) or
+            set(target) != set(expected) or set(record['services']) != set(expected) or
             set(actual) != set(expected)):
         raise RuntimeError('replacement budget recovery has invalid fingerprint or topology')
     # The previous identity can simultaneously be a borrower for one resource
@@ -1203,36 +1203,96 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
             any(type(prior.get(m)) is not int or prior[m] <= 0 for m in ('mem', 'cpu'))):
             raise RuntimeError(f'{name}: invalid saved replacement identity/CPU/RAM lease')
 
-    donors = []
+    # A later installer/Compose invocation can replace another container while
+    # this durable journal is pending. Validate the ORIGINAL transaction first;
+    # only a new owned container at the effective canonical vector is eligible
+    # for rebinding. Never accept same-ID drift or widen a pending allocation.
+    from copy import deepcopy
+    services = record['services']
+    if any(not isinstance(v, dict) or not isinstance(v.get('id'), str) or not v['id']
+           for v in (*services.values(), *actual.values())):
+        raise RuntimeError('invalid saved or live Docker identity during recovery')
+    saved_ids = {v['id'] for v in services.values()}
+    historical_ids = {v['id'] for v in old_ids.values()}
+    if (len(saved_ids) != len(expected) or len({v['id'] for v in actual.values()}) != len(expected) or
+        len(historical_ids) != len(old_ids) or saved_ids & historical_ids):
+        raise RuntimeError('duplicate Docker identities during recovery')
+    later = info.get('laterReplacements', {})
+    if not isinstance(later, dict) or not set(later) <= set(expected):
+        raise RuntimeError('invalid later replacement journal')
+    replaced = []
     for name, cfg in expected.items():
-        prev = record['services'][name]
-        goal = target[name]
-        live = actual[name]
-        if (live['id'] != prev.get('id') or
-            any(type(goal.get(m)) is not int or type(prev.get(m)) is not int for m in ('mem', 'cpu')) or
-            any(live[m] not in (prev[m], goal[m]) for m in ('mem', 'cpu')) or
+        prev, goal, live = services[name], target[name], actual[name]
+        if (not isinstance(prev, dict) or not isinstance(goal, dict) or
+            not isinstance(prev.get('id'), str) or not prev['id'] or
+            any(type(v.get(m)) is not int for v in (prev, goal) for m in ('mem', 'cpu')) or
+            prev['mem'] < cfg['floor'] or prev['cpu'] < 50 or
             goal['mem'] < cfg['floor'] or goal['cpu'] < 50 or
             any(goal[m] > prev[m] for m in ('mem', 'cpu'))):
+            raise RuntimeError(f'{name}: invalid saved recovery allocation')
+        for metric in ('mem', 'cpu'):
+            if goal[metric] < prev[metric]:
+                if name in old_ids and goal[metric] < old_ids[name][metric]:
+                    raise RuntimeError(f'{name}: {metric} recovery target below verified previous lease')
+                if metric == 'cpu' and goal[metric] < cpu_donor_floor(name, cfg['cpu']):
+                    raise RuntimeError(f'{name}: CPU recovery target below priority donor floor')
+        if live['id'] != prev['id']:
+            if (not isinstance(live['id'], str) or not live['id'] or
+                live['id'] in saved_ids or live['id'] in historical_ids or
+                any(live[m] != cfg[m] for m in ('mem', 'cpu'))):
+                raise RuntimeError(f'{name}: later replacement is not a new canonical identity')
+            replaced.append(name)
+        elif any(live[m] not in (prev[m], goal[m]) for m in ('mem', 'cpu')):
             raise RuntimeError(f'{name}: live identity/resource drift during recovery')
-        reduced = [metric for metric in ('mem', 'cpu') if goal[metric] < prev[metric]]
-        for metric in reduced:
-            if name in old_ids and goal[metric] < old_ids[name][metric]:
-                raise RuntimeError(
-                    f'{name}: replacement {metric} recovery target={goal[metric]} below '
-                    f'verified previous {metric} lease={old_ids[name][metric]} '
-                    f'(live before={prev[metric]}); refusing excessive donation')
-            if metric == 'cpu':
-                floor = cpu_donor_floor(name, cfg['cpu'])
-                if goal['cpu'] < floor:
-                    raise RuntimeError(
-                        f'{name}: CPU recovery target={goal["cpu"]}m below '
-                        f'priority donor floor={floor}m (live before={prev["cpu"]}m)')
-        if reduced:
-            donors.append(name)
-    if not donors or sum(target[k]['mem'] for k in expected) > int(state['BUDGET_MIB']):
-        raise RuntimeError('recovery journal violates canonical memory envelope')
-    if sum(target[k]['cpu'] for k in expected) > _replacement_cpu_envelope(state, record):
-        raise RuntimeError('recovery journal violates verified CPU envelope')
+    if (sum(v['mem'] for v in target.values()) > int(state['BUDGET_MIB']) or
+        sum(v['cpu'] for v in target.values()) > _replacement_cpu_envelope(state, record)):
+        raise RuntimeError('recovery journal violates verified resource envelopes')
+
+    if replaced:
+        if not override_eligible(root):
+            raise RuntimeError('Compose override prevents pending replacement rebind')
+        desired = _static_compose_limits(root, expected)
+        if any(desired[k]['memory'] != cfg['mem'] * MIB or
+               desired[k]['cpu'] != cfg['cpu'] * 1_000_000 for k, cfg in expected.items()):
+            raise RuntimeError('effective Compose limits differ from canonical policy; pending rebind refused')
+        candidate = deepcopy(record)
+        for name in replaced:
+            # Preserve the original verified journal provenance and the most
+            # recent superseded identity. Do not resurrect a lost borrower
+            # lease; cap each metric at the already authorized pending target.
+            candidate['rebindBudgetRecovery'].setdefault('laterReplacements', {})[name] = {
+                'previous': deepcopy(services[name]), 'target': deepcopy(target[name])}
+            candidate['services'][name] = {**actual[name], 'up': 0, 'idle': 0, 'cpuIdle': 0}
+            candidate['pending'][name] = {m: min(actual[name][m], target[name][m]) for m in ('mem', 'cpu')}
+        # Check the entire candidate before persisting it, including fresh
+        # cgroup charge for every still-needed memory reduction. No new loan
+        # or expanded envelope is authorized by a replacement.
+        for name, cfg in expected.items():
+            prev, goal, live = candidate['services'][name], candidate['pending'][name], actual[name]
+            for metric in ('mem', 'cpu'):
+                if goal[metric] < prev[metric]:
+                    if name in old_ids and goal[metric] < old_ids[name][metric]:
+                        raise RuntimeError(f'{name}: rebased {metric} target below verified previous lease')
+                    if metric == 'cpu' and goal[metric] < cpu_donor_floor(name, cfg['cpu']):
+                        raise RuntimeError(f'{name}: rebased CPU target below priority donor floor')
+                if metric == 'mem' and goal[metric] < live[metric]:
+                    charge = live.get('memory_current_mib')
+                    if type(charge) is not int or charge < 0 or goal[metric] < max(cfg['floor'], math.ceil(charge * 1.20) + 64):
+                        raise RuntimeError(f'{name}: insufficient measured cgroup headroom for pending replacement rebind')
+        confirmed = inspect_containers(root, expected)
+        if any(any(confirmed[k].get(m) != actual[k].get(m) for m in ('id', 'mem', 'cpu', 'swap')) for k in expected):
+            raise RuntimeError('concurrent Docker identity/resource change during pending replacement rebind')
+        write_json(root / 'data/latticevale/resource-burst-state.json', candidate)
+        record = candidate
+        target = record['pending']
+        actual = confirmed
+        print('Rebound later canonical replacement(s) in pending recovery: ' + ', '.join(replaced))
+
+    donors = [name for name in expected if any(target[name][m] < record['services'][name][m] for m in ('mem', 'cpu'))]
+    # A later replacement may itself have eliminated every pending reduction.
+    # Still inspect and commit the bounded final vector below.
+    if not donors and not record['rebindBudgetRecovery'].get('laterReplacements'):
+        raise RuntimeError('recovery journal has no authorized reductions')
 
     before_limits = {name: {m: record['services'][name][m] for m in ('mem', 'cpu')}
                      for name in donors}
@@ -1240,6 +1300,7 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
     # each metric with identical interrupted-run and rollback guarantees.
     operations = [(name, metric) for metric in ('mem', 'cpu') for name in donors
                   if target[name][metric] < before_limits[name][metric]]
+    rebased = bool(record['rebindBudgetRecovery'].get('laterReplacements'))
     try:
         for name, metric in operations:
             now = inspect_containers(root, expected)
@@ -1257,7 +1318,9 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
                     raise RuntimeError(f'{name}: insufficient measured cgroup headroom for safe recovery')
             unit = 'memory' if metric == 'mem' else 'cpu'
             scale = MIB if metric == 'mem' else 1_000_000
-            _static_update_limit(root, expected[name]['name'], unit, target[name][metric] * scale)
+            # Address the verified immutable ID, never a name that Compose
+            # could reassign between the inspection and the Docker API call.
+            _static_update_limit(root, now[name]['id'], unit, target[name][metric] * scale)
             verified = inspect_containers(root, expected)
             if verified[name]['id'] != actual[name]['id'] or verified[name][metric] != target[name][metric]:
                 raise RuntimeError(f'{name}: Docker failed to apply expected {metric} limit')
@@ -1268,13 +1331,14 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
         if (sum(final[k]['mem'] for k in expected) > int(state['BUDGET_MIB']) or
             sum(final[k]['cpu'] for k in expected) > _replacement_cpu_envelope(state, record)):
             raise RuntimeError('recovery did not satisfy canonical resource envelopes')
+        committed = deepcopy(record)
         for name in expected:
-            record['services'][name].update({k: final[name][k] for k in ('id', 'mem', 'cpu', 'swap') if k in final[name]})
-        record['pending'] = None
-        record.pop('rebindBudgetRecovery', None)
-        record['lastUpdate'] = time.time()
-        write_json(root / 'data/latticevale/resource-burst-state.json', record)
-        return donors
+            committed['services'][name].update({k: final[name][k] for k in ('id', 'mem', 'cpu', 'swap') if k in final[name]})
+        committed['pending'] = None
+        committed.pop('rebindBudgetRecovery', None)
+        committed['lastUpdate'] = time.time()
+        write_json(root / 'data/latticevale/resource-burst-state.json', committed)
+        return donors or replaced or list(old_ids)
     except Exception:
         rollback_ok = True
         for name, metric in reversed(operations):
@@ -1283,16 +1347,17 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
                 if now[name]['id'] != actual[name]['id']:
                     rollback_ok = False
                     continue
-                if now[name][metric] == before_limits[name][metric]:
+                rollback_limit = actual[name][metric] if rebased else before_limits[name][metric]
+                if now[name][metric] == rollback_limit:
                     continue
                 if now[name][metric] != target[name][metric]:
                     rollback_ok = False
                     continue
                 unit = 'memory' if metric == 'mem' else 'cpu'
                 scale = MIB if metric == 'mem' else 1_000_000
-                _static_update_limit(root, expected[name]['name'], unit, before_limits[name][metric] * scale)
+                _static_update_limit(root, now[name]['id'], unit, rollback_limit * scale)
                 check = inspect_containers(root, expected)
-                if check[name]['id'] != actual[name]['id'] or check[name][metric] != before_limits[name][metric]:
+                if check[name]['id'] != actual[name]['id'] or check[name][metric] != rollback_limit:
                     rollback_ok = False
             except Exception:
                 rollback_ok = False
@@ -1305,7 +1370,7 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
                     rollback_ok = False
             except Exception:
                 rollback_ok = False
-        if rollback_ok:
+        if rollback_ok and not rebased:
             for name, old in old_ids.items():
                 record['services'][name] = old
             for name in donors:
@@ -1314,7 +1379,8 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
             record['pending'] = None
             record.pop('rebindBudgetRecovery', None)
             write_json(root / 'data/latticevale/resource-burst-state.json', record)
-        # Preserve pending journal if ANY rollback failed or live state changed.
+        # Preserve rebased pending journals even after successful rollback;
+        # the original identities no longer describe the current topology.
         raise
 
 
@@ -1322,9 +1388,9 @@ def reconcile_verified_replacements(root, expected, state, actual):
     """Rebind only independently verified canonical replacements, under the caller's lock.
 
     A container recreated by Compose gets a new ID, which invalidated the
-    entire previously verified burst lease.  Never use this path to legitimize
-    resource drift of an unchanged container, a pending transaction, or a
-    replacement whose effective Compose limits are not canonical.
+    entire previously verified burst lease.  Never use this path to legitimize resource drift of an unchanged
+    container or a noncanonical replacement. An existing replacement journal
+    is resumed/rebased only after its original authorization is validated.
     """
     path = root / 'data/latticevale/resource-burst-state.json'
     record = read_json(path, {})

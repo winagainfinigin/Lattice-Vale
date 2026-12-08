@@ -7,8 +7,11 @@ available: [Ollama offload](HOTFIX-14.7.0-OLLAMA-OFFLOAD.md),
 [development review](DEVELOPMENT-14.7.0-REVIEW.md),
 [14.7.0 resource review](RESOURCE-POLICY-14.7.0-REVIEW.md) and
 [14.6.9 resource review](RESOURCE-POLICY-14.6.9-REVIEW.md).
-The exact 14.7.0 tag's patch notes follow unchanged. No runtime behavior is changed
-by 14.7.1, and Windows/WSL/Docker/DirectML live qualification remains required.
+The exact 14.7.0 tag's patch notes follow unchanged. The initial 14.7.1
+consolidation changed no runtime behavior. A subsequent same-version repository
+hotfix corrects pending recovery across later canonical replacements; see
+[CHANGELOG.md](CHANGELOG.md#1471-repository-hotfix--pending-recovery-across-later-compose-replacements-2026-12-08).
+Windows/WSL/Docker/DirectML live qualification remains required.
 
 ## v14.7.0 — reproducible package and qualification tooling
 

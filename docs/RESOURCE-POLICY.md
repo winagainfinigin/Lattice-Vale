@@ -1,5 +1,28 @@
 # LatticeVale 14.7.1 consolidated resource policy (canonical schema 13, bounded runtime scheduler 14)
 
+## v14.7.1 pending replacement recovery repository hotfix (2026-12-08)
+
+A later Compose recreation may change a managed container ID after a replacement
+recovery journal has already been staged. An owned running replacement must have
+exact canonical CPU and RAM limits; all selected services must still match the
+effective canonical Compose model and policy fingerprint. Unchanged identities
+must still match their saved or pending limits. The original journal is validated
+before rebinding any identity, and user resource-affecting overrides remain a refusal.
+
+The rebased journal caps each replacement metric at the lower of its canonical
+ceiling and original authorized pending target, retains the original donor lease
+proof and records the superseded identity. Every newly needed reduction remains
+subject to the service floor, prior donation bound, priority-dependent CPU donor
+floor and fresh measured cgroup memory charge plus 20% and 64 MiB headroom.
+The journal is written before Docker updates, which address the verified immutable
+ID. Final inspection must show a bounded converged vector before the pending
+transaction is cleared. If a later failure occurs, rollback is attempted to the
+entry vector and the rebased journal remains available for retry. No arbitrary
+resource drift, stale policy, unsafe memory reduction or foreign ownership is admitted.
+The existing allocator and GPU/backend selection remain unchanged; the method
+uses selected services and host-derived policy, not fixed PC specifications.
+
+
 ## v14.7.0 Option 1 replacement-resource recovery correction (2026-12-08)
 
 A Compose replacement can restore one metric to its canonical limit after the

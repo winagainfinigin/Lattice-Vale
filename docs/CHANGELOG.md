@@ -2,18 +2,33 @@
 
 ## 14.7.1 consolidated corrections (2026-12-08)
 
-Consolidation only: the tagged 14.7.0 release and all later changes present in the
-verified base `44f3540da2c0f25d1af5a46e638960649b484251` are packaged under a new identity. This release
-introduces no allocator, recovery, image/dependency pin, schema or data migration.
-The notes below describe inherited corrections, not new runtime edits.
+The original consolidation packaged the tagged 14.7.0 release and later changes present in
+verified base `44f3540da2c0f25d1af5a46e638960649b484251` under a new identity.
+The same-version repository hotfix below adds a bounded recovery correction;
+allocator formulas, dependency/image selections and schemas are unchanged.
 
 - Version, release tag guard, prerequisite preflight, complete tracked-source syntax
   coverage, documentation and manifest synchronized. Native CI and live qualification
   remain separate gates.
 - Earlier documentation and reviews retained under their original historical titles;
   see [PATCH-NOTES.md](PATCH-NOTES.md) for the inherited Ollama offload and review records.
-- Known limitation: replacement of another container during pending recovery can still
-  block Option 1; this consolidation does not change the recovery architecture.
+- The original consolidation retained a pending-replacement recovery limitation.
+  The same-version repository hotfix below addresses a subsequent canonical replacement.
+
+### 14.7.1 repository hotfix — pending recovery across later Compose replacements (2026-12-08)
+
+- Validate the original pending journal, current policy fingerprint, selected-service
+  topology, owned running identities and effective canonical Compose limits. Rebind
+  later canonical replacements without deleting the pending transaction.
+- Bound each replacement target by the original pending target and its new canonical
+  ceiling; retain unrelated leases, original donor authorization, priority floors,
+  fresh cgroup headroom and aggregate CPU/RAM envelope checks.
+- Address recovery updates/rollbacks by immutable Docker ID; preserve a rebased
+  pending journal after an interrupted or unsuccessful attempt. No hardware-specific
+  values, service selections, credentials or persisted application data are added.
+- Targeted mocked recovery tests include repeated replacements, partial application,
+  reduced topology and fail-closed safety cases. Full repository CI and live
+  Windows/WSL qualification remain required.
 
 ### Inherited 14.7.0 same-version Option 1 mixed-resource replacement recovery (2026-12-08)
 
