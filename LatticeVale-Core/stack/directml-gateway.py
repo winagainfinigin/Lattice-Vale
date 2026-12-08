@@ -811,8 +811,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         super().setup()
 
     def _authorized(self) -> bool:
+        # No implicit unauthenticated inference if an installer token is missing.
         if not GATEWAY_BEARER_TOKEN:
-            return True
+            return False
         provided = self.headers.get("Authorization", "")
         return hmac.compare_digest(provided, "Bearer " + GATEWAY_BEARER_TOKEN)
 
@@ -889,6 +890,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     "force_fallback": FORCE_FALLBACK,
                     "version": VERSION,
                 }
+            if not self._authorized():
+                # Preserve the read-only, authentication-free readiness contract
+                # for the supervisor and managed diagnostics. Never reveal the
+                # model, adapter identity, precise VRAM, runtime errors or paths.
+                payload = {key: payload[key] for key in (
+                    "status", "directml_ready", "fallback_ready", "model_loaded")}
             self._json(200 if payload["status"] == "ok" else 503, payload)
             return
         if not self._require_authorization():
@@ -979,6 +986,8 @@ def main() -> int:
     args = parser.parse_args()
     if not 1 <= args.listen_port <= 65535:
         parser.error("listen port must be 1..65535")
+    if not re.fullmatch(r"[0-9a-f]{64}", GATEWAY_BEARER_TOKEN):
+        parser.error("DirectML requires an installer-provisioned bearer token; run Resume / repair")
 
     probe_dependencies()
     HF_HOME.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,38 @@
-# v14.7.0 DirectML optional HTTP authorization boundary
+# v14.7.0 same-version local-service security hardening
 
-The DirectML gateway supports an **opt-in** `LATTICEVALE_DIRECTML_BEARER_TOKEN` environment variable. When the gateway process receives a nonempty value, `/v1/models` and `/v1/chat/completions` require exactly `Authorization: Bearer <token>`; `/health` stays unauthenticated so local health checks remain possible. This option is disabled by default to avoid breaking existing Hermes provider connections; the Windows installer does **not** provision or configure a matching Hermes token. Do not enable it until the actual client/provider configuration can send the same token. This is request authorization, **not** TLS encryption: keep the gateway on the existing locally scoped/approved transport and never expose HTTP directly on a public interface. The server now limits active request handlers and applies a read timeout, but does not provide a complete application-wide rate limiter.
+DirectML is now authenticated **by default** when selected. Option 1 creates a stable, random
+256-bit bearer credential under `secrets/directml-gateway.env` (0600, never added to the
+release ZIP). The WSL-host gateway refuses to start without a valid token and requires
+`Authorization: Bearer <token>` for `/v1/models` and `/v1/chat/completions`.
+Installer-managed Hermes default/cloned-local profiles and local Honcho text calls use the
+same credential for DirectML text. Honcho's Ollama embeddings continue to use the
+existing `LLM_OPENAI_API_KEY=ollama-local` dummy; the DirectML text sections use a
+separate `LATTICEVALE_DIRECTML_API_KEY` environment variable so the real bearer
+secret is not transmitted to the unrelated Ollama endpoint. Neither changes the
+embedding model identity or the populated local Honcho database.
+
+Unauthenticated `/health` retains only `status`, `directml_ready`, `fallback_ready`,
+and `model_loaded`; authenticated health requests retain the existing detailed runtime
+fields. This is **not** encrypted transport: the listener remains limited to the
+Docker host-gateway path, and this bearer token is not protection against another
+process running as the same local Linux user or a hostile container with Docker access.
+Do not publish the DirectML HTTP port to the LAN, tailnet, or internet.
+
+QMD's unauthenticated MCP/search API has no host-published port and is now reachable
+through the dedicated `hermes-qmd-private` Docker bridge only by Hermes and the QMD
+indexer. The bridge remains non-internal so QMD's model downloads and indexing can use
+outbound networking. Other managed services do not join it. Option 1 verifies live
+network memberships and triggers normal Compose reconciliation when stale; a service
+configuration change may recreate the affected containers to update their attachments.
+The mounted Obsidian vault remains read-only inside QMD and writable for Hermes as
+previously selected. This reduces lateral exposure; it is not a hardened security
+boundary against host/Docker administrators.
+
+Existing local credential and profile state is preserved on Resume / repair. An invalid
+or symlinked DirectML secret fails closed rather than rotating a key silently.
+The installer applies the existing same-version CPU-delegation controller source by
+copying it into the WSL stack on every Option 1 run; canonical memory/CPU budgets,
+controller transaction journals, rollback, and resource timer protections remain.
 
 ## 14.6.7 Element Desktop / Adlice triage and resource-boundary safeguards (2026-11-13)
 
@@ -70,7 +102,7 @@ GPU capability detection is not treated as authorization to size the stack as GP
 
 ## DirectML gateway boundary (v14.5.3)
 
-The optional DirectML process runs as the selected Linux user on the WSL host, not privileged and not inside the Docker containers. It binds to Docker's WSL host-gateway address on the configured port and Compose reaches it through the `directml.host` host-gateway alias; LatticeVale does not intentionally expose this gateway to the LAN or Tailscale. The gateway accepts no independent authentication because it is intended as a private local transport. Do not manually broaden its listener/firewall reachability. Model IDs are restricted to safe Hugging Face owner/model syntax and `trust_remote_code=False` is enforced.
+The optional DirectML process runs as the selected Linux user on the WSL host, not privileged and not inside the Docker containers. It binds to Docker's WSL host-gateway address on the configured port and Compose reaches it through the `directml.host` host-gateway alias; LatticeVale does not intentionally expose this gateway to the LAN or Tailscale. The current gateway requires the installer-managed token for model/inference HTTP requests; minimal health remains public to local callers. Do not manually broaden its listener/firewall reachability. Model IDs are restricted to safe Hugging Face owner/model syntax and `trust_remote_code=False` is enforced.
 
 # Security Policy
 

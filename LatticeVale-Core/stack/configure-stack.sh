@@ -1431,7 +1431,7 @@ assert_docker_namespace_safe() {
     fi
     owned_anchor=true
   done
-  for name in hermes-backend hermes-edge; do
+  for name in hermes-backend hermes-edge hermes-qmd-private; do
     timeout --foreground --kill-after=5s 15s docker network inspect "$name" >/dev/null 2>&1 || continue
     project="$(timeout --foreground --kill-after=5s 15s docker network inspect -f '{{ index .Labels "com.docker.compose.project" }}' "$name" 2>/dev/null || true)"
     network_label="$(timeout --foreground --kill-after=5s 15s docker network inspect -f '{{ index .Labels "com.docker.compose.network" }}' "$name" 2>/dev/null || true)"
@@ -1811,6 +1811,73 @@ read_env_file_value_optional() {
     esac
   done < "$file"
   return 0
+}
+
+# DirectML is a WSL-host HTTP service reachable by selected containers.
+# Provision a stable random credential on first install or same-version Option 1.
+# Existing valid credentials survive repair; malformed/symlink credentials fail
+# closed rather than silently rotating clients or risking unauthenticated use.
+directml_bearer_token() {
+  local token
+  [[ -f secrets/directml-gateway.env && ! -L secrets/directml-gateway.env ]] || return 1
+  token="$(read_env_file_value_optional secrets/directml-gateway.env LATTICEVALE_DIRECTML_BEARER_TOKEN)" || return 1
+  [[ "$token" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$token"
+}
+
+ensure_directml_bearer_token() {
+  directml_text_enabled || return 0
+  python3 - <<'PY_DIRECTML_CREDENTIAL'
+import os,re,secrets,stat
+from pathlib import Path
+p=Path('secrets/directml-gateway.env')
+if p.is_symlink():
+    raise SystemExit('DirectML token path is a symlink; refusing to follow it')
+if p.exists():
+    st=p.stat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid():
+        raise SystemExit('DirectML token file has unexpected ownership/type')
+    data=p.read_text(encoding='ascii')
+    if not re.fullmatch(r'LATTICEVALE_DIRECTML_BEARER_TOKEN=[0-9a-f]{64}\n',data):
+        raise SystemExit('DirectML token file is malformed; refusing automatic credential rotation')
+    p.chmod(0o600)
+else:
+    token=secrets.token_hex(32)
+    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0)
+    fd=os.open(p, flags, 0o600)
+    with os.fdopen(fd,'w',encoding='ascii') as stream:
+        stream.write('LATTICEVALE_DIRECTML_BEARER_TOKEN='+token+'\n')
+    p.chmod(0o600)
+PY_DIRECTML_CREDENTIAL
+}
+
+# Verifies enforcement at the actual running gateway, not merely that a token
+# exists or that authenticated requests succeed. A pre-hotfix worker accepts
+# both kinds of requests and must be restarted during Option 1.
+directml_gateway_auth_verified() {
+  directml_text_enabled || return 0
+  local host
+  host="$(timeout --foreground --kill-after=3s 10s ./directml-gateway.sh host)" || return 1
+  timeout --foreground --kill-after=5s 18s python3 - "$host" "$DIRECTML_PORT" <<'PY_DML_AUTH_VERIFY' >/dev/null 2>&1
+from pathlib import Path
+import re,sys,urllib.error,urllib.request
+p=Path('secrets/directml-gateway.env')
+if p.is_symlink() or not p.is_file(): raise SystemExit(1)
+s=p.read_text(encoding='ascii')
+match=re.fullmatch(r'LATTICEVALE_DIRECTML_BEARER_TOKEN=([0-9a-f]{64})\n',s)
+if not match: raise SystemExit(1)
+url='http://'+sys.argv[1]+':'+sys.argv[2]+'/v1/models'
+opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    opener.open(url,timeout=5).close()
+except urllib.error.HTTPError as exc:
+    if exc.code!=401: raise SystemExit(1)
+else:
+    raise SystemExit(1)
+req=urllib.request.Request(url,headers={'Authorization':'Bearer '+match.group(1)})
+with opener.open(req,timeout=5) as resp:
+    if resp.status!=200: raise SystemExit(1)
+PY_DML_AUTH_VERIFY
 }
 
 set_env() {
@@ -2696,6 +2763,7 @@ verify_prepare_config() {
     if directml_text_enabled; then
       grep -q '^DIRECTML_TEXT_MODEL=' .env || return 1
       grep -q '^DIRECTML_PORT=' .env || return 1
+      directml_bearer_token >/dev/null || return 1
       [[ -x ./directml-gateway.sh && -f ./directml-gateway.py && -f ./directml-requirements.txt && -f ./managed-upstreams.py ]] || return 1
     fi
     if managed_ollama_enabled; then
@@ -2716,11 +2784,20 @@ verify_prepare_config() {
     fi
   fi
   if [[ "$(opt_bool honcho)" == true ]]; then
+    # Embeddings stay on local Ollama with their existing dummy credential.
     grep -q '^LLM_OPENAI_API_KEY=ollama-local$' secrets/honcho.env || return 1
+    if directml_text_enabled; then
+      [[ "$(read_env_file_value_optional secrets/honcho.env LATTICEVALE_DIRECTML_API_KEY)" == "$(directml_bearer_token)" ]] || return 1
+    fi
     [[ -s config/honcho/config.toml && -s data/hermes/honcho.json && -d vendor/honcho ]] || return 1
     grep -Fq "base_url = \"$(ollama_openai_base_url)\"" config/honcho/config.toml || return 1
     grep -Fq "base_url = \"$(local_text_openai_base_url)\"" config/honcho/config.toml || return 1
     grep -q 'VECTOR_DIMENSIONS = 1536' config/honcho/config.toml || return 1
+    if directml_text_enabled; then
+      # Verify all nine installer-managed Honcho text roles migrated; merely
+      # adding a valid environment key does not update the old model config.
+      [[ "$(grep -Fc 'api_key_env = "LATTICEVALE_DIRECTML_API_KEY"' config/honcho/config.toml)" == 9 ]] || return 1
+    fi
     python3 - <<'PY_HONCHO_ROUTE_CHECK' || return 1
 import json
 from pathlib import Path
@@ -2760,6 +2837,7 @@ PY_NATIVE_INFRA_VERIFY
       [[ -x ./directml-gateway.sh ]] || return 1
       timeout --foreground --kill-after=5s 40s ./directml-gateway.sh start >/dev/null || return 1
       timeout --foreground --kill-after=3s 15s ./directml-gateway.sh health >/dev/null || return 1
+      directml_gateway_auth_verified || return 1
     fi
   fi
   if [[ "$(opt_bool searxng)" == true ]]; then wait_http SearXNG http://127.0.0.1:${SEARXNG_HOST_PORT}/ 1 || return 1; fi
@@ -2941,6 +3019,11 @@ cfg=yaml.safe_load(Path(sys.argv[1]).read_text(encoding='utf-8')) or {}
 m=cfg.get('model') or {}
 ok=(m.get('default')==sys.argv[2] and m.get('provider')=='custom' and
     m.get('base_url')==sys.argv[4] and int(m.get('context_length') or 0)==int(sys.argv[3]))
+if ok and 'directml.host:' in sys.argv[4]:
+    from pathlib import Path
+    f=Path('secrets/directml-gateway.env')
+    secret=f.read_text(encoding='ascii').strip().split('=',1)[1] if f.is_file() else None
+    ok=(m.get('api_key')==secret and bool(secret))
 raise SystemExit(0 if ok else 1)
 PY_LOCAL_PROVIDER_CHECK
   fi
@@ -3356,7 +3439,12 @@ m=cfg.get('model') or {}
 # Only enforce the relay URL when this cloned profile is still using the installer
 # local-Ollama model. Profiles deliberately changed to another provider/model remain user-owned.
 if m.get('provider')=='custom' and m.get('default')==sys.argv[2]:
-    raise SystemExit(0 if m.get('base_url')==sys.argv[3] else 1)
+    ok=m.get('base_url')==sys.argv[3]
+    if ok and 'directml.host:' in sys.argv[3]:
+        f=Path('secrets/directml-gateway.env')
+        secret=f.read_text(encoding='ascii').strip().split('=',1)[1] if f.is_file() else None
+        ok=m.get('api_key')==secret and bool(secret)
+    raise SystemExit(0 if ok else 1)
 raise SystemExit(0)
 PY_VERIFY_CLONED_LOCAL_OLLAMA
     fi
@@ -3624,6 +3712,13 @@ PY_VERIFY_INTEGRATIONS
 
 
 verify_reconcile() {
+  # A valid token accepted by the worker does not establish authentication:
+  # legacy unprotected workers also accept arbitrary Authorization headers.
+  # Require the unauthenticated path to reject and the keyed path to succeed.
+  if directml_text_enabled && ! directml_gateway_auth_verified; then
+    echo 'Reconcile verification failed: DirectML runtime authorization has not been enforced.' >&2
+    return 1
+  fi
   # This verifier is called both to adopt an already-complete checkpoint and after the
   # reconcile action. Keep it strict about real failures, but make startup settling
   # explicit and diagnostic instead of returning a generic exit 1.
@@ -3670,11 +3765,18 @@ PY_NATIVE_RECONCILE
   if [[ "$(opt_bool hermesLocalAI)" == true ]]; then
     local hermes_local_url
     hermes_local_url="$(local_text_openai_base_url)"
-    if ! docker exec hermes-agent python - "$hermes_local_url" <<'PY_HERMES_LOCAL_RECONCILE' >/dev/null 2>&1
-import sys,urllib.request
+    if ! docker exec -i hermes-agent python - "$hermes_local_url" <<'PY_HERMES_LOCAL_RECONCILE' >/dev/null 2>&1
+import sys,urllib.request,yaml
+from pathlib import Path
 base=sys.argv[1].rstrip('/')
+headers={}
+if 'directml.host:' in base:
+    config=yaml.safe_load(Path('/opt/data/config.yaml').read_text(encoding='utf-8')) or {}
+    token=(config.get('model') or {}).get('api_key')
+    if not token: raise SystemExit(1)
+    headers['Authorization']='Bearer '+token
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-with opener.open(base+'/models',timeout=5) as r:
+with opener.open(urllib.request.Request(base+'/models',headers=headers),timeout=5) as r:
     if not r.read(4096): raise SystemExit(1)
 PY_HERMES_LOCAL_RECONCILE
     then
@@ -3700,9 +3802,49 @@ PY_HERMES_LOCAL_RECONCILE
     echo 'Reconcile verification failed: SearXNG endpoint is not ready.' >&2
     return 1
   fi
+  if [[ "$(opt_bool qmd)" == true ]]; then
+    # A previously completed checkpoint is NOT proof that Docker applied a
+    # changed Compose network. Verify live memberships, not only YAML syntax.
+    if ! python3 - <<'PY_QMD_NETWORK_VERIFY'
+import json,subprocess,sys
+expected={'hermes-qmd': {'hermes-qmd-private'},
+          'hermes-qmd-indexer': {'hermes-qmd-private'}}
+for name,networks in expected.items():
+    data=json.loads(subprocess.check_output(['docker','inspect',name],stderr=subprocess.DEVNULL,timeout=10))[0]
+    actual=set((data.get('NetworkSettings') or {}).get('Networks') or {})
+    if actual!=networks: raise SystemExit(1)
+data=json.loads(subprocess.check_output(['docker','inspect','hermes-agent'],stderr=subprocess.DEVNULL,timeout=10))[0]
+if 'hermes-qmd-private' not in ((data.get('NetworkSettings') or {}).get('Networks') or {}):
+    raise SystemExit(1)
+network=json.loads(subprocess.check_output(['docker','network','inspect','hermes-qmd-private'],stderr=subprocess.DEVNULL,timeout=10))[0]
+attached={v.get('Name') for v in (network.get('Containers') or {}).values()}
+if not attached.issubset({'hermes-agent','hermes-qmd','hermes-qmd-indexer'}):
+    raise SystemExit(1)
+PY_QMD_NETWORK_VERIFY
+    then
+      echo 'Reconcile verification failed: QMD private-network migration is not applied.' >&2
+      return 1
+    fi
+  fi
   if [[ "$(opt_bool qmd)" == true ]] && ! qmd_health_ok; then
     echo 'Reconcile verification failed: QMD is not healthy.' >&2
     return 1
+  fi
+  if [[ "$(opt_bool honcho)" == true ]] && directml_text_enabled; then
+    # HTTP authentication must be effective in the running Honcho container,
+    # not merely present in the newly written secrets file.
+    if ! timeout --foreground --kill-after=5s 20s docker exec hermes-honcho-api /app/.venv/bin/python -c '
+import os,sys,urllib.request
+secret=os.environ.get("LATTICEVALE_DIRECTML_API_KEY", "")
+if len(secret)!=64: raise SystemExit(1)
+url="http://directml.host:"+sys.argv[1]+"/v1/models"
+req=urllib.request.Request(url,headers={"Authorization":"Bearer "+secret})
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=5) as response:
+    if response.status!=200: raise SystemExit(1)
+' "$DIRECTML_PORT" >/dev/null 2>&1; then
+      echo 'Reconcile verification failed: Honcho cannot authenticate with DirectML.' >&2
+      return 1
+    fi
   fi
   if [[ "$(opt_bool honcho)" == true ]] && ! http_status_ok http://127.0.0.1:${HONCHO_HOST_PORT}/health; then
     echo 'Reconcile verification failed: Honcho API is not ready.' >&2
@@ -3836,6 +3978,7 @@ mkdir -p backups config/searxng config/honcho data/hermes data/qmd/config data/q
 managed_ollama_enabled && mkdir -p data/ollama
 chmod 0700 secrets data/hermes data/synapse
 chmod 0750 workspace data/qmd data/qmd/config data/qmd/cache data/latticevale
+ensure_directml_bearer_token || return 1
 
 # 14.6 canonical architecture state: detect once and classify once.  DirectML is
 # intentionally independent of Linux-native GPU enumeration; /dev/dxg is authoritative
@@ -4261,7 +4404,11 @@ if [[ "$(opt_bool honcho)" == true ]]; then
   honcho_db_populated=false
   [[ -f data/honcho-db/PG_VERSION || -f data/honcho-db/pgdata/PG_VERSION ]] && honcho_db_populated=true
   honcho_local_config=false
-  if [[ -s config/honcho/config.toml ]] &&      grep -Fq "base_url = \"$(ollama_openai_base_url)\"" config/honcho/config.toml &&      grep -Fq "base_url = \"$(local_text_openai_base_url)\"" config/honcho/config.toml &&      grep -q 'VECTOR_DIMENSIONS = 1536' config/honcho/config.toml &&      grep -q '^LLM_OPENAI_API_KEY=ollama-local$' secrets/honcho.env 2>/dev/null; then
+  if [[ -s config/honcho/config.toml ]] && \
+     grep -Fq "base_url = \"$(ollama_openai_base_url)\"" config/honcho/config.toml && \
+     grep -Fq "base_url = \"$(local_text_openai_base_url)\"" config/honcho/config.toml && \
+     grep -q 'VECTOR_DIMENSIONS = 1536' config/honcho/config.toml && \
+     grep -q '^LLM_OPENAI_API_KEY=ollama-local$' secrets/honcho.env 2>/dev/null; then
     honcho_local_config=true
   fi
   if [[ "$honcho_db_populated" == true && "$honcho_local_config" != true ]]; then
@@ -4289,14 +4436,34 @@ if [[ "$(opt_bool honcho)" == true ]]; then
   # compatibility value for the OpenAI client; it is not a cloud credential.
   : > secrets/honcho.env
   set_env secrets/honcho.env LLM_OPENAI_API_KEY ollama-local
+  if directml_text_enabled; then
+    # Do not send the DirectML credential to Ollama's embedding endpoint.
+    # Honcho can resolve a different api_key_env for each text model override.
+    # Copy the credential directly between protected files, never as a Python
+    # argument that another local process can inspect via /proc/<pid>/cmdline.
+    python3 - <<'PY_HONCHO_DIRECTML_KEY'
+from pathlib import Path
+import re
+source=Path('secrets/directml-gateway.env').read_text(encoding='ascii')
+match=re.fullmatch(r'LATTICEVALE_DIRECTML_BEARER_TOKEN=([0-9a-f]{64})\n',source)
+if not match: raise SystemExit('Invalid DirectML gateway credential')
+path=Path('secrets/honcho.env')
+lines=[line for line in path.read_text(encoding='utf-8').splitlines()
+       if not line.startswith('LATTICEVALE_DIRECTML_API_KEY=')]
+lines.append('LATTICEVALE_DIRECTML_API_KEY='+match.group(1))
+path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+path.chmod(0o600)
+PY_HONCHO_DIRECTML_KEY
+  fi
   chmod 0600 secrets/honcho.env
 
   local_text_model="$(local_text_model_name)"
   local_embedding_model="$(opt_text localEmbeddingModel)"
-  python3 - "$local_text_model" "$local_embedding_model" "$(ollama_openai_base_url)" "$(local_text_openai_base_url)" <<'PY_HONCHO_LOCAL'
+  python3 - "$local_text_model" "$local_embedding_model" "$(ollama_openai_base_url)" "$(local_text_openai_base_url)" "$(if directml_text_enabled; then printf directml; else printf ollama; fi)" <<'PY_HONCHO_LOCAL'
 from pathlib import Path
 import json,sys
 text_model, embed_model, embedding_base, text_base = sys.argv[1:5]
+text_key_env = 'LATTICEVALE_DIRECTML_API_KEY' if sys.argv[5]=='directml' else 'LLM_OPENAI_API_KEY'
 q=lambda x: json.dumps(x)
 sections=[]
 sections += [
@@ -4325,7 +4492,7 @@ def add_model(section):
         '',
         f'[{section}.overrides]',
         f'base_url = {q(text_base)}',
-        'api_key_env = "LLM_OPENAI_API_KEY"',
+        f'api_key_env = {q(text_key_env)}',
         '',
     ])
 add_model('deriver.model_config')
@@ -4352,7 +4519,7 @@ PY
   fi
 else
   # Never leave a former cloud key active after Honcho is deselected.
-  remove_env_keys secrets/honcho.env LLM_OPENAI_API_KEY LLM_ANTHROPIC_API_KEY LLM_GEMINI_API_KEY
+  remove_env_keys secrets/honcho.env LLM_OPENAI_API_KEY LLM_ANTHROPIC_API_KEY LLM_GEMINI_API_KEY LATTICEVALE_DIRECTML_API_KEY
 fi
 
 # Synapse config must be generated before compose starts the Matrix profile.
@@ -5014,8 +5181,14 @@ m['default']=model
 m['provider']='custom'
 m['base_url']=base_url
 m['context_length']=context
+if 'directml.host:' in base_url:
+    secret=Path('secrets/directml-gateway.env').read_text(encoding='ascii').strip().split('=',1)[1]
+    m['api_key']=secret
+else:
+    m.pop('api_key',None)  # local Ollama does not need a DirectML secret
 p.parent.mkdir(parents=True,exist_ok=True)
 p.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding='utf-8')
+p.chmod(0o600)
 PY_LOCAL_HERMES
   echo "Hermes default provider configured for LatticeVale local text backend $(local_text_backend), model '$local_model' (${local_context}-token context)."
 else
@@ -5149,10 +5322,17 @@ PY_PROFILE_SAFE_CLONE
 from pathlib import Path
 import sys,yaml
 p=Path(sys.argv[1]); cfg=yaml.safe_load(p.read_text(encoding='utf-8')) or {}; m=cfg.get('model') or {}
-if m.get('provider')=='custom' and m.get('default')==sys.argv[2] and m.get('base_url')!=sys.argv[3]:
+if m.get('provider')=='custom' and m.get('default')==sys.argv[2]:
+    before=dict(m)
     m['base_url']=sys.argv[3]
-    cfg['model']=m
-    p.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding='utf-8')
+    if 'directml.host:' in sys.argv[3]:
+        m['api_key']=Path('secrets/directml-gateway.env').read_text(encoding='ascii').strip().split('=',1)[1]
+    else:
+        m.pop('api_key',None)
+    if m!=before:
+        cfg['model']=m
+        p.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding='utf-8')
+        p.chmod(0o600)
 PY_REPAIR_CLONED_LOCAL_OLLAMA
   fi
 done

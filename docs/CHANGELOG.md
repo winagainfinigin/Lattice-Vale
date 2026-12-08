@@ -27,6 +27,14 @@
 
 ## 14.7.0 — reproducible releases, runtime qualification, and auditability
 
+- **Same-version security/Option 1 hotfix:** provision and preserve an installer-owned
+  DirectML bearer key on existing installs; authenticate Hermes/Honcho and DirectML
+  self-tests, minimize public health fields, keep QMD's unauthenticated search API
+  on a separate egress-enabled private bridge, verify applied network/client state,
+  and reapply the source-current resource controller through normal Option 1.
+  Preserve the local Honcho database and other persistent/user-owned state.
+  This is defense in depth, not evidence of a previously exploited vulnerability.
+
 - **Same-version managed update detection correction:** parse stable Honcho Git tags once with the optional `v` prefix; compare numeric versions and the peeled commit of the same deterministically selected tag used by source reconciliation. Malformed/conflicting ref inventories, failed Git/registry/daemon/version probes and invalid QMD npm responses remain unverified; confirmed independent updates survive. QMD version probing uses a local-only `--pull never` run. Preserve prerequisite-only refresh, explicit Option 6, user overrides, ownership and image-identity checks. No gateway, resource, version or schema changes.
 
 - **Same-version shared Matrix repair correction:** completed profiles already served by the shared host no longer trigger independent s6 slot lifecycle operations merely because their provisioning stages replay. Verify the shared owner and namespaced Matrix adapter; preserve unchanged healthy runtime settings, and mark final reconciliation pending for changed/unverified settings. Shared profile lifecycle requests use the upstream host-control CLI without an independent-slot fallback; preserve explicit standalone and new-profile provisioning. The original API outage is not reproduced by this source-only correction.

@@ -31,6 +31,7 @@ services:
     networks:
       - backend
       - edge
+      - qmd_private
     extra_hosts:
       - "host.docker.internal:host-gateway"
       - "directml.host:host-gateway"
@@ -146,8 +147,7 @@ services:
     # Intentionally no host port: QMD's MCP/search API is unauthenticated.
     # Hermes reaches it only over the private Docker networks below.
     networks:
-      - backend
-      - edge
+      - qmd_private
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8181/health >/dev/null || exit 1"]
       interval: 15s
@@ -176,8 +176,7 @@ services:
       - ${OBSIDIAN_VAULT_HOST_PATH:-./vault}:/vault:ro
       - ./qmd-index-cycle.sh:/usr/local/bin/qmd-index-cycle:ro
     networks:
-      - backend
-      - edge
+      - qmd_private
     depends_on:
       qmd:
         condition: service_healthy
@@ -312,3 +311,7 @@ networks:
     internal: true
   edge:
     name: hermes-edge
+  # No published ports, and only Hermes/QMD/indexer join this bridge.
+  # Keep external egress for QMD's model download/indexing requirements.
+  qmd_private:
+    name: hermes-qmd-private

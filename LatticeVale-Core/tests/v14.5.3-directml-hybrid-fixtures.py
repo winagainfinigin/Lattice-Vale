@@ -108,6 +108,18 @@ with patch.object(gateway, 'GATEWAY_BEARER_TOKEN', 'fixture-secret'), \
             urllib.request.urlopen(base + '/health', timeout=5)
         except urllib.error.HTTPError as exc:
             assert exc.code == 503  # exempt from auth; backend not available in stub
+            public = json.loads(exc.read())
+            assert set(public)=={'status','directml_ready','fallback_ready','model_loaded'}
+            assert all(key not in public for key in ('model','requested_adapter_name','last_error','vram_total_mib','fallback_detail'))
+        else:
+            raise AssertionError('The mocked health path should report no healthy backend')
+        try:
+            req=urllib.request.Request(base + '/health',headers={'Authorization': 'Bearer fixture-secret'})
+            urllib.request.urlopen(req, timeout=5)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503
+            full=json.loads(exc.read())
+            assert 'model' in full and 'requested_adapter_name' in full and 'vram_total_mib' in full
         else:
             raise AssertionError('The mocked health path should report no healthy backend')
         request = urllib.request.Request(base + '/v1/chat/completions', method='POST',
@@ -146,3 +158,91 @@ with patch.object(gateway, 'MAX_HTTP_HANDLERS', 1):
         server._request_slots.release()
         server.server_close()
 print('PASS bounded handler saturation returns HTTP 503 without spawning a worker')
+
+
+# Same-version security contract: no token is never an authorization grant;
+# local-only authenticated endpoints remain 401, and QMD is isolated from
+# unrelated service networks while retaining outbound access.
+with patch.object(gateway, 'GATEWAY_BEARER_TOKEN', ''):
+    assert not gateway.GatewayHandler._authorized(type('NoKey', (), {'headers': {}})())
+
+import yaml
+compose_obj=yaml.safe_load(compose)
+qmd_private='qmd_private'
+assert compose_obj['networks'][qmd_private]['name']=='hermes-qmd-private'
+assert not compose_obj['networks'][qmd_private].get('internal', False), 'QMD requires outbound model-download egress'
+assert set(compose_obj['services']['qmd']['networks'])=={qmd_private}
+assert set(compose_obj['services']['qmd-indexer']['networks'])=={qmd_private}
+assert qmd_private in compose_obj['services']['hermes']['networks']
+for name, svc in compose_obj['services'].items():
+    if name in {'qmd','qmd-indexer','hermes'}: continue
+    assert qmd_private not in svc.get('networks',[]),name
+assert not compose_obj['services']['qmd'].get('ports'), 'QMD search must not be host-published'
+
+# Execute the actual token-provisioning shell function in an isolated temp
+# directory. It must be idempotent, owner-only and fail closed on bad input.
+import tempfile,subprocess,os,stat
+idx=cfg.index('ensure_directml_bearer_token() {')
+end=cfg.index('\n}\n', idx)+3
+snippet=cfg[idx:end]
+with tempfile.TemporaryDirectory(prefix='lv-dml-token-') as td:
+    secret_dir=Path(td)/'secrets'; secret_dir.mkdir(mode=0o700)
+    shell='directml_text_enabled() { return 0; }\n'+snippet+'\nensure_directml_bearer_token\n'
+    subprocess.run(['bash','-c',shell],cwd=td,check=True,stdout=subprocess.DEVNULL)
+    f=secret_dir/'directml-gateway.env'; first=f.read_bytes()
+    assert len(first)==len('LATTICEVALE_DIRECTML_BEARER_TOKEN=')+64+1
+    assert stat.S_IMODE(f.stat().st_mode)==0o600
+    subprocess.run(['bash','-c',shell],cwd=td,check=True,stdout=subprocess.DEVNULL)
+    assert f.read_bytes()==first,'Resume/repair must preserve the existing token'
+    f.write_text('LATTICEVALE_DIRECTML_BEARER_TOKEN=broken\n')
+    assert subprocess.run(['bash','-c',shell],cwd=td,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
+    f.unlink()
+    f.symlink_to(secret_dir/'elsewhere')
+    assert subprocess.run(['bash','-c',shell],cwd=td,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
+
+# Execute the exact Option 1 runtime authorization verification function against
+# a real local HTTP server: the pre-hotfix unauthenticated worker must be rejected
+# even when a supplied bearer header also gets HTTP 200. New workers pass.
+import http.server
+idx=cfg.index('directml_gateway_auth_verified() {')
+end=cfg.index('\n}\n',idx)+3
+verify_snippet=cfg[idx:end]
+class LegacyUnprotected(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{}')
+with tempfile.TemporaryDirectory(prefix='lv-dml-verify-') as td:
+    folder=Path(td)
+    (folder/'secrets').mkdir()
+    valid='d'*64
+    (folder/'secrets/directml-gateway.env').write_text('LATTICEVALE_DIRECTML_BEARER_TOKEN='+valid+'\n')
+    (folder/'directml-gateway.sh').write_text('#!/bin/sh\necho 127.0.0.1\n')
+    (folder/'directml-gateway.sh').chmod(0o755)
+    def check_port(port):
+        script=('directml_text_enabled() { return 0; }\nDIRECTML_PORT='+str(port)+
+                '\n'+verify_snippet+'\ndirectml_gateway_auth_verified\n')
+        return subprocess.run(['bash','-c',script],cwd=folder,stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE,timeout=20).returncode==0
+    insecure=http.server.ThreadingHTTPServer(('127.0.0.1',0),LegacyUnprotected)
+    t=threading.Thread(target=insecure.serve_forever,daemon=True);t.start()
+    try: assert not check_port(insecure.server_address[1]),'Unprotected older worker was accepted'
+    finally: insecure.shutdown(); insecure.server_close();t.join(timeout=3)
+    with patch.object(gateway,'GATEWAY_BEARER_TOKEN',valid):
+        secure=gateway.BoundedGatewayServer(('127.0.0.1',0),gateway.GatewayHandler)
+        t=threading.Thread(target=secure.serve_forever,daemon=True);t.start()
+        try: assert check_port(secure.server_address[1]),'Authenticated new worker was rejected'
+        finally: secure.shutdown(); secure.server_close();t.join(timeout=3)
+    (folder/'secrets/directml-gateway.env').write_text('LATTICEVALE_DIRECTML_BEARER_TOKEN=invalid\n')
+    assert not check_port(0),'Malformed credential was accepted'
+print('PASS Option 1 live-HTTP authorization enforcement and old-worker detection')
+
+# Source and runtime ownership: Option 1 stages even a same-version controller,
+# and the stage verifier must detect stale private networks/auth state.
+assert 'cmp -s "$bundle_root/stack/resource-burst-controller.py" "$stack_dir/resource-burst-controller.py"' in boot
+assert 'systemctl enable --now latticevale-resource-burst.timer' in boot
+assert 'repair_runtime_policy_reconcile' in cfg and 'run_uncheckpointed_repair_step repair_runtime_policy' in cfg
+assert 'PY_QMD_NETWORK_VERIFY' in cfg and 'QMD private-network migration is not applied' in cfg
+assert 'Honcho cannot authenticate with DirectML' in cfg
+assert 'directml_bearer_token >/dev/null || return 1' in cfg
+assert "m['api_key']=secret" in cfg and "m['api_key']=Path('secrets/directml-gateway.env')" in cfg
+print('PASS DirectML token lifecycle, public health privacy, QMD isolated egress, and Option 1 application gates')

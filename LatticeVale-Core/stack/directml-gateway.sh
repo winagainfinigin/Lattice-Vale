@@ -31,6 +31,20 @@ directml_fallback_policy() {
 text_fallback_enabled() { [[ "$(directml_fallback_policy)" != none ]]; }
 directml_selected() { gpu_acceleration_enabled && [[ "$(local_text_backend)" == directml ]] && [[ "$(jq -r '(.honcho // false) or (.hermesLocalAI // false)' install-options.json)" == true ]]; }
 port() { opt_port directmlPort 11436; }
+directml_bearer_token() {
+  # This file is created by the installer; missing/invalid tokens fail closed.
+  local token file=secrets/directml-gateway.env
+  [[ -f "$file" && ! -L "$file" ]] || { echo 'DirectML token missing; run Resume / repair.' >&2; return 1; }
+  token="$(sed -n 's/^LATTICEVALE_DIRECTML_BEARER_TOKEN=//p' "$file")" || return 1
+  [[ "$token" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid DirectML token; run Resume / repair.' >&2; return 1; }
+  printf '%s' "$token"
+}
+directml_curl_auth_config() {
+  # Curl reads the secret header from a pipe, never from its process argv.
+  local token
+  token="$(directml_bearer_token)" || return 1
+  printf 'header = "Authorization: Bearer %s"\n' "$token"
+}
 model() { local v; v="$(opt_text directmlTextModel)"; [[ -n "$v" ]] || v='Qwen/Qwen2.5-1.5B-Instruct'; printf '%s' "$v"; }
 fallback_model() { local v; v="$(opt_text localTextModel)"; [[ -n "$v" ]] || v='qwen3.5:4b'; printf '%s' "$v"; }
 ollama_backend() { local v; v="$(directml_fallback_policy)"; [[ "$v" == managed || "$v" == windows-native ]] || v=managed; printf '%s' "$v"; }
@@ -321,6 +335,8 @@ start_worker() {
   local host py native_url='' pid cpu_threads host_reserve max_new_tokens context_length mem_mib vram_mib
   host="$(docker_host_gateway_ip)" || { log_msg 'waiting for Docker default host-gateway'; return 1; }
   py="$(python_bin)" || return 1
+  local bearer_token
+  bearer_token="$(directml_bearer_token)" || return 1
   if text_fallback_enabled && [[ "$(ollama_backend)" == windows-native ]]; then native_url="$(native_fallback_url 2>/dev/null || true)"; fi
   mkdir -p logs "$state_dir" "$hf_cache"
   reconcile_force_fallback
@@ -346,6 +362,7 @@ start_worker() {
     TOKENIZERS_PARALLELISM=false \
     LATTICEVALE_STACK_DIR="$PWD" \
     LATTICEVALE_DIRECTML_MODEL="$(model)" \
+    LATTICEVALE_DIRECTML_BEARER_TOKEN="$bearer_token" \
     LATTICEVALE_DIRECTML_CONTEXT="$context_length" \
     LATTICEVALE_DIRECTML_VRAM_LIMIT_PCT="$(sed -n 's/^DIRECTML_VRAM_LIMIT_PCT=//p' .env 2>/dev/null | head -n1 || printf 75)" \
     LATTICEVALE_DIRECTML_ADAPTER_NAME="$(adapter_name)" \
@@ -473,7 +490,7 @@ PY_SELF_PAYLOAD
 )"
   local curl_error_file="$state_dir/self-test-curl-error.tmp"
   rm -f "$curl_error_file"
-  if ! response="$(timeout --foreground --kill-after=20s 3600s curl -fsS --noproxy '*' --connect-timeout 5 --max-time 3500 -H 'Content-Type: application/json' -d "$payload" "http://${host}:$(port)/v1/chat/completions" 2>"$curl_error_file")"; then
+  if ! response="$(timeout --foreground --kill-after=20s 3600s curl --config <(directml_curl_auth_config) -fsS --noproxy '*' --connect-timeout 5 --max-time 3500 -H 'Content-Type: application/json' -d "$payload" "http://${host}:$(port)/v1/chat/completions" 2>"$curl_error_file")"; then
     echo 'DirectML self-test HTTP request failed. Gateway diagnostics follow:' >&2
     [[ -s "$curl_error_file" ]] && { echo '--- curl ---' >&2; cat "$curl_error_file" >&2; }
     if [[ -s "$log_file" ]]; then
@@ -501,7 +518,7 @@ PY_SELF_PAYLOAD
     rm -f "$disabled_file"
     start_gateway || return 1
     host="$(docker_host_gateway_ip)" || return 1
-    response="$(timeout --foreground --kill-after=20s 360s curl -fsS --noproxy '*' --connect-timeout 5 --max-time 340 -H 'Content-Type: application/json' -d "$payload" "http://${host}:$(port)/v1/chat/completions")" || return 1
+    response="$(timeout --foreground --kill-after=20s 360s curl --config <(directml_curl_auth_config) -fsS --noproxy '*' --connect-timeout 5 --max-time 340 -H 'Content-Type: application/json' -d "$payload" "http://${host}:$(port)/v1/chat/completions")" || return 1
   fi
   rm -f "$curl_error_file"
   backend="$(jq -r '.x_latticevale_backend // empty' <<<"$response")"

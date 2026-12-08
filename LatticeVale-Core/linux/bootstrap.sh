@@ -1001,6 +1001,12 @@ install -m 0755 -o "$linux_uid" -g "$linux_gid" \
   "$bundle_root/stack/runtime-policy.py" "$stack_dir/runtime-policy.py"
 install -m 0755 -o "$linux_uid" -g "$linux_gid" \
   "$bundle_root/stack/resource-burst-controller.py" "$stack_dir/resource-burst-controller.py"
+# Same-version policy fixes must reach the live stack even when Option 1's
+# canonical resource fingerprint and prior checkpoints are already valid.
+cmp -s "$bundle_root/stack/resource-burst-controller.py" "$stack_dir/resource-burst-controller.py" || {
+  echo 'Installed resource controller does not match this installer source.' >&2
+  exit 1
+}
 install -m 0755 -o "$linux_uid" -g "$linux_gid" \
   "$bundle_root/stack/diagnostics.py" "$stack_dir/diagnostics.py"
 install -m 0755 -o "$linux_uid" -g "$linux_gid" \
