@@ -1186,6 +1186,23 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
             set(record.get('services', {})) != set(expected) or
             set(actual) != set(expected)):
         raise RuntimeError('replacement budget recovery has invalid fingerprint or topology')
+    # The previous identity can simultaneously be a borrower for one resource
+    # and a donor for the other. Compose recreates it at its canonical vector.
+    # A restored donation may be reclaimed, but the unrelated canonicalized
+    # borrower metric is NOT a reduction from this replacement's live limits.
+    # Validate each actual reduction independently against the saved identity's
+    # own lease; accepting a historical *increase* as permission to reduce a
+    # different metric strands legitimate 14.7.0 Option 1 recovery journals.
+    if not old_ids or any(name not in expected for name in old_ids):
+        raise RuntimeError('replacement recovery journal has no verified prior identities')
+    for name, prior in old_ids.items():
+        current = record['services'].get(name)
+        if (not isinstance(prior, dict) or not isinstance(current, dict) or
+            not isinstance(prior.get('id'), str) or not prior['id'] or
+            prior['id'] == current.get('id') or
+            any(type(prior.get(m)) is not int or prior[m] <= 0 for m in ('mem', 'cpu'))):
+            raise RuntimeError(f'{name}: invalid saved replacement identity/CPU/RAM lease')
+
     donors = []
     for name, cfg in expected.items():
         prev = record['services'][name]
@@ -1197,11 +1214,20 @@ def _finish_replacement_budget_recovery(root, expected, state, actual, record):
             goal['mem'] < cfg['floor'] or goal['cpu'] < 50 or
             any(goal[m] > prev[m] for m in ('mem', 'cpu'))):
             raise RuntimeError(f'{name}: live identity/resource drift during recovery')
-        if any(goal[m] < prev[m] for m in ('mem', 'cpu')):
-            if name in old_ids and any(goal[m] < old_ids[name][m] for m in ('mem', 'cpu')):
-                raise RuntimeError('replacement recovery would exceed its verified prior donation')
-            if goal['cpu'] < cpu_donor_floor(name, cfg['cpu']):
-                raise RuntimeError(f'{name}: recovery CPU quota below priority donor floor')
+        reduced = [metric for metric in ('mem', 'cpu') if goal[metric] < prev[metric]]
+        for metric in reduced:
+            if name in old_ids and goal[metric] < old_ids[name][metric]:
+                raise RuntimeError(
+                    f'{name}: replacement {metric} recovery target={goal[metric]} below '
+                    f'verified previous {metric} lease={old_ids[name][metric]} '
+                    f'(live before={prev[metric]}); refusing excessive donation')
+            if metric == 'cpu':
+                floor = cpu_donor_floor(name, cfg['cpu'])
+                if goal['cpu'] < floor:
+                    raise RuntimeError(
+                        f'{name}: CPU recovery target={goal["cpu"]}m below '
+                        f'priority donor floor={floor}m (live before={prev["cpu"]}m)')
+        if reduced:
             donors.append(name)
     if not donors or sum(target[k]['mem'] for k in expected) > int(state['BUDGET_MIB']):
         raise RuntimeError('recovery journal violates canonical memory envelope')
@@ -1659,6 +1685,10 @@ def reconcile_static_limits(root):
                             set(saved['services']) == set(managed) and
                             saved.get('pending') is None)
         if (isinstance(saved, dict) and saved.get('rebindBudgetRecovery') is not None):
+            # A stale journal is neither a verified controller lease nor
+            # permission to reset a live allocation to static Compose caps.
+            if saved.get('policyFingerprint') != state['POLICY_FINGERPRINT']:
+                raise RuntimeError('replacement recovery journal fingerprint mismatch; refusing static overwrite')
             if not override_eligible(root):
                 raise RuntimeError('Compose override prevents replacement budget recovery')
             validated, validated_state = load_expected(root)

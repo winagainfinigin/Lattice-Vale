@@ -1,5 +1,27 @@
 # LatticeVale 14.7.0 consolidated resource policy (canonical schema 13, bounded runtime scheduler 14)
 
+## v14.7.0 Option 1 replacement-resource recovery correction (2026-12-08)
+
+A Compose replacement can restore one metric to its canonical limit after the
+old container *borrowed* that metric, while simultaneously restoring a separate
+metric that the old container had *donated*. An older replacement journal
+compared both restored metrics with the old saved lease whenever only one
+metric was being reduced; this falsely rejected legitimate recovery with
+`replacement recovery would exceed its verified prior donation`.
+
+The replacement journal now evaluates the *actual CPU or RAM reduction* against
+that metric's own verified prior lease, independently. The other metric's
+canonical restoration is not a new donation. Existing pending 14.7.0 journals
+may complete under the same lock and identity checks, with post-update Docker
+verification, bounded CPU/RAM envelopes, cgroup-charged memory floors and
+transaction rollback intact. A journal with invalid prior identities or an
+unmatched policy fingerprint is refused without a blind static overwrite.
+No container restart, WSL budget increase, model-floor reduction, scheduler
+change, or schema/version migration is required. The existing installer
+Option 1 stages the controller before final `--reconcile-static` and can
+continue a verified journal on the next run; this is source-tested behavior,
+not evidence of successful installation on a specific Windows/WSL host.
+
 ## v14.7.0 same-version CPU delegation hotfix (December 2026)
 
 The existing dynamic CPU controller could repeatedly report `no-transferable-cpu-headroom`

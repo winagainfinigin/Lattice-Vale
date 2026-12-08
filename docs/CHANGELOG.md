@@ -1,5 +1,17 @@
 # Changelog
 
+### 14.7.0 same-version Option 1 mixed-resource replacement recovery (2026-12-08)
+
+- Correct the existing verified replacement journal's CPU/RAM donor check to
+  examine only the metric being reduced. A Compose-replaced container may
+  previously have borrowed one metric while donating the other; reverting the
+  borrowed metric to canonical on recreation is not an additional donation.
+- Resume authentic pending recovery without resetting state, and reject invalid
+  replacement identities, stale policy fingerprints, excessive donations, and
+  unsafe CPU/RAM reductions with specific diagnostics. Preserve transaction
+  locking, memory-charge headroom, rollback, user ownership, and all existing
+  resource/security/gateway corrections. Option 1 remains the deployment path.
+
 ### 14.7.0 same-version CPU delegation correction (December 2026)
 
 - Decouple the bounded controller's CPU-idle measurement from memory

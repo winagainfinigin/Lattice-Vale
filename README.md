@@ -27,6 +27,10 @@ than repeated through this README.
   that registration through the image's root-assisted API; continue ordinary
   gateway lifecycle as `hermes`, preserve existing profiles, and verify the exact
   slot before declaring success. Never recursively chmod/chown the service tree.
+  **Resource recovery:** Option 1 also resumes identity-verified replacement
+  journals with CPU/RAM donation checks applied only to the resource actually
+  being reduced. Restored canonical values for an unrelated borrowed resource
+  no longer falsely block recovery; unverified state still fails closed.
   No unrelated upstream updates are forced without a verified availability change;
   preserve backups, user overrides, Matrix identities, models and managed data.
 

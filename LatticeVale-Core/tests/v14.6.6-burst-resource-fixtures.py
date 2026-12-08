@@ -1606,3 +1606,195 @@ for baseline in (50, 100, 150, 300, 850, 1600, 3200):
     assert module.cpu_donor_floor('honcho-api', baseline) <= module.cpu_donor_floor('hermes', baseline)
 
 print('PASS December 8 12-role CPU delegation: distinct idle metrics, fair loans, prompt reclaim, high PSI, legacy state')
+
+# 2026-12-08 Option 1 failure: one recreated container may have BORROWED
+# memory while DONATING CPU (or vice versa). A legitimate replacement resets
+# both metrics to canonical, but the recovery transaction reduces only the
+# previously donated metric. An old cross-metric guard compared the untouched
+# restored borrower allocation with the old saved borrower lease, falsely
+# reporting "replacement recovery would exceed its verified prior donation".
+# Replay the user's exact 12-service 3600m/11222MiB plan with synthetic IDs.
+def mixed_replacement_recovery_fixture(direction='cpu', *, case='success'):
+    from copy import deepcopy
+    with tempfile.TemporaryDirectory(prefix='lv-dec8-replacement-') as tmp:
+        root = Path(tmp)
+        journal = root / 'data/latticevale/resource-burst-state.json'
+        journal.parent.mkdir(parents=True)
+        expected = {k: {'name': module.PAIRS[k], 'cpu': v['cpu'],
+                        'mem': v['mem'], 'floor': v['floor']}
+                    for k, v in audit_roles.items()}
+        state = {'POLICY_FINGERPRINT': 'dec8-mixed-borrower-donor',
+                 'BUDGET_MIB': '11222', 'CPU_DOCKER_ENVELOPE_MILLI': '3600',
+                 'DIRECTML_SELECTED': 'false'}
+        charge = {k: min(v['mem'] - 64, v['floor']) for k,v in audit_roles.items()}
+        charge.update(qmd=70, **{'qmd-indexer': 568})
+        live = {k: {'id': 'current-' + k, 'cpu': v['cpu'], 'mem': v['mem'],
+                    'swap': 0, 'memory_current_mib': charge[k]}
+                for k, v in audit_roles.items()}
+        saved = deepcopy(live)
+        if direction == 'cpu':
+            # QMD borrowed 16MiB, lent 50m CPU. The restored QMD canonical
+            # memory of 1072MiB is below its former 1088MiB borrower lease;
+            # that isn't a NEW memory reduction and cannot veto its CPU loan.
+            live['qmd-indexer']['mem'] = saved['qmd-indexer']['mem'] = 1072
+            live['qmd']['id'] = 'replacement-qmd'
+            saved['qmd']['mem'], saved['qmd']['cpu'] = 1088, 100
+            live['ollama']['cpu'] = saved['ollama']['cpu'] = 1400
+            replaced, changed = 'qmd', 'cpu'
+            expected_update = ('qmd', 'cpu', 150, 100)
+        else:
+            # Indexer donated 16MiB and borrowed 50m CPU. On replacement it
+            # restores 1088MiB while CPU reverts from saved 200m to 150m;
+            # this is NOT a new CPU reduction performed by the repair.
+            saved['qmd']['mem'] = live['qmd']['mem'] = 1088
+            saved['qmd']['cpu'] = live['qmd']['cpu'] = 100
+            saved['qmd-indexer']['mem'] = 1072
+            saved['qmd-indexer']['cpu'] = 200
+            live['qmd-indexer']['id'] = 'replacement-indexer'
+            replaced, changed = 'qmd-indexer', 'mem'
+            expected_update = ('qmd-indexer', 'mem', 1088, 1072)
+        assert sum(v['cpu'] for v in saved.values()) == 3600
+        assert sum(v['mem'] for v in saved.values()) == 11216
+        journal.write_text(json.dumps({'policyFingerprint': state['POLICY_FINGERPRINT'],
+                                       'services': saved, 'pending': None}))
+        before = journal.read_bytes()
+        updates = []
+        armed = [True]
+
+        def inspected(*_args):
+            if case == 'unowned':
+                raise RuntimeError('unverified Docker ownership')
+            return deepcopy(live)
+
+        def compose(*_args):
+            return {k: {'name': e['name'], 'memory': e['mem'] * module.MIB,
+                        'cpu': e['cpu'] * 1000000} for k,e in expected.items()}
+
+        def update(_root, container, metric, value):
+            k = next(k for k in expected if expected[k]['name'] == container)
+            key = 'mem' if metric == 'memory' else 'cpu'
+            v = value // (module.MIB if key == 'mem' else 1000000)
+            updates.append((k, key, live[k][key], v))
+            live[k][key] = v
+            if case in ('interrupt', 'failure-after-apply') and armed[0]:
+                armed[0] = False
+                if case == 'interrupt':
+                    raise SystemExit('injected crash after Docker accepted its update')
+                raise RuntimeError('injected Docker update failure after apply')
+
+        if case == 'high-charge':
+            assert direction == 'mem'
+            for item in live.values():
+                item['memory_current_mib'] = item['mem'] - 8
+        if case == 'unrelated-drift':
+            live['ollama']['cpu'] += 50  # Same container ID, unauthorized actor.
+        if case == 'saved-overbudget':
+            saved['ollama']['mem'] += 32
+            live['ollama']['mem'] += 32
+            journal.write_text(json.dumps({'policyFingerprint': state['POLICY_FINGERPRINT'],
+                                           'services': saved, 'pending': None}))
+            before = journal.read_bytes()
+        with (patch.object(module, 'load_expected', return_value=(expected, state)),
+              patch.object(module, 'inspect_containers', side_effect=inspected),
+              patch.object(module, '_static_compose_limits', side_effect=compose),
+              patch.object(module, '_static_update_limit', side_effect=update)):
+            if case == 'interrupt':
+                try:
+                    module.reconcile_static_limits(root)
+                except SystemExit as exc:
+                    assert 'injected crash' in str(exc)
+                else:
+                    raise AssertionError('crash simulation failed')
+                interrupted = json.loads(journal.read_text())
+                assert interrupted.get('rebindBudgetRecovery') and interrupted.get('pending')
+                assert updates == [expected_update]
+                assert module.reconcile_static_limits(root) == 0
+            elif case == 'failure-after-apply':
+                try:
+                    module.reconcile_static_limits(root)
+                except RuntimeError as exc:
+                    assert 'injected Docker update failure' in str(exc)
+                else:
+                    raise AssertionError('failure simulation failed')
+                # Roll back the one applied update and retain the original
+                # saved snapshot; retry only after the simulated fault clears.
+                assert live[replaced][changed] == expected_update[2]
+                assert json.loads(journal.read_text()) == json.loads(before)
+                assert module.reconcile_static_limits(root) == 0
+            elif case in ('forged-donation', 'stale-rebind', 'invalid-old-ids', 'preexisting-journal'):
+                # Leave a genuine 14.7.0 replacement journal behind before its
+                # first Docker mutation, just as an interrupted old Option 1
+                # would. The next Option 1 reads this exact pending format.
+                with patch.object(module, '_finish_replacement_budget_recovery',
+                                  side_effect=RuntimeError('injected before Docker update')):
+                    try:
+                        module.reconcile_static_limits(root)
+                    except RuntimeError as exc:
+                        assert 'injected before Docker update' in str(exc)
+                    else:
+                        raise AssertionError('pending journal was not staged')
+                recorded = json.loads(journal.read_text())
+                assert recorded.get('rebindBudgetRecovery') and recorded.get('pending')
+                assert updates == []
+                if case == 'preexisting-journal':
+                    assert module.reconcile_static_limits(root) == 0
+                else:
+                    if case == 'forged-donation':
+                        recorded['pending'][replaced][changed] = (
+                            saved[replaced][changed] - (module.MEM_QUANTUM_MIB
+                                                        if changed == 'mem' else module.CPU_QUANTUM_MILLI))
+                    if case == 'stale-rebind':
+                        recorded['policyFingerprint'] = 'wrong-policy-fingerprint'
+                    if case == 'invalid-old-ids':
+                        recorded['rebindBudgetRecovery']['previousIds'][replaced]['id'] = (
+                            recorded['services'][replaced]['id'])
+                    module.write_json(journal, recorded)
+                    unchanged = journal.read_bytes()
+                    try:
+                        module.reconcile_static_limits(root)
+                    except RuntimeError as exc:
+                        msg = str(exc)
+                        if case == 'forged-donation':
+                            assert replaced in msg and changed in msg and 'previous' in msg, msg
+                        if case == 'stale-rebind':
+                            assert 'fingerprint' in msg, msg
+                        if case == 'invalid-old-ids':
+                            assert 'identity' in msg, msg
+                    else:
+                        raise AssertionError(f'unsafe journal accepted: {case}')
+                    assert journal.read_bytes() == unchanged and updates == []
+                    return
+            elif case in ('unowned', 'high-charge', 'unrelated-drift', 'saved-overbudget'):
+                try:
+                    module.reconcile_static_limits(root)
+                except RuntimeError as exc:
+                    assert ('ownership' in str(exc) if case == 'unowned'
+                            else 'memory envelope' in str(exc) if case == 'saved-overbudget'
+                            else 'drift' in str(exc) if case == 'unrelated-drift'
+                            else 'memory envelope' in str(exc)), (case, exc)
+                else:
+                    raise AssertionError(f'unsafe case unexpectedly accepted: {case}')
+                assert updates == [] and journal.read_bytes() == before
+                return
+            else:
+                assert module.reconcile_static_limits(root) == 0
+            assert module.verify_snapshot(root)
+            assert updates[0] == expected_update
+            if case == 'success':
+                assert updates == [expected_update]
+            assert module.reconcile_static_limits(root) == 0
+            assert all(live[k]['mem'] >= expected[k]['floor'] for k in expected)
+            assert sum(v['cpu'] for v in live.values()) <= 3600
+            assert sum(v['mem'] for v in live.values()) <= 11222
+            final = json.loads(journal.read_text())
+            assert final['pending'] is None and final.get('rebindBudgetRecovery') is None
+            assert final['services'][replaced]['id'] == live[replaced]['id']
+
+for direction in ('cpu','mem'):
+    for case in ('success','interrupt','failure-after-apply',
+                 'unowned','unrelated-drift','saved-overbudget',
+                 'preexisting-journal','forged-donation','stale-rebind',
+                 'invalid-old-ids'):
+        mixed_replacement_recovery_fixture(direction,case=case)
+mixed_replacement_recovery_fixture('mem',case='high-charge')
+print('PASS December 8 mixed borrower/donor replacement: CPU, RAM, safety, rollback, interrupted journal, idempotent Option 1')
