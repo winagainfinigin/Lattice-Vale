@@ -22,9 +22,13 @@ than repeated through this README.
   bridge shared with Hermes and its indexer, retaining model-download egress.
 - **Option 1 — Resume / repair:** installs the latest source scripts even without a
   version bump, provisions/retains DirectML client credentials, and reconciles QMD
-  network topology and the existing dynamic controller. It does not force unrelated
-  upstream package refreshes absent their normal availability check. Preserve backups,
-  user overrides, Matrix identities, models, vault data and managed databases.
+  networking and the dynamic controller. **Hermes gateway recovery:** if upstream
+  registration of a missing exact s6 slot fails with `PermissionError`, retry only
+  that registration through the image's root-assisted API; continue ordinary
+  gateway lifecycle as `hermes`, preserve existing profiles, and verify the exact
+  slot before declaring success. Never recursively chmod/chown the service tree.
+  No unrelated upstream updates are forced without a verified availability change;
+  preserve backups, user overrides, Matrix identities, models and managed data.
 
 **Important:** A changed-files ZIP is a repository overlay, **not** a live WSL patch.
 Apply it only to the matching full GitHub source tree, regenerate/verify its source

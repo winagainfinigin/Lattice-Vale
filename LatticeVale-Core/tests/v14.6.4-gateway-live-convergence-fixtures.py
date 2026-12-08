@@ -307,6 +307,8 @@ class Manager:
             raise ValueError("already registered")
         if mode == "fail":
             raise RuntimeError("SECRET_API_KEY=should-never-appear")
+        if mode == "permission":
+            raise PermissionError("SECRET_API_KEY=should-never-appear")
 def get_service_manager(): return Manager()
 ''', encoding="utf-8")
         scan = td / "dynamic"
@@ -323,6 +325,104 @@ def get_service_manager(): return Manager()
                 assert "SECRET_API_KEY" not in result.stderr, result.stderr
                 if mode == "fail":
                     assert "RuntimeError" in result.stderr, result.stderr
+        # Only an actual upstream PermissionError authorizes the narrow
+        # inside-container root registration retry; all other failures remain
+        # fail-closed, without printing exception messages/secrets.
+        result = subprocess.run([sys.executable, "-c", body, "default"],
+                                env={**base_env, "TEST_REGISTRATION_MODE": "permission"},
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode == 73, result.stderr
+
+
+
+# Exercise the complete installer/management fallback against a fake Docker
+# command and upstream manager. Simulate the protected s6 staging path without
+# requiring a real Docker daemon or altering ownership of any host directory.
+# A permission failure may retry as *container* root only for that exact slot.
+for shell_source, func_name, waiter in (
+    (CONFIGURE, "register_missing_gateway_slot_exact", "wait_profile_gateway_registered_exact"),
+    (MANAGE, "register_missing_gateway_slot_exact_manage", "wait_profile_gateway_registered_exact_manage"),
+):
+    function_start = shell_source.index(f"{func_name}() {{")
+    registration = shell_source[function_start:].split("\n}\n", 1)[0] + "\n}\n"
+    assert 'register_rc == 73' in registration
+    assert "docker exec -u 0 hermes-agent python -c" in registration
+    assert "docker exec -u hermes hermes-agent python -c" in registration
+    assert registration.index("register_rc == 73") < registration.index("docker exec -u 0 hermes-agent python -c")
+    assert "chmod -R" not in registration and "chown -R" not in registration
+    # The installer must stage the updated scripts for Option 1 even without
+    # a version/schema change, then run them as the selected Linux user.
+    if func_name == "register_missing_gateway_slot_exact":
+        assert '"$bundle_root/stack/configure-stack.sh" "$stack_dir/configure-stack.sh"' in BOOTSTRAP
+        assert '"$bundle_root/stack/manage.sh" "$stack_dir/manage.sh"' in BOOTSTRAP
+    with tempfile.TemporaryDirectory() as td:
+        temp = Path(td)
+        (temp / "data/hermes").mkdir(parents=True)
+        (temp / "bin").mkdir()
+        (temp / "hermes_cli").mkdir()
+        (temp / "hermes_cli/__init__.py").write_text("")
+        (temp / "sitecustomize.py").write_text('''
+import os
+if os.environ.get("TEST_CONTAINER_USER") == "0":
+    os.geteuid=lambda: 0
+''')
+        (temp / "hermes_cli/service_manager.py").write_text('''
+from pathlib import Path
+import os
+S6_DYNAMIC_SCANDIR=Path(os.environ["TEST_DYNAMIC_SCANDIR"])
+def validate_profile_name(name):
+    if name not in ("default", "assistant"): raise ValueError("unsafe name")
+def detect_service_manager(): return "s6"
+class Manager:
+    def supports_runtime_registration(self): return True
+    def register_profile_gateway(self, name, *, start_now=True):
+        if start_now: raise RuntimeError("unexpected auto-start")
+        user=os.environ["TEST_CONTAINER_USER"]
+        mode=os.environ["TEST_REGISTRATION_MODE"]
+        if mode in ("permission", "root-fail") and user == "hermes":
+            raise PermissionError("sensitive text must not be logged")
+        if mode == "generic" and user == "hermes":
+            raise RuntimeError("sensitive text must not be logged")
+        if mode == "root-fail" and user == "0":
+            raise RuntimeError("sensitive text must not be logged")
+        (S6_DYNAMIC_SCANDIR / ("gateway-"+name)).mkdir()
+def get_service_manager(): return Manager()
+''')
+        docker=temp / "bin/docker"
+        docker.write_text('''#!/usr/bin/env bash
+[[ "$1" == exec && "$2" == -u && "$4" == hermes-agent ]] || exit 99
+printf '%s\\n' "$3" >> "$TEST_REGISTRATION_CALLS"
+export TEST_CONTAINER_USER="$3"
+shift 4
+exec "$@"
+''')
+        docker.chmod(0o755)
+        scan=temp / "scan"; scan.mkdir()
+        calls=temp / "calls"
+        env={**os.environ, "PYTHONPATH":str(temp), "PATH":str(temp / "bin")+os.pathsep+os.environ["PATH"],
+             "TEST_DYNAMIC_SCANDIR":str(scan), "TEST_REGISTRATION_CALLS":str(calls)}
+        wrapper='''
+%s() { [[ -d "$TEST_DYNAMIC_SCANDIR/gateway-$1" ]]; }
+profile_gateway_log_tail_exact() { :; }
+%s
+%s default
+''' % (waiter, registration, func_name)
+        for mode, should_pass, expected_calls in (
+            ("normal", True, ["hermes"]),
+            ("permission", True, ["hermes", "0"]),
+            ("generic", False, ["hermes"]),
+            ("root-fail", False, ["hermes", "0"]),
+        ):
+            slot=scan / "gateway-default"
+            if slot.exists(): slot.rmdir()
+            calls.write_text("")
+            got=subprocess.run(["bash", "-c", wrapper], cwd=temp,
+                               env={**env, "TEST_REGISTRATION_MODE":mode},
+                               capture_output=True, text=True, timeout=12)
+            assert (got.returncode == 0) == should_pass, (func_name, mode, got.stderr)
+            assert calls.read_text().splitlines() == expected_calls, (func_name, mode, calls.read_text())
+            assert slot.exists() == should_pass, (func_name, mode)
+            assert "sensitive text" not in got.stderr
 
 
 # Idle gateway records are allowed only when the supervised PID predates the

@@ -3071,7 +3071,7 @@ wait_profile_gateway_registered_exact() {
 }
 
 register_missing_gateway_slot_exact() {
-  local name="$1" state home
+  local name="$1" state home register_rc=0
   if [[ "$name" == default ]]; then
     home="data/hermes"
   else
@@ -3087,7 +3087,7 @@ register_missing_gateway_slot_exact() {
   fi
 
   echo "Repairing missing exact Hermes s6 gateway slot 'gateway-$name' from preserved profile state." >&2
-  if ! timeout --foreground --kill-after=5s 30s docker exec -u hermes hermes-agent python -c '
+  if timeout --foreground --kill-after=5s 30s docker exec -u hermes hermes-agent python -c '
 import sys
 from hermes_cli.service_manager import (S6_DYNAMIC_SCANDIR, detect_service_manager,
                                         get_service_manager, validate_profile_name)
@@ -3102,6 +3102,9 @@ if not callable(supports) or not supports():
 try:
     # Registration owns only the slot. The caller performs the explicit start/restart.
     mgr.register_profile_gateway(name, start_now=False)
+except PermissionError:
+    # Only this exact failure authorizes a bounded, inside-container root retry.
+    raise SystemExit(73)
 except ValueError:
     # An upstream boot reconciler may have published the exact slot first.
     if not (S6_DYNAMIC_SCANDIR / ("gateway-" + name)).is_dir():
@@ -3110,12 +3113,50 @@ except Exception as exc:
     # Do not print upstream exception text: it could include sensitive configuration.
     raise SystemExit("Hermes dynamic gateway registration failed (" + type(exc).__name__ + ")")
 ' "$name" >/dev/null; then
-    # A boot reconciler can win the race between our absent probe and registration.
-    # Accept that only when the exact slot is now verifiably present.
+    :
+  else
+    register_rc=$?
+  fi
+  if (( register_rc == 73 )); then
+    # A current Hermes image can have a root-owned registration staging area.
+    # The upstream manager has a dedicated root path that atomically publishes
+    # a hermes-owned slot. Elevate ONLY this missing-slot operation, and ONLY
+    # for a proven PermissionError from the unprivileged attempt.
+    echo "Hermes denied unprivileged registration of 'gateway-$name'; retrying exact slot via upstream root-assisted registration." >&2
+    if timeout --foreground --kill-after=5s 30s docker exec -u 0 hermes-agent python -c '
+import os,sys
+from hermes_cli.service_manager import (S6_DYNAMIC_SCANDIR, detect_service_manager,
+                                        get_service_manager, validate_profile_name)
+name=sys.argv[1]
+validate_profile_name(name)
+if os.geteuid() != 0 or detect_service_manager() != "s6":
+    raise SystemExit("root-assisted registration requires container root and s6")
+mgr=get_service_manager()
+supports=getattr(mgr, "supports_runtime_registration", None)
+if not callable(supports) or not supports():
+    raise SystemExit("Hermes s6 manager does not support runtime registration")
+try:
+    mgr.register_profile_gateway(name, start_now=False)
+except ValueError:
+    # Boot reconciliation can race our retry; never create a second slot.
+    if not (S6_DYNAMIC_SCANDIR / ("gateway-" + name)).is_dir():
+        raise SystemExit("Hermes root-assisted gateway slot was rejected (ValueError)")
+except Exception as exc:
+    # Exception type only: user profiles and credentials must not enter logs.
+    raise SystemExit("Hermes root-assisted gateway registration failed (" + type(exc).__name__ + ")")
+' "$name" >/dev/null; then
+      register_rc=0
+    else
+      register_rc=$?
+    fi
+  fi
+  if (( register_rc != 0 )); then
+    # An upstream boot reconciler can win either registration race. Accept only
+    # a demonstrably live/registered exact slot, never a guessed success.
     if wait_profile_gateway_registered_exact "$name" 5; then
       return 0
     fi
-    echo "Hermes runtime registration failed for exact gateway slot 'gateway-$name'." >&2
+    echo "Hermes runtime registration failed for exact gateway slot 'gateway-$name' (registration exit $register_rc)." >&2
     profile_gateway_log_tail_exact "$name"
     return 1
   fi
