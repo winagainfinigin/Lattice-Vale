@@ -207,3 +207,7 @@ Do not claim Windows/WSL/Tailscale/Element/GPU end-to-end testing unless that ex
 ### Source overwrite patch cleanup
 
 When applying an overwrite patch on top of a development/intermediate checkout, extract the patch and then run `pwsh ./tools/Finalize-LatticeVale-OverwritePatch.ps1` from the repository root before release verification. This removes obsolete source files listed in `installer/PATCH-DELETE.txt` that ZIP extraction cannot delete by itself. Clean release archives are unaffected; missing paths are ignored.
+
+## Subsequent 14.7.1 upstream-maintenance candidate
+
+The cumulative repository overlay is based on main `499850db8721a9ec3d13ffcc227c15ccb54963ba`, including the pending resource-recovery hotfix. It also contains the preceding hotfix files for the original `beae47a6efdd90771f26837b6429b213f2b6bc62` tree. The tag is not moved. Read [CHANGELOG.md](CHANGELOG.md) and [REPAIR.md](REPAIR.md) before applying. This is source-tested, not live-qualified; run the official manifest generator/verifier and full regression and Windows qualification before publishing.

@@ -116,3 +116,7 @@ The current 154 deterministic fixtures run across six shards; the 151-fixture st
 ## 14.7.1 current preflight
 
 Run `python tests/run-regressions.py` from `LatticeVale-Core` with PyYAML and the required Linux utilities (including jq). The runner checks its external prerequisites before fixture execution. CI checks every tracked `.py` and `.sh` file individually. The current suite is 154 fixtures across the six existing shards; both resume simulations and the official Windows manifest and parsing gates remain mandatory.
+
+## Upstream maintenance candidate qualification
+
+`python LatticeVale-Core/tests/upstream-maintenance-tests.py` exercises the actual embedded Python entry points with mocked Docker/PostgreSQL and temporary files. The existing repair-maintenance fixture invokes it, so the historical 154-fixture program count is unchanged. It is not a substitute for PostgreSQL SQL execution, backup restore tests, live Webapp login and renderer checks, Windows bridge/Tailscale tests, or a complete Windows/WSL installer qualification. Test both initial legacy-to-Webapp conversion and interruption before/after each persisted change on a disposable stack. Include custom ports, dashboard disabled, profile listeners, unsupported images and database schema constructs that must defer.

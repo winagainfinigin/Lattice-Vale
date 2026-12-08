@@ -1022,6 +1022,10 @@ wait_hermes_gateway_surfaces_manage() {
     if [[ "$(opt_bool dashboard)" == true ]] && ! http_status_ok_manage "http://127.0.0.1:${DASHBOARD_HOST_PORT}/"; then
       dashboard_ok=false
     fi
+    if [[ "$api_ok" == true && "$dashboard_ok" == true && "$(opt_bool dashboard)" == true && -f data/latticevale/webapp-migration.json ]] && \
+       ! timeout --foreground --kill-after=5s 60s bash ./configure-stack.sh --verify-managed-webapp >/dev/null 2>&1; then
+      dashboard_ok=false
+    fi
     [[ "$api_ok" == true && "$dashboard_ok" == true ]] && return 0
     sleep 2
   done

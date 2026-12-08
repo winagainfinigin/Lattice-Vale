@@ -15,6 +15,14 @@ allocator formulas, dependency/image selections and schemas are unchanged.
 - The original consolidation retained a pending-replacement recovery limitation.
   The same-version repository hotfix below addresses a subsequent canonical replacement.
 
+### 14.7.1 repository candidate — upstream PostgreSQL and Hermes Webapp maintenance (2026-12-08)
+
+- Detect database-default and explicit collation version drift independently in the selected managed PostgreSQL 15/16 clusters. Unversioned collations (including template0) are not drift. Inspect the application database plus the standard `postgres` and `template1` databases only; refuse custom bootstrap objects, unverified ownership, unrecognized images, insufficient privileges/space, unsupported dependent schema, or invalid indexes.
+- Before a repair, retain a private logical custom-format database dump and SHA-256 with archive listing and full SQL-decode validation. Acquire bounded locks, rebuild affected ordinary indexes and recheck validated CHECK constraints in a transaction; only then refresh recorded versions and verify the catalogs. Unsupported cases remain warnings, not silent success or blind refresh. A dump-decode check is not an executed restore test.
+- For a running authenticated installer-owned legacy Dashboard with a supported upstream Webapp renderer, attempt a journaled migration to the gateway listener on the existing internal port 9119. Preserve selected external port, bind, credentials, public URL, Windows bridge and Tailscale configuration; verify the sign-in gate, provider roster, exact served bundle and existing stack readiness gates. Recreate only Hermes, without pulls, and reconcile resource limits. Roll back managed fields and re-create the original backend if verification fails. Keep private backups and a pending rollback journal until rollback verification. User-edited or unsupported layouts are deferred. The Webapp is a different interface; sign-in may be required again and feature parity is not asserted.
+- The candidate runs migration after the existing legacy Dashboard has started, including on compatible fresh installs; native Webapp-only bootstrap for future images lacking the old backend has not been qualified or implemented. No dependency pins, allocator formulas or existing option/policy schema changes. The earlier pending resource-recovery hotfix remains byte-identical.
+- Candidate validation: 36 isolated mock/contract tests; existing historical fixture count remains 154. PostgreSQL execution, container migration, Windows/Tailscale end-to-end behavior and full regression suite remain unqualified. Do not describe this as a fully tested release.
+
 ### 14.7.1 repository hotfix — pending recovery across later Compose replacements (2026-12-08)
 
 - Validate the original pending journal, current policy fingerprint, selected-service

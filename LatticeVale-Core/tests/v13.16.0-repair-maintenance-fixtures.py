@@ -72,4 +72,9 @@ assert 'WSL filesystem free=' in audit
 assert 'Do not infer physical VHDX size here.' in audit
 assert '"storage"' in audit
 
+# Same-version upstream maintenance: run isolated behavior tests without changing
+# the regression runner's historical fixture count.
+import subprocess, sys
+subprocess.run([sys.executable, str(root/'tests/upstream-maintenance-tests.py')], check=True)
+
 print('v13.16.0 repair-maintenance fixtures: PASS')

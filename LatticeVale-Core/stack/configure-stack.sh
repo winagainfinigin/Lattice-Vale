@@ -7,6 +7,755 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 # remote Docker context/host/TLS settings and accidentally mutate another daemon.
 unset DOCKER_CONTEXT DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION
 export DOCKER_HOST=unix:///var/run/docker.sock
+
+# These bounded Python entry points are embedded deliberately: the Windows
+# installer stages configure-stack.sh through an explicit, manifest-verified
+# transport list. Keeping them here avoids a second unverified delivery path.
+# The read-only managed Webapp probe returns before any installer stages.
+lv_postgres_collation() {
+  python3 -B - "$@" <<'PY_LV_POSTGRES_COLLATION'
+#!/usr/bin/env python3
+"""Preservation-first collation maintenance for the two installer-owned clusters.
+
+No DDL is issued for an unsupported schema, unavailable version, unverified
+backup, foreign container, or already current database. One transaction per
+DB covers locks, reindexing, CHECK validation and version metadata changes.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SERVICES = {'honcho-db': ('honcho', 15), 'synapse-db': ('synapse', 16)}
+MIB = 1024**2
+SQL_TIMEOUT = 900
+# The default collation has no pg_collation.collversion; its version lives in pg_database.
+# NULL recorded values (e.g. C locale or template0) are not version drift.
+INVENTORY = """
+SELECT json_build_object('major',current_setting('server_version_num')::int/10000,
+ 'primary',NOT pg_is_in_recovery(), 'superuser',current_setting('is_superuser')='on',
+ 'databases',(SELECT json_agg(json_build_object('name',datname,'owner',pg_get_userbyid(datdba),
+ 'connect',datallowconn,'template',datistemplate,'recorded',datcollversion,
+ 'actual',pg_database_collation_actual_version(oid))) FROM pg_database));
+"""
+# Restrict inventory to the database to which the connection is attached. For
+# unsupported collation providers, actual=NULL is not an authorization to refresh.
+CATALOG = """
+CREATE TEMP VIEW lv_collation_drift AS
+SELECT oid, collname, collnamespace, collisdeterministic,
+       collversion AS recorded, pg_collation_actual_version(oid) AS actual
+FROM pg_collation WHERE collversion IS NOT NULL
+AND collencoding IN (-1, (SELECT encoding FROM pg_database WHERE datname=current_database()))
+AND collversion IS DISTINCT FROM pg_collation_actual_version(oid);
+CREATE TEMP VIEW lv_database_drift AS
+SELECT datcollversion AS recorded, pg_database_collation_actual_version(oid) AS actual
+FROM pg_database WHERE datname=current_database() AND datcollversion IS NOT NULL
+AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid);
+CREATE TEMP VIEW lv_user_relations AS
+SELECT c.oid,c.relkind,n.nspname,c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+AND n.nspname NOT LIKE 'pg_temp_%' AND c.relpersistence <> 't';
+CREATE TEMP VIEW lv_index_candidates AS
+SELECT i.indexrelid, i.indrelid, ix.relname, ns.nspname,
+       EXISTS(SELECT 1 FROM lv_user_relations r WHERE r.oid=i.indrelid) AS user_relation
+FROM pg_index i JOIN pg_class ix ON ix.oid=i.indexrelid JOIN pg_namespace ns ON ns.oid=ix.relnamespace
+WHERE EXISTS (SELECT 1 FROM unnest(i.indcollation) k(oid)
+              JOIN pg_collation c ON c.oid=k.oid
+              WHERE (c.collprovider='d' AND EXISTS(SELECT 1 FROM lv_database_drift))
+                 OR c.oid IN (SELECT oid FROM lv_collation_drift))
+   OR ((i.indexprs IS NOT NULL OR i.indpred IS NOT NULL) AND
+       (EXISTS(SELECT 1 FROM lv_database_drift) OR EXISTS(SELECT 1 FROM lv_collation_drift)));
+-- Classify schema constructs where a simple index rebuild plus CHECK scan cannot
+-- establish correctness. No automatic table rewrite, partition move or matview refresh.
+CREATE TEMP VIEW lv_blockers AS
+SELECT 'actual collation version unavailable' AS reason
+WHERE EXISTS(SELECT 1 FROM lv_database_drift WHERE actual IS NULL)
+   OR EXISTS(SELECT 1 FROM lv_collation_drift WHERE actual IS NULL)
+UNION ALL SELECT 'non-index collation-dependent schema requires review'
+WHERE EXISTS(SELECT 1 FROM lv_user_relations WHERE relkind IN ('p','m','f'))
+   OR EXISTS(SELECT 1 FROM pg_inherits i JOIN lv_user_relations r ON r.oid=i.inhrelid WHERE r.relkind NOT IN ('i','I'))
+   OR EXISTS(SELECT 1 FROM pg_attribute a JOIN lv_user_relations r ON r.oid=a.attrelid WHERE a.attnum>0 AND NOT a.attisdropped AND a.attgenerated<>'')
+   OR EXISTS(SELECT 1 FROM pg_constraint c JOIN lv_user_relations r ON r.oid=c.conrelid WHERE c.contype='x' OR NOT c.convalidated)
+   OR EXISTS(SELECT 1 FROM pg_constraint c JOIN pg_type t ON t.oid=c.contypid JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema'))
+UNION ALL SELECT 'invalid or unready existing index requires review'
+WHERE EXISTS(SELECT 1 FROM pg_index i JOIN lv_user_relations r ON r.oid=i.indrelid WHERE NOT (i.indisvalid AND i.indisready AND i.indislive))
+UNION ALL SELECT 'affected system catalog or partition index requires review'
+WHERE EXISTS(SELECT 1 FROM lv_index_candidates c JOIN pg_class ix ON ix.oid=c.indexrelid WHERE NOT c.user_relation OR ix.relkind<>'i')
+UNION ALL SELECT 'nonstandard tablespace requires review'
+WHERE EXISTS(SELECT 1 FROM lv_user_relations r JOIN pg_class c ON c.oid=r.oid WHERE c.reltablespace<>0)
+   OR EXISTS(SELECT 1 FROM pg_database d JOIN pg_tablespace t ON t.oid=d.dattablespace WHERE d.datname=current_database() AND t.spcname<>'pg_default')
+UNION ALL SELECT 'explicit collation has an unsupported dependent object'
+WHERE EXISTS(SELECT 1 FROM pg_depend d JOIN lv_collation_drift c ON c.oid=d.refobjid
+WHERE d.refclassid='pg_collation'::regclass AND NOT (
+(d.classid='pg_class'::regclass AND EXISTS(SELECT 1 FROM lv_user_relations r WHERE r.oid=d.objid AND ((r.relkind='i' AND d.objsubid=0) OR (r.relkind='r' AND d.objsubid>0))))
+OR (d.classid='pg_constraint'::regclass AND EXISTS(SELECT 1 FROM pg_constraint x JOIN lv_user_relations r ON r.oid=x.conrelid WHERE x.oid=d.objid AND x.contype='c' AND x.convalidated))))
+UNION ALL SELECT 'non-deterministic affected collation requires review'
+WHERE EXISTS(SELECT 1 FROM lv_collation_drift c WHERE NOT c.collisdeterministic AND
+ (EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_collation'::regclass AND d.refobjid=c.oid)
+ OR EXISTS(SELECT 1 FROM pg_index i WHERE c.oid=ANY(i.indcollation))));
+"""
+# No temp views on the read-only probe connection: CTE-like views above are
+# connection-local and never persisted. PostgreSQL read-only mode permits DDL
+# on existing temporary tables but not CREATE VIEW; probe in a normal session
+# with explicit rollback, and keep all statements limited to temp views/SELECT.
+REPORT = """
+SELECT json_build_object('default_drift',EXISTS(SELECT 1 FROM lv_database_drift),
+ 'explicit_drift',(SELECT count(*) FROM lv_collation_drift),
+ 'affected_indexes',(SELECT count(*) FROM lv_index_candidates),
+ 'user_objects',(SELECT count(*) FROM lv_user_relations),
+ 'size',pg_database_size(current_database()),
+ 'blockers',COALESCE((SELECT json_agg(reason ORDER BY reason) FROM lv_blockers),'[]'::json));
+"""
+CHECKS = """
+DO $lv$
+DECLARE c record; bad boolean;
+BEGIN
+ FOR c IN SELECT r.nspname,r.relname,pg_get_expr(x.conbin,x.conrelid) AS expr
+ FROM pg_constraint x JOIN lv_user_relations r ON r.oid=x.conrelid
+ WHERE x.contype='c' AND x.convalidated ORDER BY x.oid
+ LOOP
+   EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I.%I WHERE (%s) IS FALSE)',c.nspname,c.relname,c.expr) INTO bad;
+   IF bad THEN RAISE EXCEPTION 'CHECK validation under current collation failed'; END IF;
+ END LOOP;
+END $lv$;
+"""
+# The guard and all destructive-to-index-only statements run in one transaction.
+# REINDEX INDEX (not DATABASE, CONCURRENTLY or partitioned INDEX) is transactional.
+# A failure, timeout or disconnect rolls back both index rebuild and metadata DDL.
+MUTATE = r"""
+DO $lv$ BEGIN
+ IF pg_is_in_recovery() OR current_setting('is_superuser')<>'on' THEN RAISE EXCEPTION 'maintenance privileges or server role changed'; END IF;
+END $lv$;
+SELECT pg_advisory_xact_lock(77473101);
+SELECT format('LOCK TABLE ONLY %I.%I IN SHARE ROW EXCLUSIVE MODE',nspname,relname)
+FROM lv_user_relations WHERE relkind='r' ORDER BY oid \gexec
+DO $lv$
+BEGIN
+ IF EXISTS(SELECT 1 FROM lv_blockers) THEN RAISE EXCEPTION 'collation maintenance precondition changed'; END IF;
+ IF EXISTS(SELECT 1 FROM lv_user_relations WHERE relkind='r' AND NOT EXISTS(
+ SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND relation=lv_user_relations.oid AND mode='ShareRowExclusiveLock' AND granted)) THEN
+ RAISE EXCEPTION 'database schema changed during lock acquisition'; END IF;
+END $lv$;
+SET LOCAL enable_indexscan=off;
+SET LOCAL enable_indexonlyscan=off;
+SET LOCAL enable_bitmapscan=off;
+""" + CHECKS + r"""
+-- All selected indexes are ordinary indexes. Rebuilding in this transaction
+-- avoids a partial version refresh if an index fails or unique keys collide.
+SELECT format('REINDEX INDEX %I.%I',nspname,relname) FROM lv_index_candidates ORDER BY indexrelid \gexec
+""" + CHECKS + r"""
+DO $lv$ BEGIN
+ IF EXISTS(SELECT 1 FROM lv_blockers) THEN RAISE EXCEPTION 'collation maintenance verification failed'; END IF;
+ IF EXISTS(SELECT 1 FROM lv_user_relations WHERE relkind='r' AND NOT EXISTS(
+ SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND relation=lv_user_relations.oid AND mode='ShareRowExclusiveLock' AND granted)) THEN
+ RAISE EXCEPTION 'database schema changed during reconstruction'; END IF;
+END $lv$;
+SELECT format('ALTER COLLATION %I.%I REFRESH VERSION',n.nspname,c.collname)
+FROM lv_collation_drift c JOIN pg_namespace n ON n.oid=c.collnamespace ORDER BY c.oid \gexec
+SELECT format('ALTER DATABASE %I REFRESH COLLATION VERSION',current_database())
+WHERE EXISTS(SELECT 1 FROM lv_database_drift) \gexec
+DO $lv$ BEGIN
+ IF EXISTS(SELECT 1 FROM lv_database_drift) OR EXISTS(SELECT 1 FROM lv_collation_drift)
+ THEN RAISE EXCEPTION 'collation versions still differ'; END IF;
+END $lv$;
+"""
+
+
+class Deferred(RuntimeError):
+    pass
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(MIB), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def safe_directory(path, root):
+    if path.is_symlink() or path.resolve() != path or not path.is_relative_to(root):
+        raise Deferred('unsafe backup/lock directory')
+    if not path.is_dir() or path.stat().st_uid != os.getuid():
+        raise Deferred('backup/lock directory not owned by selected user')
+    if path.stat().st_dev != root.stat().st_dev:
+        raise Deferred('backup/lock directory crosses filesystem')
+
+
+class Cluster:
+    def __init__(self, root, service):
+        self.root = root
+        self.service = service
+        self.role, self.major = SERVICES[service]
+        self.env = {k:v for k,v in os.environ.items() if k not in
+                    ('DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH','DOCKER_API_VERSION')}
+        self.env['DOCKER_HOST'] = 'unix:///var/run/docker.sock'
+        ids = self.run(['compose','ps','-q',service]).decode().split()
+        if len(ids) != 1 or not re.fullmatch(r'[0-9a-f]{64}',ids[0]):
+            raise Deferred('managed running container not uniquely resolved')
+        self.cid = ids[0]
+        self.verify_owner()
+
+    def run(self, args, timeout=30, data=None, stdin=None, stdout=None):
+        # Never log arbitrary database output, connection strings or dump bytes.
+        kw = {'input': data} if data is not None else {'stdin': stdin or subprocess.DEVNULL}
+        try:
+            p = subprocess.run(['docker',*args], cwd=self.root, env=self.env,
+                stdout=subprocess.PIPE if stdout is None else stdout, stderr=subprocess.DEVNULL,
+                timeout=timeout, check=False, **kw)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            raise Deferred(f'bounded Docker operation failed ({type(exc).__name__})') from None
+        if p.returncode:
+            raise Deferred(f'Docker/database operation returned {p.returncode}')
+        return p.stdout
+
+    def verify_owner(self):
+        obj = json.loads(self.run(['inspect',self.cid]))[0]
+        labels = obj['Config'].get('Labels') or {}
+        if (obj['Id'] != self.cid or not obj['State']['Running'] or
+            labels.get('com.docker.compose.project') != 'hermesstack' or
+            labels.get('com.docker.compose.service') != self.service or
+            Path(labels.get('com.docker.compose.project.working_dir','/')).resolve() != self.root):
+            raise Deferred('container ownership or running identity differs')
+        mounts = [m for m in obj['Mounts'] if m.get('Destination') == '/var/lib/postgresql/data']
+        expected = self.root/'data'/self.service
+        if (len(mounts)!=1 or mounts[0].get('Type')!='bind' or not mounts[0].get('RW') or
+            Path(mounts[0].get('Source','/')).resolve()!=expected or expected.resolve()!=expected):
+            raise Deferred('database bind ownership cannot be proven')
+        image = obj['Config']['Image']
+        expected_image = {'honcho-db':'pgvector/pgvector:pg15','synapse-db':'postgres:16-alpine'}[self.service]
+        if image != expected_image:
+            raise Deferred('explicit or unrecognized database image; preserving user override')
+
+    def exec(self, args, **kw):
+        return self.run(['exec','-i',self.cid,*args], **kw)
+
+    def sql(self, database, sql, timeout=60, read_only=False):
+        opts = ('-c search_path=pg_catalog -c lock_timeout=10000 '
+                f'-c statement_timeout={min(timeout,SQL_TIMEOUT)*1000} '
+                '-c idle_in_transaction_session_timeout=30000 '
+                '-c maintenance_work_mem=16384 -c max_parallel_maintenance_workers=0')
+        if read_only:
+            opts += ' -c default_transaction_read_only=on'
+        return self.run(['exec','-i','-e','PGOPTIONS='+opts,self.cid,'timeout','-k','5',str(timeout),'psql','-X','-w','-qAt',
+             '-v','ON_ERROR_STOP=1','-U',self.role,'-d',database],data=sql.encode(),timeout=timeout+15).decode()
+
+    def inventory(self):
+        return json.loads(self.sql(self.role, INVENTORY,read_only=True))
+
+    def report(self, database):
+        return json.loads(self.sql(database,'BEGIN;\n'+CATALOG+REPORT+'ROLLBACK;\n'))
+
+    def backup(self, database, report):
+        parent = self.root/'backups'
+        safe_directory(parent,self.root)
+        # Reserve room on both host backup filesystem and database mount. An
+        # estimate is not a guarantee; failure during dump/rebuild still stops.
+        required = 3*int(report['size'])+512*MIB
+        if shutil.disk_usage(parent).free < required:
+            raise Deferred('insufficient free space for verified backup and index reconstruction')
+        df = self.exec(['df','-Pk','/var/lib/postgresql/data']).decode().splitlines()[-1].split()
+        if len(df)<6 or int(df[-3])*1024 < required:
+            raise Deferred('insufficient database filesystem free space')
+        self.verify_owner()
+        stage = Path(tempfile.mkdtemp(prefix='.collation-incomplete-',dir=parent))
+        dump = stage/'database.dump'
+        # Incomplete backup directories remain private and never authorize DDL.
+        with dump.open('xb') as stream:
+            self.exec(['timeout','-k','5',str(SQL_TIMEOUT),'pg_dump','-w','-U',self.role,'-d',database,'-Fc'],stdout=stream,timeout=SQL_TIMEOUT+15)
+            stream.flush(); os.fsync(stream.fileno())
+        with dump.open('rb') as stream:
+            if stream.read(5)!=b'PGDMP' or dump.stat().st_size<=5:
+                raise Deferred('invalid custom-format database backup')
+        for args in (['pg_restore','--list'],['pg_restore','--file=/dev/null']):
+            with dump.open('rb') as stream:
+                self.exec(['timeout','-k','5',str(SQL_TIMEOUT),*args],stdin=stream,stdout=subprocess.DEVNULL,timeout=SQL_TIMEOUT+15)
+        meta = {'database':database,'service':self.service,'containerId':self.cid,
+                'sha256':digest(dump),'bytes':dump.stat().st_size,'validation':'archive list and full SQL decode; restore not executed'}
+        with (stage/'backup.json').open('x') as stream:
+            json.dump(meta,stream,indent=2); stream.write('\n'); stream.flush(); os.fsync(stream.fileno())
+        fsync_dir(stage)
+        dest = parent/('collation-'+self.service+'-'+database+'-'+stage.name.rsplit('-',1)[1])
+        stage.rename(dest); fsync_dir(parent)
+        print(f'{self.service}/{database}: verified private backup {dest.relative_to(self.root)}',flush=True)
+        return dest
+
+    def repair(self, database, report):
+        self.backup(database,report)
+        self.verify_owner()
+        # Recheck in the mutation transaction; a failed check aborts before
+        # version refresh. A disconnected client cannot commit an incomplete transaction.
+        self.sql(database,'BEGIN;\n'+CATALOG+MUTATE+'COMMIT;\n',timeout=SQL_TIMEOUT)
+        self.verify_owner()
+        after=self.report(database)
+        if after['default_drift'] or after['explicit_drift'] or after['blockers']:
+            raise Deferred('post-maintenance catalog verification did not converge')
+        print(f'{self.service}/{database}: collation reconstruction and version verification PASS',flush=True)
+
+
+def maintain(cluster):
+    inventory=cluster.inventory()
+    if inventory['major']!=cluster.major or not inventory['primary']:
+        raise Deferred('unsupported database major or recovery replica')
+    rows={r['name']:r for r in inventory['databases']}
+    success=True
+    # Do not touch arbitrary additional user databases or template0. Only the
+    # application DB and empty, standard bootstrap databases are in scope.
+    for name in (cluster.role,'postgres','template1'):
+        row=rows.get(name)
+        if not row or not row['connect'] or row['owner']!=cluster.role:
+            print(f'{cluster.service}/{name}: outside verified maintenance scope',flush=True)
+            success=False; continue
+        try:
+            cluster.verify_owner()
+            report=cluster.report(name)
+            if not report['default_drift'] and not report['explicit_drift']:
+                print(f'{cluster.service}/{name}: collation versions current or unversioned',flush=True)
+                continue
+            print(f'{cluster.service}/{name}: default drift={report["default_drift"]}; explicit drift={report["explicit_drift"]}; affected indexes={report["affected_indexes"]}',flush=True)
+            if not inventory['superuser']:
+                raise Deferred('maintenance account lacks full catalog privileges')
+            if name!=cluster.role and report['user_objects']:
+                raise Deferred('bootstrap database contains user objects; preserving user-owned database')
+            if report['blockers']:
+                raise Deferred('; '.join(report['blockers']))
+            cluster.repair(name,report)
+        except (Deferred, OSError, ValueError, KeyError, TypeError) as exc:
+            # Deferred reasons are generated here, not from SQL stderr.
+            detail=str(exc) if isinstance(exc,Deferred) else type(exc).__name__
+            print(f'WARNING: {cluster.service}/{name}: collation maintenance incomplete: {detail}; do not refresh versions manually.',file=sys.stderr,flush=True)
+            success=False
+    return success
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('service',choices=SERVICES)
+    parser.add_argument('--stack',type=Path,default=Path.cwd())
+    args=parser.parse_args()
+    os.umask(0o077)
+    root=args.stack.resolve()
+    try:
+        state=root/'data/latticevale'
+        safe_directory(state,root)
+        fd=os.open(state/'collation-maintenance.lock',os.O_CREAT|os.O_NOFOLLOW|os.O_RDWR,0o600)
+        with os.fdopen(fd,'r+') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return 0 if maintain(Cluster(root,args.service)) else 1
+    except (Deferred,OSError,ValueError,KeyError,TypeError) as exc:
+        detail=str(exc) if isinstance(exc,Deferred) else type(exc).__name__
+        print(f'WARNING: {args.service}: collation maintenance deferred: {detail}',file=sys.stderr)
+        return 1
+
+
+if __name__=='__main__':
+    raise SystemExit(main())
+PY_LV_POSTGRES_COLLATION
+}
+
+lv_webapp_migration() {
+  python3 -B - "$@" <<'PY_LV_WEBAPP_MIGRATION'
+#!/usr/bin/env python3
+"""Guarded migration of the installer-owned legacy dashboard s6 slot.
+
+The Compose host port, auth credentials, API port, and Windows/Tailscale bridge
+are unchanged. A private journal records only the Webapp block and launcher
+flag so recovery never rewrites unrelated provider/profile changes. This is
+not a general-purpose migration for arbitrary Compose overrides or remote
+OAuth deployments. Existing incompatible installations retain their dashboard.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+import yaml
+
+LAUNCH = 'HERMES_DASHBOARD'
+TARGET = {'enabled': True, 'host': '0.0.0.0', 'port': 9119}
+SKIP = 10
+RECOVERED = 20
+BUNDLE_PROBE = r'''
+import hashlib,json,re
+from hermes_cli.config import get_project_root
+from hermes_cli.webapp import webapp_dist_dir
+from gateway.webapp_listener import bundle_missing_reason
+root=webapp_dist_dir(get_project_root())
+if bundle_missing_reason(root) is not None: raise SystemExit(1)
+index=(root/'index.html').read_text(encoding='utf-8-sig')
+m=re.search(r'(?:src|href)="\.?(/assets/[A-Za-z0-9_./-]+\.js)"',index)
+if not m: raise SystemExit(1)
+p=(root/m.group(1).lstrip('/')).resolve()
+if not p.is_relative_to(root.resolve()) or not p.is_file() or p.stat().st_size>32*1024*1024: raise SystemExit(1)
+print(json.dumps({'asset':m.group(1),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}))
+'''
+
+
+class Refused(RuntimeError):
+    pass
+
+
+def atomic(path, content):
+    parent=path.parent
+    if path.is_symlink() or parent.resolve()!=parent or path.resolve()!=path:
+        raise Refused('unsafe installer-owned file path')
+    if path.exists() and (not path.is_file() or path.stat().st_uid!=os.getuid()):
+        raise Refused('installer-owned file is not a regular selected-user file')
+    fd,name=tempfile.mkstemp(prefix='.'+path.name+'.',dir=parent)
+    try:
+        with os.fdopen(fd,'wb') as stream:
+            stream.write(content); stream.flush(); os.fsync(stream.fileno())
+        os.replace(name,path)
+        dfd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY)
+        try: os.fsync(dfd)
+        finally: os.close(dfd)
+    finally:
+        if os.path.exists(name): os.unlink(name)
+
+
+def read_file(path):
+    if path.is_symlink() or path.resolve()!=path or not path.is_file() or path.stat().st_uid!=os.getuid():
+        raise Refused('installer-owned file cannot be verified')
+    return path.read_bytes()
+
+
+def env_lines(raw,key):
+    return [line for line in raw.decode('utf-8').splitlines() if line.startswith(key+'=')]
+
+
+def change_launcher(raw, lines):
+    # Preserve all other bytes, including literal scrypt hashes and comments.
+    remaining=[line for line in raw.splitlines(keepends=True) if not line.startswith((LAUNCH+'=').encode())]
+    if remaining and not remaining[-1].endswith((b'\n',b'\r')) and lines:
+        remaining[-1]+=b'\n'
+    return b''.join(remaining)+b''.join((line+'\n').encode() for line in lines)
+
+
+def mapping(raw):
+    cfg=yaml.safe_load(raw) or {}
+    if not isinstance(cfg,dict): raise Refused('Hermes config is not a mapping')
+    return cfg
+
+
+def valid_url(value):
+    if not isinstance(value,str): return False
+    try:
+        u=urllib.parse.urlsplit(value)
+        return u.scheme in ('http','https') and bool(u.hostname) and not (u.username or u.password or u.query or u.fragment) and u.path in ('','/') and (u.port is None or 1<=u.port<=65535)
+    except ValueError:
+        return False
+
+
+def planned_block(cfg, public_url):
+    old=cfg.get('webapp')
+    if old is not None and not isinstance(old,dict): raise Refused('custom Webapp configuration requires review')
+    old=old or {}
+    if old.get('enabled') not in (False,None) or old.get('host') not in (None,'127.0.0.1','0.0.0.0') or old.get('port') not in (None,9120,9119):
+        raise Refused('existing independent Webapp configuration; preserving user override')
+    if old.get('public_url') and (not valid_url(old['public_url']) or (public_url and old['public_url']!=public_url)):
+        raise Refused('existing Webapp public URL differs from legacy origin')
+    block={**old,**TARGET}
+    if public_url and not block.get('public_url'):
+        if not valid_url(public_url): raise Refused('legacy public URL is not an accepted origin')
+        block['public_url']=public_url
+    return block
+
+
+class Migration:
+    def __init__(self,root):
+        self.root=root
+        self.config=root/'data/hermes/config.yaml'
+        self.runtime=root/'secrets/hermes-runtime.env'
+        self.journal=root/'data/latticevale/webapp-migration.json'
+        self.env={k:v for k,v in os.environ.items() if k not in ('DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH','DOCKER_API_VERSION')}
+        self.env['DOCKER_HOST']='unix:///var/run/docker.sock'
+        self.opts=json.loads(read_file(root/'install-options.json'))
+        self.port=self.opts.get('dashboardLocalPort',9119)
+        if type(self.port) is not int or not 1<=self.port<=65535: raise Refused('invalid selected host port')
+
+    def run(self,args,timeout=30):
+        try:
+            p=subprocess.run(['docker',*args],cwd=self.root,env=self.env,stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            raise Refused('bounded Docker capability probe failed: '+type(exc).__name__) from None
+        if p.returncode: raise Refused('Docker capability probe did not succeed')
+        return p.stdout
+
+    def state(self):
+        if not self.journal.exists() and not self.journal.is_symlink(): return None
+        obj=json.loads(read_file(self.journal))
+        if (not isinstance(obj,dict) or obj.get('schema')!=1 or obj.get('status') not in ('pending','active','rollback-pending','rolled-back') or
+            not isinstance(obj.get('beforePresent'),bool) or not isinstance(obj.get('after'),dict) or
+            not isinstance(obj.get('providers'),list) or not all(isinstance(x,str) for x in obj['providers']) or 'basic' not in obj['providers'] or
+            any(obj['after'].get(k)!=v for k,v in TARGET.items()) or obj.get('beforeLauncher')!=[LAUNCH+'=1'] or
+            not re.fullmatch(r'sha256:[0-9a-f]{64}',str(obj.get('image','')))):
+            raise Refused('invalid migration journal; no automatic overwrite')
+        if obj['status']=='rolled-back': return None
+        return obj
+
+    def write_state(self,obj):
+        atomic(self.journal,(json.dumps(obj,indent=2,sort_keys=True)+'\n').encode())
+
+    def container(self,verify_port=True):
+        ids=self.run(['compose','ps','-q','hermes']).decode().split()
+        if len(ids)!=1 or not re.fullmatch(r'[0-9a-f]{64}',ids[0]): raise Refused('cannot prove running Hermes container identity')
+        obj=json.loads(self.run(['inspect',ids[0]]))[0]
+        labels=obj['Config'].get('Labels') or {}
+        if (obj['Id']!=ids[0] or not obj['State']['Running'] or labels.get('com.docker.compose.project')!='hermesstack' or
+            labels.get('com.docker.compose.service')!='hermes' or Path(labels.get('com.docker.compose.project.working_dir','/')).resolve()!=self.root):
+            raise Refused('running Hermes container is not owned by this stack')
+        mounts=[m for m in obj['Mounts'] if m.get('Destination')=='/opt/data']
+        if len(mounts)!=1 or mounts[0].get('Type')!='bind' or not mounts[0].get('RW') or Path(mounts[0].get('Source','/')).resolve()!=self.root/'data/hermes':
+            raise Refused('Hermes data mount is not canonical')
+        expected_bind='0.0.0.0' if self.opts.get('tailscaleDashboard') is True and str(self.opts.get('wslNetworkingMode','')).lower()!='mirrored' else '127.0.0.1'
+        bindings=obj['NetworkSettings'].get('Ports',{}).get('9119/tcp') or []
+        if verify_port and (not bindings or any(b.get('HostPort')!=str(self.port) or b.get('HostIp')!=expected_bind for b in bindings)):
+            raise Refused('dashboard port publication is not the installer-owned selection')
+        return obj
+
+    @staticmethod
+    def environment(obj):
+        result={}
+        for item in obj['Config'].get('Env',[]):
+            key,sep,value=item.partition('=')
+            if sep: result[key]=value
+        return result
+
+    def get(self,path,limit=2*1024*1024):
+        conn=http.client.HTTPConnection('127.0.0.1',self.port,timeout=5)
+        try:
+            conn.request('GET',path,headers={'Accept':'application/json,text/html,*/*'})
+            r=conn.getresponse(); body=r.read(limit+1)
+            if len(body)>limit: raise Refused('Webapp response exceeded bounded probe size')
+            return r.status,{k.lower():v for k,v in r.getheaders()},body
+        finally: conn.close()
+
+    def status(self):
+        code,_,body=self.get('/api/status')
+        if code!=200: raise Refused('Webapp/Dashboard status endpoint unavailable')
+        value=json.loads(body)
+        providers=value.get('auth_providers')
+        if value.get('auth_required') is not True or not isinstance(providers,list) or not all(isinstance(v,str) for v in providers) or 'basic' not in providers:
+            raise Refused('configured basic authentication gate could not be verified')
+        return set(providers)
+
+    def bundle(self,obj):
+        value=json.loads(self.run(['exec','-u','hermes',obj['Id'],'python','-c',BUNDLE_PROBE],timeout=30))
+        if not re.fullmatch(r'/assets/[A-Za-z0-9_./-]+\.js',str(value.get('asset',''))) or '..' in value['asset'].split('/') or not re.fullmatch(r'[0-9a-f]{64}',str(value.get('sha256',''))):
+            raise Refused('upstream Webapp bundle could not be verified')
+        return value
+
+    def verify(self,state=None):
+        state=state or self.state()
+        if not state or state['status'] not in ('pending','active'): raise Refused('no verified active/pending Webapp migration')
+        obj=self.container(); env=self.environment(obj)
+        if env.get(LAUNCH) not in (None,'','0','false'):
+            raise Refused('legacy dashboard launcher still present')
+        if state['status']=='pending' and obj['Image']!=state['image']:
+            raise Refused('Hermes image changed during migration')
+        if not set(state['providers']).issubset(self.status()):
+            raise Refused('one or more previous sign-in providers are unavailable')
+        code,headers,_=self.get('/')
+        if code not in (302,303,307,308) or not urllib.parse.urlsplit(headers.get('location','')).path.startswith('/login'):
+            raise Refused('anonymous browser was not directed to sign-in')
+        bundle=self.bundle(obj)
+        code,_,body=self.get(bundle['asset'],32*1024*1024)
+        if code!=200 or hashlib.sha256(body).hexdigest()!=bundle['sha256']:
+            raise Refused('served assets do not match the installed gateway Webapp bundle')
+        return True
+
+    def begin(self):
+        if not self.opts.get('dashboard'): return SKIP
+        state=self.state()
+        if state:
+            if state['status']!='active': raise Refused('interrupted migration must be recovered first')
+            self.verify(state); return SKIP
+        # A nonstandard Compose override may replace the launcher or listener.
+        # Refuse rather than rewrite or attempt to reason about arbitrary overrides.
+        for name in ('compose.override.yaml','compose.override.yml','docker-compose.override.yaml','docker-compose.override.yml'):
+            if (self.root/name).exists() or (self.root/name).is_symlink():
+                raise Refused('custom Compose override; retaining existing backend')
+        cfg_raw=read_file(self.config); env_raw=read_file(self.runtime)
+        cfg=mapping(cfg_raw)
+        if env_lines(env_raw,LAUNCH)!=[LAUNCH+'=1']:
+            raise Refused('legacy launcher is not the installer-owned form')
+        obj=self.container(); env=self.environment(obj)
+        if env.get(LAUNCH)!='1' or env.get('HERMES_DASHBOARD_HOST')!='0.0.0.0' or env.get('HERMES_DASHBOARD_PORT')!='9119':
+            raise Refused('legacy in-container listener does not match managed address')
+        if not env.get('HERMES_DASHBOARD_BASIC_AUTH_USERNAME') or not env.get('HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH','').startswith('scrypt$') or not env.get('HERMES_DASHBOARD_BASIC_AUTH_SECRET'):
+            raise Refused('legacy auth credentials cannot be verified without changing them')
+        providers=self.status()
+        # The active image, not its version string, decides capability. A missing
+        # renderer, listener or CLI causes a non-mutating deferral.
+        self.run(['exec','-u','hermes',obj['Id'],'hermes','webapp','--help'])
+        self.bundle(obj)
+        home_env=self.root/'data/hermes/.env'
+        legacy_url=''
+        if home_env.exists():
+            raw=read_file(home_env)
+            if env_lines(raw,LAUNCH): raise Refused('user-owned launcher override in Hermes home')
+            urls=env_lines(raw,'HERMES_DASHBOARD_PUBLIC_URL')
+            if len(urls)>1: raise Refused('ambiguous legacy public URL')
+            if urls: legacy_url=urls[0].split('=',1)[1].strip().strip('\"\'')
+        if not legacy_url: legacy_url=env.get('HERMES_DASHBOARD_PUBLIC_URL','')
+        if not legacy_url:
+            d=cfg.get('dashboard') or {}
+            if not isinstance(d,dict): raise Refused('custom dashboard configuration')
+            legacy_url=d.get('public_url') or ''
+        after=planned_block(cfg,legacy_url)
+        # Existing profile-owned listeners are not silently disabled. A fresh
+        # clone sanitizes the managed block separately in configure-stack.sh.
+        for p in (self.root/'data/hermes/profiles').glob('*/config.yaml'):
+            block=mapping(read_file(p)).get('webapp') or {}
+            if not isinstance(block,dict) or block.get('enabled') is True:
+                raise Refused('independent profile Webapp listener requires review')
+        backup_parent=self.root/'backups'
+        if backup_parent.resolve()!=backup_parent or backup_parent.is_symlink() or backup_parent.stat().st_uid!=os.getuid():
+            raise Refused('backup directory is not safely owned')
+        backup=Path(tempfile.mkdtemp(prefix='webapp-migration-',dir=backup_parent))
+        atomic(backup/'config.yaml',cfg_raw); atomic(backup/'hermes-runtime.env',env_raw)
+        if (backup/'config.yaml').read_bytes()!=cfg_raw or (backup/'hermes-runtime.env').read_bytes()!=env_raw:
+            raise Refused('private migration backup did not verify')
+        record={'schema':1,'status':'pending','beforePresent':'webapp' in cfg,'before':cfg.get('webapp'),
+                'after':after,'beforeLauncher':[LAUNCH+'=1'],'image':obj['Image'],
+                'providers':sorted(providers),'backup':backup.name}
+        # Journal first; either individual write may be interrupted. Recovery
+        # recognizes both old and new forms and refuses unrelated edits.
+        self.write_state(record)
+        cfg['webapp']=after
+        atomic(self.config,yaml.safe_dump(cfg,sort_keys=False).encode())
+        atomic(self.runtime,change_launcher(env_raw,[]))
+        print('Prepared authenticated gateway Webapp on the existing dashboard port; awaiting full stack verification.',flush=True)
+        return 0
+
+    def rollback(self,disable=False):
+        state=self.state()
+        if not state: return SKIP
+        cfg=mapping(read_file(self.config)); raw=read_file(self.runtime)
+        current=(('webapp' in cfg),cfg.get('webapp'))
+        original=(state['beforePresent'],state.get('before'))
+        if current not in (original,(True,state['after'])):
+            raise Refused('Webapp settings changed after migration; refusing to overwrite user edits')
+        launch=env_lines(raw,LAUNCH)
+        if launch not in ([],state['beforeLauncher']): raise Refused('launcher changed after migration; refusing overwrite')
+        state['status']='rollback-pending'; state['disable']=bool(disable); self.write_state(state)
+        if state['beforePresent']: cfg['webapp']=state['before']
+        else: cfg.pop('webapp',None)
+        atomic(self.config,yaml.safe_dump(cfg,sort_keys=False).encode())
+        atomic(self.runtime,change_launcher(raw,[] if disable else state['beforeLauncher']))
+        print('Restored installer-owned pre-migration settings; unrelated settings and application data preserved.',flush=True)
+        return RECOVERED
+
+    def finish_rollback(self):
+        state=self.state()
+        if not state or state['status']!='rollback-pending': return SKIP
+        cfg=mapping(read_file(self.config)); raw=read_file(self.runtime)
+        original=(state['beforePresent'],state.get('before'))
+        if (('webapp' in cfg),cfg.get('webapp'))!=original:
+            raise Refused('rollback configuration has not converged')
+        disabled=not self.opts.get('dashboard')
+        expected=[] if disabled else state['beforeLauncher']
+        if env_lines(raw,LAUNCH)!=expected:
+            raise Refused('rollback launcher has not converged')
+        obj=self.container(verify_port=not disabled)
+        env=self.environment(obj)
+        if (disabled and env.get(LAUNCH) not in (None,'','0','false')) or (not disabled and env.get(LAUNCH)!='1'):
+            raise Refused('rollback container has not converged')
+        if not disabled and not set(state['providers']).issubset(self.status()):
+            raise Refused('rollback auth gate has not converged')
+        state['status']='rolled-back'; self.write_state(state)
+        return 0
+
+    def prepare(self):
+        state=self.state()
+        if not state: return 0
+        if state['status']=='rollback-pending':
+            self.rollback(disable=not self.opts.get('dashboard')); return 0
+        if state['status']!='active': raise Refused('pending migration was not recovered')
+        if not self.opts.get('dashboard'):
+            self.rollback(disable=True); return 0
+        cfg=mapping(read_file(self.config)); raw=read_file(self.runtime)
+        if cfg.get('webapp')!=state['after']:
+            raise Refused('managed Webapp settings differ; preserve and review explicit user override')
+        launch=env_lines(raw,LAUNCH)
+        if launch not in ([],state['beforeLauncher']): raise Refused('custom launcher override')
+        if launch: atomic(self.runtime,change_launcher(raw,[]))
+        return 0
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('action',choices=('begin','prepare','recover','verify','commit','rollback','finish-rollback'))
+    ap.add_argument('--stack',type=Path,default=Path.cwd())
+    args=ap.parse_args(); os.umask(0o077)
+    try:
+        root=args.stack.resolve(); m=Migration(root)
+        if args.action=='begin': return m.begin()
+        if args.action=='prepare': return m.prepare()
+        if args.action=='finish-rollback': return m.finish_rollback()
+        if args.action=='recover':
+            state=m.state()
+            return m.rollback(disable=not m.opts.get('dashboard')) if state and state['status'] in ('pending','rollback-pending') else 0
+        if args.action=='rollback': return m.rollback()
+        state=m.state()
+        if not state: return SKIP
+        m.verify(state)
+        if args.action=='commit':
+            if state['status']!='pending': raise Refused('no pending migration to commit')
+            state['status']='active'; m.write_state(state)
+            print('Gateway Webapp migration verified (auth gate, provider roster and exact bundle). Sign in again using your existing credentials.',flush=True)
+        return 0
+    except (Refused,OSError,ValueError,KeyError,TypeError,yaml.YAMLError,http.client.HTTPException) as exc:
+        msg=str(exc) if isinstance(exc,Refused) else type(exc).__name__
+        print(f'WARNING: Webapp migration {args.action}: {msg}',file=sys.stderr,flush=True)
+        # Before journal creation, a refusal is a safe deferral. A pending or
+        # active journal must never be treated as a successful migration.
+        if args.action=='begin':
+            try:
+                if not m.state(): return SKIP
+            except (NameError,Refused,OSError,ValueError,KeyError,TypeError): pass
+        return 1
+
+
+if __name__=='__main__':
+    raise SystemExit(main())
+PY_LV_WEBAPP_MIGRATION
+}
+
+if [[ "${1:-}" == --verify-managed-webapp ]]; then
+  webapp_probe_rc=0
+  lv_webapp_migration verify || webapp_probe_rc=$?
+  [[ "$webapp_probe_rc" -eq 10 ]] && exit 0
+  exit "$webapp_probe_rc"
+fi
 [[ -f install-options.json ]] || { echo 'Missing install-options.json. Run the Windows installer.' >&2; exit 2; }
 python3 -m json.tool install-options.json >/dev/null
 
@@ -2331,12 +3080,18 @@ repair_database_maintenance() {
   # database into a smaller destructive form. Failures are warnings because service
   # health verification remains authoritative for the repair outcome.
   if [[ "$(opt_bool matrix)" == true ]] && docker compose ps --status running synapse-db 2>/dev/null | grep -q synapse-db; then
+    if ! lv_postgres_collation synapse-db; then
+      echo 'WARNING: Synapse collation maintenance was deferred or incomplete; existing collation warnings may remain. No unverified version refresh is performed.' >&2
+    fi
     echo 'Running bounded PostgreSQL VACUUM (ANALYZE) for Synapse.'
     if ! timeout --foreground --kill-after=15s 900s docker compose exec -T synapse-db psql -v ON_ERROR_STOP=1 -U synapse -d synapse -c 'VACUUM (ANALYZE);' >/dev/null; then
       echo 'WARNING: Synapse VACUUM (ANALYZE) did not complete; persistent data is unchanged and repair will continue.' >&2
     fi
   fi
   if [[ "$(opt_bool honcho)" == true ]] && docker compose ps --status running honcho-db 2>/dev/null | grep -q honcho-db; then
+    if ! lv_postgres_collation honcho-db; then
+      echo 'WARNING: Honcho collation maintenance was deferred or incomplete; existing collation warnings may remain. No unverified version refresh is performed.' >&2
+    fi
     echo 'Running bounded PostgreSQL VACUUM (ANALYZE) for Honcho.'
     if ! timeout --foreground --kill-after=15s 900s docker compose exec -T honcho-db psql -v ON_ERROR_STOP=1 -U honcho -d honcho -c 'VACUUM (ANALYZE);' >/dev/null; then
       echo 'WARNING: Honcho VACUUM (ANALYZE) did not complete; persistent data is unchanged and repair will continue.' >&2
@@ -4395,6 +5150,7 @@ else
     HERMES_DASHBOARD_BASIC_AUTH_USERNAME HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH \
     HERMES_DASHBOARD_BASIC_AUTH_PASSWORD HERMES_DASHBOARD_BASIC_AUTH_SECRET HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS
 fi
+lv_webapp_migration prepare || return 1
 chmod 0600 secrets/hermes-runtime.env
 
 if [[ "$(opt_bool searxng)" == true ]]; then
@@ -5317,6 +6073,11 @@ else:
     cfg={}
 cfg.pop('platforms',None)
 cfg.pop('multiplex_profiles',None)
+webapp_owner=Path('data/latticevale/webapp-migration.json')
+if webapp_owner.is_file() and not webapp_owner.is_symlink():
+    webapp_record=json.loads(webapp_owner.read_text(encoding='utf-8'))
+    if webapp_record.get('status')=='active' and cfg.get('webapp')==webapp_record.get('after'):
+        cfg.pop('webapp',None)
 gateway=cfg.get('gateway')
 if not isinstance(gateway,dict): gateway={}
 gateway.pop('multiplex_profiles',None)
@@ -6795,6 +7556,57 @@ fi
 return 0
 }
 
+webapp_recreate_and_verify() {
+  # A container restart cannot remove environment inherited at create time.
+  # Recreate ONLY Hermes; do not pull images, prune, or replace other services.
+  timeout --foreground --kill-after=10s 180s docker compose up -d --pull never --no-build --no-deps --force-recreate hermes || return 1
+  wait_hermes_gateway_surfaces 'gateway Webapp container replacement' 60 || return 1
+  if [[ "$(opt_bool matrix)" == true ]]; then
+    wait_matrix_backend_from_hermes 60 || return 1
+    wait_matrix_adapter_runtime_configure default data/hermes/gateway_state.json matrix 30 || return 1
+  fi
+  if [[ -s .installer-managed-profiles && -e .installer-gateway-multiplex-owned ]]; then
+    wait_live_multiplex_gateway_configure 45 || return 1
+  fi
+  # Allow selected standalone adapters to finish boot before verifying all of
+  # the same post-Kanban surfaces the normal installer already requires.
+  local i ready=false
+  for i in $(seq 1 30); do
+    if verify_kanban_gateway; then ready=true; break; fi
+    sleep 2
+  done
+  [[ "$ready" == true ]] || return 1
+  if [[ "$(opt_bool containerResourceLimits)" == true ]]; then
+    python3 resource-burst-controller.py --reconcile-static --stack "$PWD" || return 1
+  fi
+  verify_live_resource_policy_limits || return 1
+  verify_reconcile || return 1
+  verify_kanban_gateway || return 1
+}
+
+stage_webapp_migration() {
+  local rc=0 rollback_rc=0
+  # Complete interrupted rollback only after the normal installer gates passed.
+  lv_webapp_migration finish-rollback || rc=$?
+  [[ "$rc" -eq 0 ]] && return 0
+  [[ "$rc" -eq 10 ]] || return 1
+  rc=0
+  [[ "$(opt_bool dashboard)" == true ]] || return 0
+  lv_webapp_migration begin || rc=$?
+  [[ "$rc" -eq 10 ]] && return 0
+  if [[ "$rc" -eq 0 ]] && webapp_recreate_and_verify && lv_webapp_migration commit; then
+    return 0
+  fi
+  echo 'WARNING: gateway Webapp migration did not verify; attempting scoped rollback to the original Dashboard.' >&2
+  lv_webapp_migration rollback || rollback_rc=$?
+  if [[ "$rollback_rc" -eq 20 ]] && webapp_recreate_and_verify && lv_webapp_migration finish-rollback; then
+    echo 'WARNING: original Dashboard restored and stack verified. Webapp migration remains deferred.' >&2
+    return 0
+  fi
+  echo 'Webapp migration/rollback did not converge; preserved private backup and journal require review or Resume / repair.' >&2
+  return 1
+}
+
 stage_finalize() {
 cat > .install-info <<EOF_INFO
 DASHBOARD=$(opt_bool dashboard)
@@ -6922,6 +7734,17 @@ fi
 # per-stage migration revisions, not the installer ZIP version. Legacy checkpoints are
 # migrated only after live verification, while explicit recovery flags force their stages.
 assert_docker_namespace_safe
+# A killed installer may have written only one of the two migration files.
+# Restore the owned fields before the ordinary stage verifiers can adopt stale
+# checkpoints. Recreate from restored launch settings, then normal repair owns
+# resource/gateway convergence. No journal is deleted on an ambiguous state.
+webapp_recovery_rc=0
+lv_webapp_migration recover || webapp_recovery_rc=$?
+if [[ "$webapp_recovery_rc" -eq 20 ]]; then
+  timeout --foreground --kill-after=10s 180s docker compose up -d --pull never --no-build --no-deps --force-recreate hermes || exit 1
+elif [[ "$webapp_recovery_rc" -ne 0 ]]; then
+  exit 1
+fi
 run_stage prepare_config 'Prepare installer-owned configuration' verify_prepare_config stage_prepare_config
 run_uncheckpointed_repair_step repair_runtime_policy 'Reconcile adaptive runtime/RAM policy' repair_runtime_policy_reconcile
 run_uncheckpointed_repair_step repair_storage_maintenance 'Repair age/storage drift and reclaim LatticeVale-owned disposable cache' repair_storage_maintenance
@@ -6937,6 +7760,7 @@ run_stage matrix_profile_cross_signing 'Secure profile-specific Matrix device cr
 run_stage integrations 'Apply and verify Hermes integrations' verify_integrations stage_integrations
 run_stage reconcile 'Reconcile and health-check the complete Docker stack' verify_reconcile stage_reconcile
 run_stage kanban_gateway 'Initialize Kanban and reload the Hermes gateway' verify_kanban_gateway stage_kanban_gateway
+stage_webapp_migration
 run_stage finalize 'Write final installer metadata' verify_finalize stage_finalize
 if ! verify_adaptive_runtime_policy; then
   CURRENT_STAGE=repair_runtime_policy
