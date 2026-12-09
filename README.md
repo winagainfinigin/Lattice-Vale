@@ -1,10 +1,12 @@
-# LatticeVale v14.7.1
+# LatticeVale v14.7.2
 
-## What’s new in 14.7.1
+## What’s new in 14.7.2
 
-This is a consolidation release of the 14.7.0 tag and subsequent same-version
-corrections already in GitHub main. Version, release packaging, CI, tests and
-documentation are updated; there is no new runtime behavior or schema migration.
+14.7.2 adds independent maintenance for the official catalog Honcho plugin used
+by installer-managed local Honcho profiles. Options 1 and 6 check approved catalog
+updates, preserve explicit user pins and consent gates, and report deferred work.
+The 14.7.1 database, Webapp and resource-recovery corrections are inherited.
+No install-options or resource-policy schema migration is required.
 
 - Resource delegation and diagnostics: independent CPU/RAM idleness, bounded fair CPU
   borrowing, cgroup-aware RAM safety, and `./manage.sh resources --explain` / `--json`.
@@ -13,15 +15,15 @@ documentation are updated; there is no new runtime behavior or schema migration.
   with model-download egress.
 - Option 1 repair: current source staging, exact Hermes s6 registration recovery,
   verified replacement journals, metric-specific CPU/RAM donation checks, and preserved
-  user data, credentials and overrides. Further replacement during a pending recovery
-  remains a known unresolved condition; this release does not change recovery logic.
+  user data, credentials and overrides. Subsequent canonical replacements during pending recovery use the inherited
+  14.7.1 recovery correction.
 - Release tooling: tag/version guard, manifest-built release archives, full tracked
   Bash/Python syntax coverage, and fail-fast fixture prerequisite checks.
 
 See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md),
 [release identity](docs/RELEASE.md), [resource policy](docs/RESOURCE-POLICY.md) and
 [security](docs/SECURITY.md). **Windows/WSL/Docker/DirectML behavior is not live-qualified
-by this consolidation.** A changed-files ZIP is a source-tree overlay, never a live WSL patch.
+by this source candidate.** A changed-files ZIP is a source-tree overlay, never a live WSL patch.
 
 ## Current documentation and historical compatibility
 
@@ -33,9 +35,9 @@ Read-only diagnosis includes `./manage.sh repair --plan`; the secret-free
 `resource-policy-report.txt` records derived resource budgets. Derivation proceeds
 **options → hardware → backend capability/health → resource policy → generated runtime configuration**.
 
-For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.1 installer source release and choose **Resume / repair installation**.
+For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.2 installer source release and choose **Resume / repair installation**.
 Changed-files ZIPs are **source-tree overlays**; never extract it directly into a live `~/hermes-stack`.
-Historical hotfix archives are **not a v14.7.1 installation requirement**.
+Historical hotfix archives are **not a v14.7.2 installation requirement**.
 The v14.6.2 upstream-availability check runs **without an elapsed-day gate**;
 a **bundle-version change by itself** does not trigger an unrelated managed software refresh.
 
@@ -43,7 +45,7 @@ a **bundle-version change by itself** does not trigger an unrelated managed soft
 
 The v14.6.2 bootstrap staging correction, v14.6.6 CPU/RAM demand scheduler,
 v14.6.7/8 transaction/rebind protections and v14.6.9 memory-pressure safeguards
-are inherited by v14.7.1. Their individual patch instructions belong in
+are inherited by v14.7.2. Their individual patch instructions belong in
 [CHANGELOG.md](docs/CHANGELOG.md), not this current-release guide.
 
 The earlier **Ubuntu Pro integration removed** policy does not uninstall an
@@ -73,7 +75,8 @@ policy v13 and the inherited 14.7.0 controller remain authoritative today.
 | **v14.6.8** | Release | Verified CPU/RAM replacement recovery |
 | **v14.6.9** | Release | Pressure telemetry and historical RAM cap regression |
 | **v14.7.0** | Historical | Original release and subsequent corrections |
-| **v14.7.1** | Current | Consolidation of 14.7.0 source, packaging, documentation and CI |
+| **v14.7.2** | Current source candidate | Managed plugin maintenance and preserved 14.7.1 corrections |
+| v14.7.1 | Historical | Consolidation and subsequent recovery/database/Webapp corrections |
 
 ## What LatticeVale manages
 

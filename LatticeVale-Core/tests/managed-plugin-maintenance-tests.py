@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Isolated tests of the real host helper and its embedded Hermes worker.
+No Docker daemon, plugin network, credentials, or runtime install is required.
+"""
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, patch
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+path = ROOT / 'stack/managed-plugins.py'
+spec = importlib.util.spec_from_file_location('lv_managed_plugins', path)
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+worker = types.ModuleType('lv_managed_plugins_worker')
+exec(compile(host.WORKER, 'managed_plugin_worker', 'exec'), worker.__dict__)
+OLD = '7dd3702933d5' + 'a' * 28
+NEW = 'b36280b3f83aa12b53b81b04dd66c95a4e7a2143'
+OFFICIAL = 'https://github.com/plastic-labs/honcho'
+
+
+def response(status, changed=False, reason='test'):
+    return dict(status=status, changed=changed, reason=reason)
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.target = self.home / 'plugins/honcho'
+        self.target.mkdir(parents=True)
+        self.metadata = self.target.parent / '.install-metadata.json'
+        self.cfg = {'memory': {'provider': 'honcho'}, 'plugins': {'disabled': []}}
+        self.hc = {'baseUrl': 'http://honcho-api:8000', 'hosts': {'hermes': {'enabled': True}}}
+        self.record = {'pinned': True, 'revision': OLD, 'source': OFFICIAL + '#hermes-plugin-honcho',
+                       'catalog': {'name': 'honcho', 'repo': OFFICIAL, 'pin': OLD, 'sha': OLD}}
+        self.save()
+        self.cache = self.home / 'catalog-cache.json'
+        self.entry = types.SimpleNamespace(repo=OFFICIAL, subdir='hermes-plugin-honcho', sha=NEW, requires_hermes='')
+        self.calls = []
+        def fresh(*, force):
+            self.assertTrue(force)
+            self.cache.write_text('{}')
+            return {'entries': []}
+        def update(name, *, accept_capabilities, force, unattended):
+            self.calls.append((name, accept_capabilities, force, unattended))
+            if self.result.get('ok') and self.publish:
+                self.record['revision'] = NEW
+                self.record['catalog'].update(sha=NEW, pin=NEW)
+                self.save()
+            return self.result
+        self.result = {'ok': True, 'sha': NEW, 'unchanged': False, 'gateway_reloaded': True, 'activation': {'name': 'honcho', 'key': 'honcho', 'activated_now': {}, 'deferred': {}}}
+        self.publish = True
+        cli = types.ModuleType('hermes_cli')
+        catalog = types.ModuleType('hermes_cli.plugin_catalog')
+        catalog._live_cache_path = lambda: self.cache
+        catalog.fetch_live_catalog = fresh
+        catalog.get_live_catalog_entry = lambda name: self.entry
+        catalog.find_removed = lambda name: None
+        cli.plugin_catalog = catalog
+        const = types.ModuleType('hermes_constants'); const.get_hermes_home = lambda: self.home
+        manifest = types.ModuleType('hermes_cli.plugins_manifest'); manifest.requires_hermes_error = lambda _: None
+        auto = types.ModuleType('hermes_cli.plugins_auto_update'); auto.plugin_update_lock = lambda _: contextlib.nullcontext()
+        upd = types.ModuleType('hermes_cli.plugins_cmd_update'); upd.dashboard_update_user_plugin = update
+        self.catalog, self.manifest, self.upd = catalog, manifest, upd
+        self.modules = patch.dict(sys.modules, {'hermes_yaml': yaml, 'hermes_cli': cli, 'hermes_cli.plugin_catalog': catalog,
+            'hermes_constants': const, 'hermes_cli.plugins_manifest': manifest,
+            'hermes_cli.plugins_auto_update': auto, 'hermes_cli.plugins_cmd_update': upd})
+        self.modules.start(); self.addCleanup(self.modules.stop)
+
+    def save(self):
+        (self.home/'config.yaml').write_text(yaml.safe_dump(self.cfg))
+        (self.home/'honcho.json').write_text(json.dumps(self.hc))
+        self.metadata.write_text(json.dumps({'honcho': self.record, 'unrelated': {'revision': 'user-plugin'}}))
+
+    def test_audited_update_available(self):
+        self.assertEqual(worker.maintain(self.home, 'default', False)['status'], 'available')
+        self.assertEqual(self.calls, [])
+
+    def test_current_pin_no_mutation(self):
+        self.entry.sha = OLD
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'current')
+        self.assertEqual(self.calls, [])
+
+    def test_targeted_update_uses_unattended_transaction(self):
+        r = worker.maintain(self.home, 'default', True)
+        self.assertEqual(r['status'], 'updated'); self.assertTrue(r['changed'])
+        self.assertEqual(self.calls, [('honcho', False, False, True)])
+        self.assertEqual(json.loads(self.metadata.read_text())['unrelated'], {'revision':'user-plugin'})
+        self.assertEqual(worker.decision(self.home, 'default')[2][1], NEW)
+
+    def test_explicit_ref_hold(self):
+        self.record['catalog']['pin'] = ''; self.save()
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+        self.assertFalse(self.calls)
+
+    def test_disabled(self):
+        self.cfg['plugins']['disabled'] = ['honcho']; self.save()
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+        self.assertFalse(self.calls)
+
+    def test_custom_source(self):
+        self.record['source'] = 'https://github.com/user/custom#hermes-plugin-honcho'; self.save()
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+
+    def test_wrong_subdir(self):
+        self.record['source'] = OFFICIAL + '#user-other'; self.save()
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+
+    def test_custom_endpoint(self):
+        self.hc['baseUrl'] = 'https://custom.example'; self.save()
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+
+    def test_other_provider(self):
+        self.cfg['memory']['provider'] = 'custom'; self.save()
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+
+    def test_missing_plugin(self):
+        self.target.rmdir()
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'deferred')
+        self.assertFalse(self.calls)
+
+    def test_manual_plugin(self):
+        self.metadata.unlink()
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+
+    def test_linked_plugin_preserved(self):
+        self.target.rmdir(); other=self.home/'custom'; other.mkdir(); self.target.symlink_to(other, target_is_directory=True)
+        self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+
+    def test_profile_specific_host(self):
+        self.hc['hosts'] = {'hermes.assistant': {'enabled': True}}; self.save()
+        self.assertEqual(worker.maintain(self.home, 'assistant', False)['status'], 'available')
+        self.assertEqual(worker.maintain(self.home, 'default', False)['status'], 'preserved')
+
+    def test_stale_catalog_not_current(self):
+        self.cache.write_text('{}')
+        self.catalog.fetch_live_catalog=lambda **_: {'entries': []}
+        with self.assertRaises(worker.Deferred): worker.maintain(self.home, 'default', False)
+        self.assertFalse(self.calls)
+
+    def test_incompatible(self):
+        self.entry.requires_hermes='>=999'
+        self.manifest.requires_hermes_error=lambda _: 'incompatible'
+        with self.assertRaises(worker.Deferred): worker.maintain(self.home, 'default', True)
+        self.assertFalse(self.calls)
+
+    def test_catalog_source_changed(self):
+        self.entry.repo='https://github.com/user/untrusted'
+        with self.assertRaises(worker.Deferred): worker.maintain(self.home, 'default', True)
+        self.assertFalse(self.calls)
+
+    def test_removed_catalog_entry(self):
+        self.catalog.find_removed=lambda _: True
+        with self.assertRaises(worker.Deferred): worker.maintain(self.home, 'default', True)
+
+    def test_consent_and_scan_refusal(self):
+        for field in ('consent_required','scan_blocked','held'):
+            self.result={'ok': False, field:True}; self.publish=False
+            r=worker.maintain(self.home,'default',True)
+            self.assertEqual(r['status'],'deferred'); self.assertFalse(r['changed'])
+            self.assertEqual(self.record['revision'],OLD)
+
+    def test_unknown_transaction_signature(self):
+        self.upd.dashboard_update_user_plugin = lambda name: None
+        with self.assertRaises(worker.Deferred): worker.maintain(self.home,'default',True)
+        self.assertFalse(self.calls)
+
+    def test_publication_verification_required(self):
+        self.publish=False
+        r=worker.maintain(self.home,'default',True)
+        self.assertEqual(r['status'],'deferred'); self.assertTrue(r['changed'])
+
+    def test_empty_activation_is_unverified(self):
+        self.result['activation'] = None
+        r = worker.maintain(self.home, 'default', True)
+        self.assertEqual(r['status'], 'deferred'); self.assertTrue(r['changed'])
+
+    def test_activation_unverified(self):
+        self.result['gateway_reloaded']=False
+        r=worker.maintain(self.home,'default',True)
+        self.assertEqual(r['status'],'deferred'); self.assertTrue(r['changed'])
+
+
+class HostTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name); (self.root/'data/latticevale').mkdir(parents=True)
+        self.names=[('default','/opt/data'),('assistant','/opt/data/profiles/assistant')]
+        self.container='a'*64
+        mocks={'safe_stack': Mock(return_value=(self.root,{'honcho':True})),
+               'profiles':Mock(return_value=self.names), 'container':Mock(return_value=self.container),
+               'honcho_runtime_observation':Mock(return_value='CURRENT - test')}
+        self.patcher=patch.multiple(host,**mocks);self.patcher.start();self.addCleanup(self.patcher.stop)
+
+    def run_maintenance(self, mode, results):
+        with patch.object(host,'worker',side_effect=results) as probe, contextlib.redirect_stdout(io.StringIO()):
+            code=host.maintain_stack(self.root,mode)
+        return code, probe.call_args_list
+
+    def test_two_profiles_and_no_unrelated_update(self):
+        code,calls=self.run_maintenance('apply',[response('available'),response('updated',True),response('current')])
+        self.assertEqual(code,4)
+        self.assertEqual([(c.args[2],c.args[4]) for c in calls],[('default','check'),('default','apply'),('assistant','check')])
+        self.assertFalse(host.read_pending(self.root))
+
+    def test_check_mode_never_applies(self):
+        code,calls=self.run_maintenance('check',[response('available'),response('deferred')])
+        self.assertEqual(code,2); self.assertTrue(all(c.args[4]=='check' for c in calls)); self.assertFalse(host.read_pending(self.root))
+
+    def test_idempotent_current(self):
+        code,calls=self.run_maintenance('apply',[response('current'),response('current')])
+        self.assertEqual(code,0); self.assertEqual(len(calls),2); self.assertFalse(host.read_pending(self.root))
+
+    def test_interruption_retains_activation_journal(self):
+        code,_=self.run_maintenance('apply',[response('available'),subprocess.TimeoutExpired('docker',10),response('current')])
+        self.assertEqual(code,3); self.assertEqual(host.read_pending(self.root),{'default'})
+        code,_=self.run_maintenance('apply',[response('current'),response('current')])
+        self.assertEqual(code,3)
+        self.assertEqual(host.maintain_stack(self.root,'clear-activation'),0)
+        self.assertFalse(host.read_pending(self.root))
+
+    def test_consent_refusal_does_not_schedule_restart(self):
+        code,_=self.run_maintenance('apply',[response('available'),response('deferred',reason='capability review required'),response('current')])
+        self.assertEqual(code,2); self.assertFalse(host.read_pending(self.root))
+
+    def test_activation_failure_retains_journal(self):
+        code,_=self.run_maintenance('apply',[response('available'),response('deferred',True),response('current')])
+        self.assertEqual(code,3); self.assertEqual(host.read_pending(self.root),{'default'})
+
+    def test_not_selected(self):
+        host.safe_stack.return_value=(self.root,{'honcho':False})
+        code,calls=self.run_maintenance('apply',[])
+        self.assertEqual(code,0);self.assertEqual(calls,[])
+
+    def test_runtime_mismatch_does_not_change_plugin_scope(self):
+        host.honcho_runtime_observation.return_value='UNVERIFIED - mismatch'
+        code,calls=self.run_maintenance('apply',[response('available'),response('updated',True),response('current')])
+        self.assertEqual(code,5);self.assertEqual(len(calls),3)
+
+
+class RuntimeObservationTests(unittest.TestCase):
+    def test_mutable_tag_mismatch_is_not_an_update_order(self):
+        root=Path('/tmp/example-stack')
+        model={'name':'hermesstack','services':{'honcho-api':{'image':'hermes-honcho:local'},'honcho-deriver':{'image':'hermes-honcho:local'}}}
+        def c(name):
+            return {'Image':'sha256:'+'a'*64,'State':{'Running':True},'Config':{'Labels':{
+                'com.docker.compose.project':'hermesstack','com.docker.compose.service':name,'com.docker.compose.project.working_dir':str(root)}}}
+        def proc(s):return subprocess.CompletedProcess([],0,s,'')
+        with patch.object(host,'docker',side_effect=[proc(json.dumps(model)),proc('sha256:'+'b'*64),proc(json.dumps([c('honcho-api'),c('honcho-deriver')]))]) as d:
+            # HostTests mocks are scoped; call the real function.
+            result=host.honcho_runtime_observation(root)
+        self.assertTrue(result.startswith('UNVERIFIED'));self.assertIn('no automatic replacement',result)
+        self.assertEqual(len(d.call_args_list),3)
+        self.assertTrue(all(x.args[0][0] in ('compose','image','container') for x in d.call_args_list))
+
+    def test_script_wiring_and_independent_scope(self):
+        ps=(ROOT/'Install-LatticeVale.ps1').read_text()
+        block=ps.split('# Catalog plugins are an independent maintenance scope.',1)[1].split('$skipUbuntuAptRefresh = $false',1)[0]
+        self.assertIn("'check', '--stack'",block)
+        self.assertNotIn('$forceManagedUpdate = $true',block)
+        self.assertNotIn('$refreshPrerequisitesOnly = $true',block)
+        sh=(ROOT/'stack/configure-stack.sh').read_text()
+        self.assertIn('run_uncheckpointed_repair_step repair_managed_plugins',sh)
+        self.assertIn('resume|update)',sh)
+        self.assertIn('managed-plugins.py', (ROOT/'linux/bootstrap.sh').read_text())
+
+if __name__=='__main__':
+    unittest.main(verbosity=2)

@@ -7607,6 +7607,39 @@ stage_webapp_migration() {
   return 1
 }
 
+repair_managed_plugins() {
+  repair_maintenance_enabled || return 0
+  case "$(opt_text installerMode)" in
+    resume|update) ;;
+    *) return 0 ;;
+  esac
+  [[ "$(opt_bool honcho)" == true ]] || return 0
+  local plugin_rc=0
+  python3 -B ./managed-plugins.py apply --stack "$PWD" || plugin_rc=$?
+  case "$plugin_rc" in
+    0) return 0 ;;
+    2)
+      echo 'WARNING: Some managed plugin maintenance is deferred or unverified. User holds, consent gates, and unrelated plugins are preserved; a later Resume / repair retries.' >&2
+      return 0 ;;
+    3)
+      echo 'Managed plugin activation is pending; reconverging managed gateways through the normal verified lifecycle.'
+      stage_kanban_gateway || return 1
+      verify_reconcile || return 1
+      verify_kanban_gateway || return 1
+      python3 -B ./managed-plugins.py clear-activation --stack "$PWD" || return 1
+      echo 'Managed gateway lifecycle verified; review any deferred plugin messages above. Existing chat activation is not asserted.'
+      return 0 ;;
+    4|5)
+      # A successful upstream transaction already requested targeted activation;
+      # do not restart or recreate containers merely because a pin changed.
+      [[ "$plugin_rc" -ne 5 ]] || echo 'WARNING: Other managed plugin checks remain deferred.' >&2
+      verify_reconcile || return 1
+      verify_kanban_gateway || return 1
+      return 0 ;;
+    *) echo 'WARNING: Managed plugin maintenance did not return a recognized result.' >&2; return 0 ;;
+  esac
+}
+
 stage_finalize() {
 cat > .install-info <<EOF_INFO
 DASHBOARD=$(opt_bool dashboard)
@@ -7761,6 +7794,7 @@ run_stage integrations 'Apply and verify Hermes integrations' verify_integration
 run_stage reconcile 'Reconcile and health-check the complete Docker stack' verify_reconcile stage_reconcile
 run_stage kanban_gateway 'Initialize Kanban and reload the Hermes gateway' verify_kanban_gateway stage_kanban_gateway
 stage_webapp_migration
+run_uncheckpointed_repair_step repair_managed_plugins 'Check and maintain LatticeVale-managed Hermes plugins' repair_managed_plugins
 run_stage finalize 'Write final installer metadata' verify_finalize stage_finalize
 if ! verify_adaptive_runtime_policy; then
   CURRENT_STAGE=repair_runtime_policy

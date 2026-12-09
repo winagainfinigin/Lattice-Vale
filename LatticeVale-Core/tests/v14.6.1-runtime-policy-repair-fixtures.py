@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 version = (ROOT / 'VERSION.txt').read_text(encoding='ascii').strip()
-assert version in {'14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1'}, version
+assert version in {'14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2'}, version
 sys.path.insert(0, str(ROOT / 'stack'))
 from latticevale_arch import (  # noqa:E402
     directml_context_recommendation,
@@ -38,7 +38,7 @@ readme = (REPO / 'README.md').read_text(encoding='utf-8')
 # options -> hardware -> backend -> policy -> generated runtime configuration.
 assert 'options → hardware → backend capability/health → resource policy → generated runtime configuration' in readme
 assert 'Resume / repair installation' in readme
-if version in {'14.7.0', '14.7.1'}:
+if version in {'14.7.0', '14.7.1','14.7.2'}:
     assert 'Changed-files ZIPs are **source-tree overlays**' in readme
     assert 'never extract it directly into a live `~/hermes-stack`' in readme
 else:

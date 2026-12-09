@@ -1,4 +1,4 @@
-# LatticeVale 14.7.1 consolidation verification and scope
+# LatticeVale 14.7.2 maintenance verification and scope
 
 The inherited v14.7.0 changes described in [the development review](DEVELOPMENT-14.7.0-REVIEW.md) require the normal **154-fixture** contract, both resume simulations, full static audit, source-manifest regeneration with `tools/New-SourceManifest.ps1`, `installer/verify-release.ps1`, a clean GitHub Actions run, and Windows PowerShell 5.1/7 parsing. Linux fixture success does not prove DirectML GPU behavior, Hermes retry handling, backup restoration, Docker database version interoperability, or actual Windows/WSL end-to-end behavior. Do not claim completion of those gates without their output. Tests for the function index, read-only restore, preflight backup space, qualification failure reports, and DirectML HTTP behavior use executable/mocked behavior rather than grepping newly inserted source text.
 
@@ -113,10 +113,14 @@ are not an end-to-end performance result.
 The current 154 deterministic fixtures run across six shards; the 151-fixture statement applied to the historical 14.6.x suite. The RAM-policy fixture substitutes a synthetic MemTotal only in a disposable source copy; it separately checks that insufficient RAM still fails closed. `state-audit.py` tests recorded floating-image digests offline. The Linux regression/mocked resume jobs do not prove Windows PowerShell parsing, actual WSL2 lifecycle, real Docker resource behavior, native Windows applications, Element/Adlice false-positive status, or destructive uninstaller safety. Avoid modifying high-impact PowerShell uninstall/backup/firewall logic until Windows 5.1/7 mocked behavioral tests and live qualification are available.
 
 
-## 14.7.1 current preflight
+## 14.7.2 current preflight
 
 Run `python tests/run-regressions.py` from `LatticeVale-Core` with PyYAML and the required Linux utilities (including jq). The runner checks its external prerequisites before fixture execution. CI checks every tracked `.py` and `.sh` file individually. The current suite is 154 fixtures across the six existing shards; both resume simulations and the official Windows manifest and parsing gates remain mandatory.
 
 ## Upstream maintenance candidate qualification
 
 `python LatticeVale-Core/tests/upstream-maintenance-tests.py` exercises the actual embedded Python entry points with mocked Docker/PostgreSQL and temporary files. The existing repair-maintenance fixture invokes it, so the historical 154-fixture program count is unchanged. It is not a substitute for PostgreSQL SQL execution, backup restore tests, live Webapp login and renderer checks, Windows bridge/Tailscale tests, or a complete Windows/WSL installer qualification. Test both initial legacy-to-Webapp conversion and interruption before/after each persisted change on a disposable stack. Include custom ports, dashboard disabled, profile listeners, unsupported images and database schema constructs that must defer.
+
+### Managed plugin maintenance
+
+`python LatticeVale-Core/tests/managed-plugin-maintenance-tests.py` runs mock worker and host transactions, also invoked by the repair-maintenance fixture. Test a stopped and running 14.7.1 stack, repeated Option 1, Option 6, arbitrary managed profiles, disabled and held plugins, unavailable catalog, expanded capability consent, interrupted updates, and post-update gateway and Honcho memory behavior on a disposable stack. The 154-program fixture count is unchanged.

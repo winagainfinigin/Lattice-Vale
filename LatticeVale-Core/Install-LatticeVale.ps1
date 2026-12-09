@@ -3219,6 +3219,12 @@ function Get-LatticeValeRepairOriginInfo(
     # expensive managed software refresh. Older releases keep universal repair.
     $maintenanceUpgrade = ($BundleVersion -eq '14.6.8' -and $optionVersion -in @('14.6.5','14.6.6','14.6.7') -and
         ($stateVersion -eq '' -or $stateVersion -eq $optionVersion) -and $optionSchema -eq $CurrentSchema)
+    # 14.7.2 adds independent plugin maintenance, not a schema or architecture migration.
+    # Still require consistent metadata and all ordinary live verification.
+    if ($BundleVersion -eq '14.7.2' -and $optionVersion -eq '14.7.1' -and
+        ($stateVersion -eq '' -or $stateVersion -eq $optionVersion) -and $optionSchema -eq $CurrentSchema) {
+        $maintenanceUpgrade = $true
+    }
     $needsMigration = ($versionMismatch -and -not $maintenanceUpgrade) -or $schemaMismatch -or $metadataMismatch
 
     $origin = if (-not [string]::IsNullOrWhiteSpace($optionVersion)) { $optionVersion } elseif (-not [string]::IsNullOrWhiteSpace($stateVersion)) { $stateVersion } else { 'legacy/unknown' }
@@ -7596,6 +7602,7 @@ $requiredBundleFiles = @(
     'stack\gateway-park-policy.py',
     'stack\manage.sh',
     'stack\managed-upstreams.py',
+    'stack\managed-plugins.py',
     'stack\resource-burst-controller.py',
     'stack\state-audit.py',
     'stack\latticevale_readonly.py',
@@ -9257,13 +9264,24 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
         $options['forceManagedUpdate'] = $true
         Write-Info 'At least one newer/missing managed component was detected. Running the existing compatibility-bounded controlled update and repair; explicit overrides are preserved.'
     } elseif ($updateVerdict -eq 'none') {
-        Write-Info 'All checked installer-managed software is current; proceeding with local-first repair without pulling/rebuilding unchanged components.'
+        Write-Info 'All checked managed packages, images and server sources are current; proceeding with local-first repair without pulling/rebuilding unchanged components.'
     } else {
         Write-Warning 'At least one update source could not be verified. Option 1 will preserve the existing stack and use local-first repair; Option 6 remains available for an explicit forced refresh.'
         if (-not $updateCheck.Success) {
             $detail = Get-SafeDiagnosticExcerpt $updateCheck.Text 480
             if ($detail) { Write-Warning "Managed-update checker diagnostic: $detail" }
         }
+    }
+    # Catalog plugins are an independent maintenance scope. An available plugin
+    # update alone must not set forceManagedUpdate or refreshPrerequisitesOnly.
+    $pluginCheckFile = Join-Path $PSScriptRoot 'stack\managed-plugins.py'
+    Write-Step 'Checking LatticeVale-managed Hermes plugins independently'
+    $pluginCheck = Invoke-NativeProcessCapture 'wsl.exe' @('-d', $DistroName, '-u', 'root', '--', 'python3', '-', 'check', '--stack', $stackLinuxPath) 300 $pluginCheckFile
+    foreach ($line in @(([string]$pluginCheck.StdOut) -split "`n")) {
+        if ($line -match '^Managed (plugin |Honcho runtime:)') { Write-Info $line.Trim() }
+    }
+    if (-not $pluginCheck.Success) {
+        Write-Warning 'Managed plugin availability is not fully verified; Linux repair will retry after the gateway is running. No unrelated package/image refresh is forced.'
     }
 }
 $skipUbuntuAptRefresh = $false
@@ -9473,7 +9491,7 @@ if (-not $mkdirProbe.Success) {
 try {
     Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'compatibility.conf') "$stageLinux/compatibility.conf" '0600'
     Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'linux\bootstrap.sh') "$stageLinux/linux/bootstrap.sh" '0600'
-    foreach ($file in @('compose.yaml','Dockerfile.qmd','configure-stack.sh','gateway-multiplex-verify.py','gateway-park-policy.py','manage.sh','managed-upstreams.py','state-audit.py','latticevale_readonly.py','latticevale_arch.py','hardware-capabilities.py','backend-capabilities.py','runtime-policy.py','resource-burst-controller.py','diagnostics.py','repair-plan.py','audit-free.py','checkpoint-metadata.json','qmd-index-cycle.sh','native-ollama-relay.py','native-ollama-relay.sh','directml-gateway.py','directml-gateway.sh','directml-requirements.txt')) {
+    foreach ($file in @('compose.yaml','Dockerfile.qmd','configure-stack.sh','gateway-multiplex-verify.py','gateway-park-policy.py','manage.sh','managed-upstreams.py','managed-plugins.py','state-audit.py','latticevale_readonly.py','latticevale_arch.py','hardware-capabilities.py','backend-capabilities.py','runtime-policy.py','resource-burst-controller.py','diagnostics.py','repair-plan.py','audit-free.py','checkpoint-metadata.json','qmd-index-cycle.sh','native-ollama-relay.py','native-ollama-relay.sh','directml-gateway.py','directml-gateway.sh','directml-requirements.txt')) {
         Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot "stack\$file") "$stageLinux/stack/$file" '0600'
     }
     $optionsJson = $options | ConvertTo-Json -Depth 8 -Compress

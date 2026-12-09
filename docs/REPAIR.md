@@ -1,4 +1,4 @@
-# LatticeVale 14.7.1 backup inspection and manual recovery
+# LatticeVale 14.7.2 backup inspection and manual recovery
 
 **Supported in this update:** `LatticeVale-Core/stack/manage.sh restore BACKUP-DIR --plan`. With a backup directory specified, `--plan` is also the default. This command is read-only; **no automatic restore or apply command exists**. It requires the stack's `install-options.json` and `compatibility.conf` to remain readable for compatibility comparison. It refuses missing/unsafe archives, schema mismatch, missing expected metadata and unparseable PostgreSQL dump files. Running `pg_restore --list` requires a locally installed PostgreSQL client. A valid `--plan` is evidence of readable backup components, **not** proof that an application-consistent full restore will succeed.
 
@@ -154,3 +154,7 @@ Resume / repair and Update / repair use the existing database-maintenance stage.
 A successful gateway Webapp migration records `data/latticevale/webapp-migration.json` and private `backups/webapp-migration-*` copies of the original configuration and runtime launch environment. Do not manually remove that journal or share the backup: it contains credentials. The normal Windows shortcuts and published Dashboard ports retain their existing meaning, even though the UI changes. Re-authenticate using the existing credentials; feature parity and remote-device access must be verified separately. A failed migration attempts rollback and verifies the original service. An interrupted rollback remains pending until the installer verifies the restored launcher and normal readiness gates. If rollback does not verify, preserve the journal and report the failure instead of resetting profiles or credentials. Custom Compose overrides or an upstream image without the compatible legacy-to-Webapp path are deferred.
 
 Read-only local verification of a migrated Webapp: `bash ./configure-stack.sh --verify-managed-webapp` from the WSL stack. This does not establish remote browser authentication or full feature parity. The maintenance candidate has not yet been exercised on live PostgreSQL or Docker.
+
+## Managed Hermes plugin updates
+
+Option 1 and Option 6 check the official catalog Honcho plugin for installer-managed profiles using local Honcho. If an update is compatible, unchanged in permissions, and unheld, the upstream transaction may apply it. A deferred message indicates that the installed pin is preserved or activation remains unverified; inspect the Plugins page for approval, a missing plugin, or an upstream compatibility hold. No global plugin auto-update setting is changed. User-installed plugins and arbitrary sources are not managed.

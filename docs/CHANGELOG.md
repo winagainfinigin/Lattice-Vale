@@ -1,5 +1,13 @@
 # Changelog
 
+## 14.7.2 managed plugin maintenance (2026-12-08)
+
+- Options 1 and 6 maintain the official catalog Honcho plugin for selected, installer-managed local Honcho profiles. The check is independent of server/package/image refresh. Upstream compatibility, explicit holds, security scans and expanded-capability review are respected.
+- Existing user overrides, non-managed plugins and manually generated LatticeVale plugins remain outside the catalog updater. Ambiguous ownership, missing plugin, unavailable catalog or refused approval is reported as deferred, not current. The upstream bundled-to-catalog migration remains Hermes-owned.
+- Retain the 14.7.1 resource controller and the database/Webapp corrections; options schema 24 and policy schema 13 remain unchanged. A consistent 14.7.1 installation can receive 14.7.2 without a version-only forced refresh.
+- Honcho server tag/container divergence is reported separately; a mutable local image tag is not sufficient evidence to replace a healthy container.
+- Source baseline `45152f09d1e9a772c043eecbc20f86eb416a4b36`. This is a source overlay, not a claim of completed live Windows/WSL qualification.
+
 ## 14.7.1 consolidated corrections (2026-12-08)
 
 The original consolidation packaged the tagged 14.7.0 release and later changes present in

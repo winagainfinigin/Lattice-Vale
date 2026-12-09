@@ -1,4 +1,10 @@
-## v14.7.1 release
+## v14.7.2 release candidate
+
+Apply this changed-files-only overlay to exact 14.7.1 main commit `45152f09d1e9a772c043eecbc20f86eb416a4b36`. The 14.7.1 Actions package (archive SHA-256 `4a65c05db307d31c053832f92d6e25526eb9b3c9d12b0cc6eaeb4865f7e13f00`) supplies the manifest-scoped baseline. Verify the current source manifest before running Option 1. Never move an existing tag; publish 14.7.2 only after qualification. The options and runtime policy schemas remain 24 and 13. See [CHANGELOG.md](CHANGELOG.md) and [PATCH-NOTES.md](PATCH-NOTES.md).
+
+> **v14.7.2 current release:** source candidate; the 154-fixture suite includes managed-plugin behavior tests through the repair-maintenance fixture. Windows PowerShell and live qualification remain separate gates.
+
+## Historical v14.7.1 release
 
 Release ZIPs are built from the exact version tag using `tools/Build-LatticeVale-Release.ps1`. The builder stages only files listed in `installer/SOURCE-SHA256SUMS.txt`, verifies the staged source, enforces the single `Lattice-Vale/` archive root, and rejects `.git`, bytecode, path escapes, and unmanifested files. It emits the ZIP, a SHA-256 sidecar, and a provenance record containing the source commit and archive hash. The release workflow uploads those artifacts for a matching semver tag; tag `14.7.1` must match this qualified tree.
 
@@ -47,7 +53,7 @@ Install-options schema 24 and runtime-policy schema 13 remain compatible. Hosted
 > rollback, DirectML re-admission, repair restoration, and user overrides.
 > Windows/WSL live load testing remains separately required.
 
-> **v14.7.1 current release:** `VERSION.txt` is 14.7.1. Canonical installer-options schema is **24**, runtime-policy schema remains **13**, and managed-refresh revision remains **5**. Schema-23 install options remain readable and migrate to schema 24 without introducing a user-facing Matrix relay-limit setting; interim schema-24 relay-limit data is tolerated but ignored.
+> **v14.7.1 historical release:** `VERSION.txt` is 14.7.1. Canonical installer-options schema is **24**, runtime-policy schema remains **13**, and managed-refresh revision remains **5**. Schema-23 install options remain readable and migrate to schema 24 without introducing a user-facing Matrix relay-limit setting; interim schema-24 relay-limit data is tolerated but ignored.
 
 > **v14.6.6 update policy:** Existing-install Option 1 checks current supported Ubuntu/Docker package candidates, installer-owned Docker image registry digests, the QMD npm release, and the official Honcho stable tag on every run, without a 30-day delay. It performs the existing compatibility-bounded managed refresh only when an update/missing managed component is established; otherwise it uses the local-first recovery path. Remote errors are reported as unverified and do not trigger a speculative refresh. Option 6 remains the explicit forced refresh. Selected user overrides, database major limits, native Windows Ollama ownership, and persistent state remain preserved. The deprecated `MANAGED_REPAIR_REFRESH_DAYS` value is retained for older metadata compatibility but is not a refresh trigger.
 

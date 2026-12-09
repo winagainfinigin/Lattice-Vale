@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic, sharded LatticeVale regression-suite runner.
 
-The release contract is intentionally explicit: v14.7.1 release ships 154 deterministic
+The release contract is intentionally explicit: v14.7.2 release ships 154 deterministic
 *-fixtures.py programs.  The suite can be run as six bounded shards to avoid CI or
 wrapper time ceilings, while invoking this file without --shard still executes all
 shards and reports one authoritative 154/154 result.
