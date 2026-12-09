@@ -139,7 +139,7 @@ b9a738a32b9adb345e4895d275fe2cf6c9111944e3ea596db8d3795a6454d1d5  LatticeVale-Co
 1d8b973be606a9fc01b3f1760fe16a6d754477cebcce1da8260c253d52bbd5ab  LatticeVale-Core/tests/v14.1.3-profile-matrix-obsidian-fixtures.py
 1c575d20dc7979a162f2d0edfce129ffd482f75b5c209dcc5d48fe844614e57f  LatticeVale-Core/tests/v14.1.3-public-release-fixtures.py
 878f2f6753d6370ac9d6442a9bec3ff8b15d196b8522997827f492f6dbaf17bc  LatticeVale-Core/tests/v14.1.3-windows-shortcuts-fixtures.py
-9827f1c313aa8079cbd9829f957cfefc00c7688d0c74b1bcffebd3371e7b9359  LatticeVale-Core/tests/v14.2.1-hardening-fixtures.py
+9a684c74444d2db7c34a08035b720fc354777d6368a53bd505b9aa736736e3df  LatticeVale-Core/tests/v14.2.1-hardening-fixtures.py
 1b791ab22779d96c5f2c2d0d6f32ed4e3dc99ee58b3a90491cce59f22ba0968e  LatticeVale-Core/tests/v14.3.0-usability-safety-fixtures.py
 f748d50d0984c3e8b50ccc2e8d085cc1d1df046fd7c8997ac54339c8abc39551  LatticeVale-Core/tests/v14.3.1-strictmode-startup-fixtures.py
 ccf17562ac60b24e4cffb3f262d8e3993de26831ca64dbe1c4d6356e46445b04  LatticeVale-Core/tests/v14.3.10-aged-repair-package-refresh-fixtures.py

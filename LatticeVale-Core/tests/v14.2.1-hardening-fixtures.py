@@ -198,6 +198,8 @@ assert 'ollama/ollama:rocm' in upstream_text and 'acceleration == "amd"' in upst
 with tempfile.TemporaryDirectory() as td:
     td=Path(td)
     shutil.copy2(upstream_helper, td/'managed-upstreams.py')
+    # Stage the shared image-identity dependency beside the entry point.
+    shutil.copy2(upstream_helper.with_name('latticevale_image_identity.py'), td/'latticevale_image_identity.py')
     (td/'install-options.json').write_text('{"honcho":false}\n')
     (td/'.env').write_text(
         'OLLAMA_IMAGE=example/ollama:custom\n'
@@ -211,6 +213,8 @@ with tempfile.TemporaryDirectory() as td:
 with tempfile.TemporaryDirectory() as td:
     td=Path(td)
     shutil.copy2(upstream_helper, td/'managed-upstreams.py')
+    # Stage the shared image-identity dependency beside the entry point.
+    shutil.copy2(upstream_helper.with_name('latticevale_image_identity.py'), td/'latticevale_image_identity.py')
     (td/'install-options.json').write_text('{"honcho":false}\n')
     (td/'.env').write_text(
         'OLLAMA_IMAGE=ollama/ollama:0.32.14\n'
