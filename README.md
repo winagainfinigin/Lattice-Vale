@@ -4,9 +4,14 @@ LatticeVale services do not need to be running before launching the Windows inst
 
 ## What’s new in 14.7.2
 
-- **Automatic managed plugin maintenance:** Options 1 and 6 independently check the official catalog Honcho plugin for managed local Honcho profiles and apply confirmed eligible updates. User pins and mandatory upstream consent remain protected.
-- **Targeted search-service updates:** Option 1 can update only Valkey/SearXNG when those are the sole confirmed image updates. Other update classes retain the compatibility-bounded refresh path.
-- **Operational visibility:** timestamped Windows installer phase logs, named Linux operation records, and timed audit probes. These logs are structured diagnostics, not full console transcripts.
+- **Automatic managed plugin maintenance:** Options 1 and 6 independently check the official catalog Honcho plugin for managed local Honcho profiles and apply confirmed eligible updates. User pins and mandatory upstream consent remain protected; per-profile activation is assessed separately.
+- **Targeted service updates:** Option 1 can update only Valkey/SearXNG when those are the sole confirmed image updates. Scoped Honcho API/deriver and QMD server/indexer reconciliation verifies managed build provenance, preserves persistent data and avoids replacing already-aligned services.
+- **Runtime and maintenance verification:** audits separate deployed image alignment from service health and upstream availability; the repair planner reports unresolved drift, QMD indexing progress and recorded plugin activation. Routine database maintenance uses observed statistics.
+- **Operational visibility:** timestamped Windows installer phase logs, named Linux operation records, timed audit probes and manifest-based QC source checks. These are structured diagnostics, not full console transcripts.
+
+### Recent major addition: the new Hermes Dashboard (introduced in 14.7.1)
+
+LatticeVale now supports guarded migration from the legacy Dashboard to the **upstream gateway-hosted Hermes Webapp**. On compatible managed installations, the installer verifies the authenticated new interface and served bundle while preserving Dashboard ports, credentials, public URL and Tailscale access configuration. If verification fails, it attempts to restore the original Dashboard. The Webapp includes upstream desktop surfaces for Kanban and multi-agent (Bots/Agents) management; their availability and UI preferences remain upstream/user-owned. The interface may require a new sign-in, and legacy feature parity is not assumed. Unsupported or customized layouts are deferred; native Webapp-only bootstrap is not implemented.
 
 See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md),
 [release identity](docs/RELEASE.md), [resource policy](docs/RESOURCE-POLICY.md) and
@@ -15,30 +20,57 @@ by this source candidate.** A changed-files ZIP is a source-tree overlay, never 
 
 ## Release history — major features and their introduction
 
-Selected milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.2; later releases may change their implementation, defaults, or prerequisites. Routine fixes and maintenance-only releases are omitted. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
+Selected feature-bearing milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.2; later releases may change their implementation, defaults, or prerequisites. Routine bug fixes, documentation-only releases and maintenance-only releases without major capabilities are omitted. Same-version feature overlays are included under their release number. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
 
 | Introduced or expanded in | Major feature improvement |
 | --- | --- |
-| **v14.7.2** | Automatic managed Honcho plugin updates, scoped Valkey/SearXNG image maintenance, structured installer diagnostics. |
-| v14.7.1 | Guarded migration to the upstream gateway-hosted Hermes Webapp; managed PostgreSQL collation maintenance. |
-| v14.7.0 | Reproducible manifest-built release archives, resource decision history (`resources --explain` / `--json`), opt-in live qualification and redacting audit tools. |
-| v14.6.6 | Demand-driven CPU/RAM borrowing between containers within bounded budgets; automatic update-on-availability checks on every Option 1 run. |
-| v14.6.3 | Shared Hermes profile gateway with standalone opt-outs; pre-install backup and APT progress with per-run controls. |
-| v14.6.2 | Latest-supported stable upstream convergence, compatible database/cache major versions and recorded resolved component identities. |
-| v14.6.0 | Canonical hardware/backend-aware architecture, unified adaptive resource budgeting (policy v13), and architecture diagnostics. |
-| v14.5.3 | Optional experimental DirectML local text inference with Ollama fallback and separate Ollama embeddings. |
-| **v14.5.2** | v14.5.2 — cleanup / reclaim disk space maintenance release: isolated Option 7 for safe storage reclamation. |
-| **v14.5.1** | Model- and profile-topology-aware resource admission, adaptive CPU/RAM ceilings, and startup-time hardware reassessment. |
-| v14.5.0 | Read-only repair planning and local/free-path auditing through `manage.sh`. |
-| v14.4.7 / v14.4.8 | Keyless public-page extraction (v14.4.7) and managed Local Browser/Chromium defaults (v14.4.8). |
-| v14.3.38 | Managed Kanban routing/context policy and skill-authoring/recovery guidance. |
-| v14.3.37 | Dedicated controlled software update/repair option (Option 6). |
-| v14.3.5 | Optional Windows-native Ollama backend via a scoped Windows-to-WSL relay. |
-| v14.2.0 | Explicit Ollama CPU/NVIDIA/AMD acceleration choices and adaptive per-service CPU/RAM limits. |
-| v14.0 | Independent Matrix identities and encrypted rooms for named profiles; selectable Obsidian vault and per-install Windows Start/Shutdown shortcuts. |
-| v13.16.6 | Automatic Kanban orchestration policy, configurable worker caps, Windows-local Obsidian/QMD integration and Matrix reaction approvals. |
-| v13.16.0 | Preservation-aware repair maintenance, storage reporting, bounded container logs and database maintenance. |
-| v13.15.0 / v13.13.0 | Standard private Matrix HTTPS and retained cross-signing recovery material (v13.15.0); persistent native Windows Tailscale relay (v13.13.0). |
+| **v14.7.2** | Automatic official Honcho catalog plugin maintenance with profile-level activation checks; scoped Valkey/SearXNG, Honcho and QMD reconciliation; exact build receipts, deployed-image alignment audit, QMD indexing records, structured installer diagnostics and manifest-based QC. |
+| v14.7.1 | **New Dashboard: upstream gateway-hosted Hermes Webapp**, with authenticated migration, preserved ports/credentials/remote routes and guarded rollback; PostgreSQL collation maintenance with validated logical backups; private QMD network and authenticated DirectML gateway. |
+| v14.7.0 | Reproducible manifest-built release archives with commit provenance and checksums; resource decision history (`resources --explain` / `--json`); redacting Hermes/Kanban audit tools and opt-in disposable-stack live qualification. |
+| v14.6.9 | Pressure-aware resource borrowing using cgroup memory-limit events and bounded CPU donation during memory/I/O pressure; later releases refine the burst policy. |
+| v14.6.8 | Recorded registry digests in state audits; generated installer function/danger-zone index; atomic CPU/RAM replacement-budget recovery. |
+| v14.6.7 | Journaled, ownership-checked resource rebalancing recovery after Compose container replacement, with bounded rollback and interrupted-transaction recovery; read-only Windows Element executable/signature audit. |
+| v14.6.6 | Demand-driven CPU/RAM borrowing within conserved budgets, per-container CPU priorities and soft memory reservations; automatic update-on-availability checks on every Option 1 run. |
+| v14.6.5 | Shared/standalone Matrix gateway-aware auditing and preservation of healthy gateways; model-aware QMD server/indexer memory floors. |
+| v14.6.3 | Shared Hermes profile gateway with standalone opt-outs; separate Matrix identity, client URL and Tailscale hostname; preserved matching Serve routes; pre-install backup, APT and cleanup progress with per-run controls. |
+| v14.6.2 | Latest-supported stable upstream convergence for managed applications and Honcho stable tags; compatible database/cache major versions, ABI-bounded DirectML dependencies, official NVIDIA toolkit channel and recorded resolved identities. |
+| v14.6.1 | Direct certificate-validated Tailscale HTTPS checks, Matrix client discovery/login verification and dedicated remote-access diagnostics (installer-time second-device challenge superseded in v14.6.3). |
+| v14.6.0 | Canonical hardware/backend-aware architecture and unified adaptive resource budgeting (policy v13); independent CPU, CUDA, ROCm, Vulkan, DirectML and native Ollama capability classification; GPU opt-out, DirectML fallback policies and read-only architecture diagnostics. |
+| v14.5.46 | DirectML host-RAM admission, bounded supervisor backoff and hardware-aware inference threads. |
+| v14.5.44 | Dedicated DirectML WSL/device preflight, including execution checks for existing managed environments. |
+| v14.5.43 | Universal cumulative Resume / repair for recognized older managed stacks, with verified pre-migration backup and no required intermediate installer releases. |
+| v14.5.42 | Multi-GPU inventory, VRAM-aware context and shared DirectML/Ollama GPU budgets; actual offload verification; fingerprinted resource-policy reports and six-shard regression runner. |
+| v14.5.4 | DirectML VRAM admission, adaptive context reduction, low-memory model loading and safe fallback when the selected model cannot fit. |
+| v14.5.3 | Opt-in experimental DirectML local text inference through a WSL-host OpenAI-compatible gateway, isolated dependencies, bounded inference and idle unload; Ollama text fallback and separate Ollama embeddings. |
+| **v14.5.2** | v14.5.2 — cleanup / reclaim disk space maintenance release: isolated Option 7 for safe storage reclamation, selectable cleanup categories and recovery access below the ordinary repair free-space threshold. |
+| **v14.5.1** | Model- and profile-topology-aware resource admission, adaptive CPU/RAM ceilings (resource policy **v9**), startup-time hardware reassessment, live quota convergence and OOM-aware repair diagnostics. |
+| v14.5.0 | Read-only WSL-native repair planning (`manage.sh plan` / `repair --plan`), local/free-path auditing and checkpoint/override inspection without granting new mutation authority. |
+| v14.4.85 | Bundle-owned pre-update recovery backups with PostgreSQL dumps and quiesced file snapshots; fresh combined Windows/Linux verify-only report; transactional default Matrix identity rebuild preserving secondary profiles. |
+| v14.4.83 | Protected Ollama memory floor; managed Redis/Valkey host-memory prerequisite; canonical public install/uninstall launchers; Ubuntu Pro removed from managed setup choices. |
+| v14.4.81 | Bounded WSL launch recovery with same-distro re-probing and explicitly approved NAT compatibility recovery; no distro/VHDX mutation. |
+| v14.4.8 | Managed Local Browser/Chromium defaults and web extraction timeout, preserving explicit user-selected providers. |
+| v14.4.7 | Keyless public-page extraction alongside SearXNG through a lightweight built-in provider; bounded requests, redirect validation and private-address/SSRF protections. |
+| v14.4.3 | RAM-aware allocator, Synapse cache and PostgreSQL buffer tuning; ownership-aware uninstall preserving shared infrastructure and referenced Windows helpers. |
+| v14.3.42 | Separate dry-run-first clean-host reset utility with explicit destructive confirmations; normal install/repair/uninstall remains separate. |
+| v14.3.41 | Host-owned WSL networking, support for existing NAT/mirrored configurations without automatic global mode changes, and separate opt-in host recovery tooling. |
+| v14.3.38 | Managed Kanban routing and task-context guards, real profile-roster validation, durable artifact guidance and skill-authoring/recovery policy with preserved user approvals. |
+| v14.3.37 | Dedicated controlled software update/repair option (Option 6), backed by recovery backups and ownership-scoped package/image/source refresh; persistent state and custom overrides preserved. |
+| v14.3.35 | Retryable pending secondary Matrix activation during repair/start without blocking otherwise verified stack setup. |
+| v14.3.30 | Unified NAT/mirrored compatibility for native Ollama and Tailscale, dynamic WSL target discovery and topology-aware relay bindings; later releases leave global networking host-owned. |
+| v14.3.21 | First-party safe uninstaller preserving stack data by default, separately confirmed full purge, exact Windows integration ownership checks and optional WSL configuration restoration. |
+| v14.3.9 | Provision-now, activate-later secondary Matrix profiles with explicit `matrix-profile-finish` completion command. |
+| v14.3.5 | Optional Windows-native Ollama backend via a scoped Windows-to-WSL relay; Hermes/Honcho routing without a second managed Ollama instance; selected-distro GPU preflight. |
+| v14.3.4 | Explicit host/system-affecting installation questionnaire, confirmed distro/user selection and user-controlled WSL lifetime and vault choices. |
+| v14.3.0 | Read-only hardware/resource and loaded-model CPU/GPU offload diagnostics, plus configured-image age reporting. |
+| v14.2.0 | Explicit Ollama CPU/NVIDIA/AMD acceleration choices with automatic fallback; adaptive per-service CPU/RAM limits and unified exact source-manifest validation. |
+| v14.1.1 | LatticeVale rebrand with backwards-compatible migration of managed artifacts; exact source-tree verification and multi-distro safety checks. |
+| v14.0 | Independent Matrix identities, encrypted rooms, credentials and supervised gateways for named profiles; credential-safe profile cloning, selectable Obsidian vault, per-install Windows Start/Shutdown shortcuts and source-verified public installer. |
+| v13.16.6 | Automatic Kanban orchestration, configurable worker caps, Windows-local Obsidian/QMD integration, two-hour default indexing and sender-scoped Matrix reaction approvals. |
+| v13.16.0 | Preservation-aware repair maintenance, storage reporting, bounded container logs and normal database maintenance. |
+| v13.15.0 | Standard private Matrix HTTPS on port 443, retained cross-signing recovery material and passive logon relay independent of full stack auto-start. |
+| v13.14.0 | Separate WSL service-instance lifetime and Windows logon auto-start choices, with persistence verification and on-demand stack lifecycle. |
+| v13.13.0 | Persistent native Windows Tailscale TCP relay replacing portproxy; encrypted Matrix rooms from creation and stable bot device identity. |
+| v13 | Version-aware recovery checkpoints, live verification before resuming, targeted QMD diagnostics/index recovery and recovery tied to the existing stack owner. |
 
 ## Current documentation and upgrade compatibility
 
