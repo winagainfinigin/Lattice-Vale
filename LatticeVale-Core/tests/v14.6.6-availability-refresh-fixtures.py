@@ -175,7 +175,22 @@ print('v14.6.6 conditional managed-update fixtures: PASS')
 
 # Real selected-channel check: a matching ROCm digest is current; explicit
 # CPU fallback takes precedence over the requested AMD mode.
-with patch.object(mod,'command',side_effect=current_cmd):
+# The selected registry-backed services now require effective model and exact
+# container evidence in addition to registry digests. Keep all channel tests.
+def selected_cmd(args, timeout=30, *, cwd=None):
+    refs={'hermes':'nousresearch/hermes-agent:latest','honcho-db':'pgvector/pgvector:pg15',
+          'honcho-redis':'redis:8-alpine','ollama':images.get('OLLAMA_IMAGE')}
+    if args[:3]==['docker','compose','config']:
+        return process(json.dumps({'name':'hermesstack','services':{k:{'image':v} for k,v in refs.items()}}))
+    if args[:3]==['docker','container','inspect'] and args[3]!='hermes-agent':
+        service=args[3][len('hermes-'):]
+        return process(json.dumps([{'Name':'/hermes-'+service,'Image':current_image_id,
+            'Config':{'Image':refs[service],'Labels':{'com.docker.compose.project':'hermesstack',
+            'com.docker.compose.service':service,'com.docker.compose.project.working_dir':str(stack)}}}]))
+    if args[:3]==['docker','image','inspect'] and args[3]!='nousresearch/hermes-agent:latest':
+        return process(current_image_id if args[-1]=='{{.Id}}' else json.dumps(['repo@'+digest]))
+    return current_cmd(args,timeout,cwd=cwd)
+with patch.object(mod,'command',side_effect=selected_cmd):
     options={'honcho':True,'ollamaBackend':'managed','ollamaAcceleration':'amd'}
     images={'OLLAMA_IMAGE':'ollama/ollama:rocm','LATTICEVALE_OLLAMA_IMAGE_AUTO':'ollama/ollama:rocm','LATTICEVALE_OLLAMA_ACCELERATION':'amd'}
     assert mod.image_updates(images,options,stack)==([],[])
@@ -183,6 +198,7 @@ with patch.object(mod,'command',side_effect=current_cmd):
     assert mod.image_updates(images,options,stack)==([],[])
     images.update(OLLAMA_IMAGE='private.invalid/custom:1')
     assert mod.image_updates(images,options,stack)==([],[])
+
 import re
 for name in ('configure-stack.sh','manage.sh','directml-gateway.sh'):
     text=(ROOT/'stack'/name).read_text()
@@ -380,6 +396,15 @@ with tempfile.TemporaryDirectory(prefix='lv-honcho-tags-') as td:
         if args[:2]==['docker','run']:
             assert args[args.index('--pull')+1]=='never'
             return process('qmd 2.5.3')
+        if args[:3]==['docker','compose','config']:
+            return process(json.dumps({'name':'hermesstack','services':{name:{'image':'hermes-qmd:local'} for name in ('qmd','qmd-indexer')}}))
+        if args[:3]==['docker','image','inspect']:
+            return process(current_image_id)
+        if args[:3]==['docker','container','inspect']:
+            service=args[3][len('hermes-'):]
+            return process(json.dumps([{'Name':'/hermes-'+service,'Image':current_image_id,
+                'Config':{'Image':'hermes-qmd:local','Labels':{'com.docker.compose.project':'hermesstack',
+                'com.docker.compose.service':service,'com.docker.compose.project.working_dir':str(stack)}}}]))
         assert args[:2]==['git','ls-remote'],args
         return process(full)
     for payload in ([],None,{'version':None},{'version':123},{'version':'2.6.0-rc.1'}, {'version':'junk 2.6.0'}):
@@ -400,8 +425,8 @@ with tempfile.TemporaryDirectory(prefix='lv-honcho-tags-') as td:
     with patch.object(upstream,'run',return_value=process('\n'.join(row for row in official_refs.splitlines() if not row.endswith('^{}')))):
         assert upstream.latest_honcho_stable_tag(official)=='v3.7.0'
     def qmd_then_failed_honcho(args,timeout=30,**kw):
-        if args[:2]==['docker','run']:
-            return process('qmd 2.5.3')
+        if args[0]=='docker':
+            return mixed_cmd(args,timeout,**kw)
         return process(rc=128)
     with patch.object(mod,'command',side_effect=qmd_then_failed_honcho),patch.object(mod,'urlopen',return_value=io.BytesIO(b'{"version":"2.10.0"}')),patch.object(mod,'honcho_checkout_command',side_effect=checkout()):
         assert mod.optional_sources(stack,env,both)==(['Newer QMD npm release'],['Cannot determine latest Honcho stable tag'])
@@ -431,9 +456,13 @@ with tempfile.TemporaryDirectory(prefix='lv-honcho-tags-') as td:
     with patch.object(mod,'command',return_value=process(rc=125,stderr='docker: Error response from daemon: No such image: hermes-qmd:local')):
         assert mod.optional_sources(stack,{}, {'qmd':True})==(['QMD image missing or its installed version is unreadable'],[])
     # Probe errors are not evidence of missing optional Docker images.
-    with patch.object(mod,'command',return_value=process(rc=1,stderr='permission denied')):
+    def matrix_probe_error(args, timeout=30, *, cwd=None, missing_digest=False):
+        if args[:3]==['docker','compose','config']:
+            return process(json.dumps({'name':'hermesstack','services':{'synapse':{'image':'matrixdotorg/synapse:latest'},'synapse-db':{'image':'postgres:16-alpine'}}}))
+        return process('[null]') if missing_digest else process(rc=1,stderr='permission denied')
+    with patch.object(mod,'command',side_effect=matrix_probe_error):
         assert mod.image_updates({'HERMES_IMAGE':'private.invalid/user:1'}, {'matrix':True,'ollamaBackend':'windows-native'},stack)==([],['Cannot inspect locally imported Docker image: SYNAPSE_IMAGE','Cannot inspect locally imported Docker image: POSTGRES_IMAGE'])
-    with patch.object(mod,'command',return_value=process('[null]')):
+    with patch.object(mod,'command',side_effect=lambda args,timeout=30,**kw:matrix_probe_error(args,timeout,**kw,missing_digest=True)):
         assert mod.image_updates({'HERMES_IMAGE':'private.invalid/user:1'}, {'matrix':True,'ollamaBackend':'windows-native'},stack)==([],['Cannot verify locally imported Docker image digest: SYNAPSE_IMAGE','Cannot verify locally imported Docker image digest: POSTGRES_IMAGE'])
     def apt_cmd(args,timeout=30):
         if args[0]=='apt-cache': return process('Installed: 1.0\nCandidate: 2.0\n')

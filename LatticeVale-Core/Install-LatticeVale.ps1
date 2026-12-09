@@ -3583,6 +3583,8 @@ function Get-OptionTcpPort([object]$Object, [string]$Name, [int]$Default) {
 function Invoke-BundledStackAudit([string]$Name, [string]$User, [string]$LinuxHome, [switch]$Json) {
     $auditSource = Join-Path $PSScriptRoot 'stack\state-audit.py'
     $archSource = Join-Path $PSScriptRoot 'stack\latticevale_arch.py'
+    $pluginAuditSource = Join-Path $PSScriptRoot 'stack\managed-plugins.py'
+    $upstreamAuditSource = Join-Path $PSScriptRoot 'stack\managed-upstreams.py'
     $compatSource = Join-Path $PSScriptRoot 'compatibility.conf'
     if (-not (Test-Path -LiteralPath $auditSource -PathType Leaf) -or -not (Test-Path -LiteralPath $archSource -PathType Leaf) -or -not (Test-Path -LiteralPath $compatSource -PathType Leaf)) { return $null }
     $stageName = "latticevale-audit-$([guid]::NewGuid().ToString('N'))"
@@ -3593,6 +3595,8 @@ function Invoke-BundledStackAudit([string]$Name, [string]$User, [string]$LinuxHo
     try {
         Copy-LocalFileToWslRoot $Name $auditSource "$stageLinux/state-audit.py" '0644'
         Copy-LocalFileToWslRoot $Name $archSource "$stageLinux/latticevale_arch.py" '0644'
+        Copy-LocalFileToWslRoot $Name $pluginAuditSource "$stageLinux/managed-plugins.py" '0644'
+        Copy-LocalFileToWslRoot $Name $upstreamAuditSource "$stageLinux/managed-upstreams.py" '0644'
         Copy-LocalFileToWslRoot $Name $compatSource "$stageLinux/compatibility.conf" '0644'
         $windowsSnapshot = Get-LatticeValeWindowsHardwareSnapshot $bundleVersion
         $snapshotJson = $windowsSnapshot | ConvertTo-Json -Depth 8 -Compress
@@ -9271,9 +9275,11 @@ if ($repairMaintenance) {
     if ($skipPreInstallBackup) { Write-Warning 'No fresh full rollback backup will be created. Configuration-only snapshots are not full recovery backups; existing archive integrity has not been established for this run.' }
 }
 $refreshPrerequisitesOnly = $false
+$skipUbuntuAptRefresh = $false
+$aptRefreshChoiceMade = $false
 $scopedSearchImages = 'none'
 # v14.6.6: Option 1 performs a source-aware update availability check on every
-# ordinary resume. No age-gate or forced blanket refresh is used when all selected
+# ordinary resume (APT metadata refresh is explicitly selected). No age-gate or forced blanket refresh is used when all selected
 # managed components are current. A failed remote check is reported as unverified,
 # never interpreted as a successful update or used to override local-first repair.
 if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpdate) {
@@ -9281,8 +9287,11 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
     if (-not (Test-Path -LiteralPath $updateCheckFile -PathType Leaf)) {
         throw "Required v$bundleVersion managed-update checker is missing: $updateCheckFile"
     }
+    $skipUbuntuAptRefresh = Read-ChoiceExplicit 'Skip Ubuntu APT package-index refresh for this run?' 'YES skips package-index downloads, including the Option 1 availability check; cached candidates may be stale. Required targeted installs still run.' 'Refresh package indexes before comparing current package candidates.' $false $false
+    $aptRefreshChoiceMade = $true
     Write-Step 'Checking latest-supported managed software for Option 1'
-    $updateCheck = Invoke-NativeProcessCapture 'wsl.exe' @('-d', $DistroName, '-u', 'root', '--', 'python3', '-', $stackLinuxPath) 600 $updateCheckFile
+    $aptAvailabilityMode = if ($skipUbuntuAptRefresh) { 'skip-apt-refresh' } else { 'refresh-apt' }
+    $updateCheck = Invoke-NativeProcessCapture 'wsl.exe' @('-d', $DistroName, '-u', 'root', '--', 'python3', '-', $stackLinuxPath, $aptAvailabilityMode) 600 $updateCheckFile
     $updateVerdict = 'unknown'
     $updateScope = 'unknown'
     if ($updateCheck.Success) {
@@ -9314,7 +9323,7 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
         $options['forceManagedUpdate'] = $true
         Write-Info 'At least one newer/missing managed component was detected. Running the existing compatibility-bounded controlled update and repair; explicit overrides are preserved.'
     } elseif ($updateVerdict -eq 'none') {
-        Write-Info 'All checked managed packages, images and server sources are current; proceeding with local-first repair without pulling/rebuilding unchanged components.'
+        Write-Info 'All checked upstream candidates are current; local deployment identity and build provenance are verified separately during repair.'
     } else {
         Write-Warning 'At least one update source could not be verified. Option 1 will preserve the existing stack and use local-first repair; Option 6 remains available for an explicit forced refresh.'
         if (-not $updateCheck.Success) {
@@ -9349,9 +9358,9 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
         }
     }
 }
-$skipUbuntuAptRefresh = $false
+# Preserve the per-run APT choice made before availability detection.
 $aptRefreshNeeded = (-not $repairMaintenance) -or $forceManagedUpdate -or $refreshPrerequisitesOnly
-if ($repairMaintenance -and -not $forceManagedUpdate -and -not $refreshPrerequisitesOnly) {
+if (-not $aptRefreshChoiceMade -and $repairMaintenance -and -not $forceManagedUpdate -and -not $refreshPrerequisitesOnly) {
     $aptRefreshProbeScript = @'
 set -u
 stack="$1"
@@ -9367,7 +9376,7 @@ else
   revision="$(sed -n 's/^MANAGED_REPAIR_REFRESH_REVISION=\([0-9][0-9]*\)$/\1/p' "$compat")"
   [[ "$revision" =~ ^[0-9]+$ ]] || need=true
   # The 30-day gate is retired in 14.6.6. APT candidate changes are checked
-  # independently during Option 1's read-only availability phase. Here only an
+  # independently during Option 1's explicitly authorized availability phase. Here only an
   # interrupted incompatible root-package phase or missing prerequisites requires
   # another APT-index refresh prompt.
   pending="$stack/.repair-package-refresh-pending"
@@ -9408,7 +9417,9 @@ printf '%s\n' "$need"
         if ($aptProbeDetail) { Write-Warning "Could not determine whether Ubuntu APT refresh is needed; keeping the per-run choice available. $aptProbeDetail" }
     }
 }
-if ($aptRefreshNeeded) {
+if ($aptRefreshChoiceMade) {
+    Write-Info 'Retaining the Ubuntu APT refresh choice made before availability detection.'
+} elseif ($aptRefreshNeeded) {
     $skipUbuntuAptRefresh = Read-ChoiceExplicit 'Skip Ubuntu APT package-index refresh for this run?' 'YES skips only apt-get update/package-index downloads for this run. Required targeted package installs still run and may fail if their package indexes are stale. This choice is never saved.' 'Refresh package indexes before the selected package work.' $false $false
 } else {
     Write-Info 'Ubuntu package-index refresh is not planned for this run; no APT refresh skip prompt is needed.'

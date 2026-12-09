@@ -76,6 +76,39 @@ def read_json(path: Path, default: Any) -> Any:
         return default
 
 
+def qmd_index_observation(root: Path, *, now: int | None = None) -> dict:
+    """Recorded indexer progress, not a semantic-query or live-process proof."""
+    now = int(time.time()) if now is None else now
+    path = root / "data/qmd/config/latticevale-index-status.json"
+    result = {"status":"UNVERIFIED", "scope":"recorded indexing cycle; MCP/semantic query not tested"}
+    try:
+        if path.resolve() != path or not path.is_file() or path.stat().st_size > 16384:
+            return result
+        state = json.loads(path.read_text(encoding="utf-8"))
+        phase = state.get("phase"); stamp = state.get("observedAt"); interval = state.get("intervalSeconds")
+        if (state.get("schema") != 1 or phase not in {"initializing","indexing","updated","complete","collection-failed","update-failed","embedding-failed"} or
+                type(stamp) is not int or not 0 < stamp <= now or type(interval) is not int or interval <= 0):
+            return result
+        result.update(phase=phase, observedAt=stamp, intervalSeconds=interval)
+        for key in ("lastAttempt","lastUpdateSuccess","lastEmbeddingSuccess","lastCycleSuccess"):
+            value = state.get(key)
+            if type(value) is int and 0 < value <= stamp:
+                result[key] = value
+        index = root / "data/qmd/cache/index.sqlite"
+        result["indexFileAccessible"] = index.resolve() == index and index.is_file() and os.access(index, os.R_OK)
+        if phase.endswith("-failed"):
+            result["status"] = "FAILED_ATTEMPT"
+        elif now - stamp > interval + max(300, interval // 10):
+            result["status"] = "OVERDUE_OR_LONG_RUNNING"
+        elif phase == "complete" and result.get("lastCycleSuccess") == stamp and result["indexFileAccessible"]:
+            result["status"] = "RECORDED_SUCCESS"
+        elif phase != "complete":
+            result["status"] = "IN_PROGRESS_OR_STARTING"
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return result
+
+
 def recorded_floating_image_digests(root: Path) -> list[str]:
     """Inspect recorded (not remote) floating tags, without exposing .env secrets."""
     inventory = read_json(root / "data/latticevale/managed-upstreams.json", {})
@@ -834,19 +867,29 @@ def main() -> int:
         free_gib = usage.free / (1024 ** 3)
         total_gib = usage.total / (1024 ** 3)
         stack_gib = None
-        rc, out = run(["du", "-skx", str(root)], timeout=20)
-        if rc == 0 and out.split():
+        rc, out, failure = 127, "", "unavailable"
+        try:
+            measured = subprocess.run(["du", "-skx", str(root)], text=True, capture_output=True,
+                                      timeout=20, env={**os.environ, "LC_ALL":"C"})
+            rc, out = measured.returncode, measured.stdout
+            failure = "permission denied" if "Permission denied" in measured.stderr else "measurement error"
+        except subprocess.TimeoutExpired:
+            rc, failure = 124, "timeout"
+        except OSError:
+            pass
+        if out.split():
             try: stack_gib = int(out.split()[0]) / (1024 ** 2)
-            except Exception: stack_gib = None
+            except (ValueError, TypeError): stack_gib = None
         if free_gib < 2:
             storage_status = "BROKEN"
         else:
             storage_status = "CONFIGURED"
         detail = f"WSL filesystem free={free_gib:.1f} GiB of {total_gib:.1f} GiB"
-        if stack_gib is not None:
+        if stack_gib is not None and rc == 0:
             detail += f"; Hermes stack={stack_gib:.1f} GiB"
         else:
-            detail += f"; stack footprint unavailable/incomplete (du exit={rc}); filesystem free-space measurement remains valid"
+            partial = f"; partial measured footprint={stack_gib:.1f} GiB (not total)" if stack_gib is not None else ""
+            detail += f"; stack footprint unavailable/incomplete (du exit={rc}, {failure}){partial}; filesystem free-space measurement remains valid"
         if free_gib < 5:
             detail += "; Resume / repair can reclaim only disposable cache and will preserve persistent application/user data"
         c["storage"] = {"status": storage_status, "detail": detail}
@@ -1680,6 +1723,8 @@ def main() -> int:
         import runpy
         helper = Path(__file__).resolve().with_name("managed-plugins.py")
         try:
+            if os.geteuid() == 0 and helper.stat().st_uid != 0:
+                raise PermissionError("untrusted elevated helper")
             resolver = runpy.run_path(str(helper))["local_honcho_host"]
         except (OSError, ValueError, KeyError, ImportError):
             resolver = None
@@ -1691,8 +1736,11 @@ def main() -> int:
         for name in names:
             home = root / "data/hermes" if name == "default" else root / "data/hermes/profiles" / name
             path = home / "honcho.json"
+            if resolver is None:
+                report["honchoProfiles"].append({"name":name,"status":"UNVERIFIED","detail":"bundled Honcho audit dependency unavailable","activation":"NOT_TESTED"})
+                continue
             try:
-                if resolver is None or home.resolve() != home or path.is_symlink() or not path.is_file() or (home / "config.yaml").is_symlink():
+                if home.resolve() != home or path.is_symlink() or not path.is_file() or (home / "config.yaml").is_symlink():
                     raise ValueError("config unavailable")
                 cfg = read_json(path, None)
                 status, reason, _ = resolver(cfg, name)
@@ -1731,7 +1779,7 @@ def main() -> int:
                 report["managedPluginMaintenanceRecorded"][phase] = value["status"]
     # A retained backup marker plus a nonempty committed archive demonstrates a
     # candidate, not present-day archive integrity or a verified restore.
-    backup_counts = {"fullCandidates":0,"configurationSnapshots":0,"unverified":0}
+    backup_counts = {"fullCandidates":0,"configurationSnapshots":0,"unverified":0, "collationCandidates":0, "matrixLimitCandidates":0, "webappMigrationCandidates":0, "otherDirectories":0}
     backup_root = root / "backups"
     if backup_root.is_dir() and not backup_root.is_symlink():
         try:
@@ -1745,6 +1793,10 @@ def main() -> int:
                     except OSError: valid=False
                     backup_counts["fullCandidates" if valid else "unverified"]+=1
                 elif re.match(r"pre-\d+\.",entry.name): backup_counts["configurationSnapshots"]+=1
+                elif re.fullmatch(r"collation-(?:honcho|synapse)-db-[A-Za-z0-9_-]+", entry.name): backup_counts["collationCandidates"]+=1
+                elif re.fullmatch(r"matrix-limits-\d{8}T\d{6,12}Z", entry.name): backup_counts["matrixLimitCandidates"]+=1
+                elif re.fullmatch(r"webapp-migration-[A-Za-z0-9_-]+", entry.name): backup_counts["webappMigrationCandidates"]+=1
+                else: backup_counts["otherDirectories"]+=1
         except OSError: backup_counts["unverified"]+=1
     report["backupInventory"] = backup_counts
 
@@ -1900,6 +1952,57 @@ def main() -> int:
         report["notes"].append("The managed stack is configured but intentionally/not-currently running. Start it before treating runtime checks as repair failures.")
     else:
         report["overall"] = "HEALTHY"
+    report["serviceHealth"] = report["overall"]
+    report["qmdIndexObservation"] = qmd_index_observation(root) if selected("qmd") else {"status":"DISABLED"}
+    report["workerReadiness"] = {}
+    if docker_available and not args.offline:
+        # No GNU timeout inside Alpine images: the host-side probe is bounded.
+        probes = []
+        if selected("matrix"): probes.append(("synapse-db", ["pg_isready","-U","synapse","-d","synapse"]))
+        if selected("honcho"): probes.extend([("honcho-db", ["pg_isready","-U","honcho","-d","honcho"]),("honcho-redis",["redis-cli","PING"])])
+        if selected("searxng"): probes.append(("searxng-valkey",["valkey-cli","PING"]))
+        for service, argv in probes:
+            if runtime("hermes-"+service).get("running"):
+                rc, output = run(["docker","exec","hermes-"+service,*argv], timeout=8)
+                report["workerReadiness"][service] = {"status":"READY" if rc == 0 and (argv[0] == "pg_isready" or output.strip() == "PONG") else "UNVERIFIED", "exit":rc}
+        if selected("honcho"):
+            deriver = runtime("hermes-honcho-deriver")
+            report["workerReadiness"]["honcho-deriver"] = {"status":"PROCESS_RUNNING" if deriver.get("running") else "NOT_RUNNING", "queueExecution":"NOT_TESTED"}
+    report["deployment"] = {"status": "NOT_TESTED", "services": {}}
+    report["maintenanceFindings"] = []
+    if docker_available and not args.offline:
+        try:
+            import runpy
+            helper = Path(__file__).resolve().with_name("managed-upstreams.py")
+            if os.geteuid() == 0 and helper.stat().st_uid != 0:
+                raise PermissionError("untrusted elevated helper")
+            inventory = runpy.run_path(str(helper))["deployment_inventory"]
+            report["deployment"] = inventory(root, opts)
+        except (OSError, ValueError, TypeError, KeyError, ImportError):
+            report["deployment"] = {"status": "UNVERIFIED", "services": {}}
+    for name, item in report["deployment"].get("services", {}).items():
+        if item.get("running") is False and report["serviceHealth"] == "HEALTHY":
+            report["maintenanceFindings"].append({"component":"runtime:"+name,"status":"PARTIAL","detail":"selected owned service is not running while stack is active"})
+        if item.get("status") == "MISMATCH":
+            report["maintenanceFindings"].append({"component":"deployment:"+name,"status":"PARTIAL",
+                "detail":"owned container/local tag image mismatch; direction and safe replacement require review"})
+    if report["qmdIndexObservation"]["status"] in ("FAILED_ATTEMPT", "OVERDUE_OR_LONG_RUNNING"):
+        report["maintenanceFindings"].append({"component":"qmd-indexer","status":"UNKNOWN","detail":"recorded indexing failure or overdue progress; inspect before repair"})
+    for item in report["honchoProfiles"]:
+        if item["activation"] in ("PENDING", "JOURNAL_UNVERIFIED"):
+            report["maintenanceFindings"].append({"component":"honcho:"+item["name"],"status":"PARTIAL",
+                "detail":"managed activation journal requires verification"})
+        elif item["status"] == "UNVERIFIED":
+            report["maintenanceFindings"].append({"component":"honcho:"+item["name"],"status":"UNKNOWN",
+                "detail":item["detail"]})
+    if any(item["status"] in ("OUTDATED","PARTIAL") for item in report["maintenanceFindings"]) and report["overall"] == "HEALTHY":
+        report["overall"] = "NEEDS_REPAIR"
+        bad.append("managedMaintenance")
+    report["verificationPending"] = (report["deployment"]["status"] == "UNVERIFIED" or
+        any(item.get("status") == "UNVERIFIED" for item in report["deployment"].get("services",{}).values()) or
+        any(item["status"] == "UNKNOWN" for item in report["maintenanceFindings"]) or
+        (selected("qmd") and report["qmdIndexObservation"]["status"] != "RECORDED_SUCCESS") or
+        any(item.get("status") == "UNVERIFIED" for item in report["workerReadiness"].values()))
     report["resumeFrom"] = (state.get("currentStage") or bad[0]) if bad else None
     if state.get("status") == "running":
         active = state.get("activeRun")
@@ -1963,6 +2066,20 @@ def main() -> int:
             print("Installer execution marker: " + report["installerExecution"] + "; separate from service health")
         if report.get("honchoProfiles"):
             print("Health scope: service/configuration checks; per-profile activation and memory I/O are not asserted by this audit.")
+        print("Service health: " + report["serviceHealth"] + "; managed deployment alignment: " + report["deployment"]["status"])
+        for name, item in report["deployment"].get("services", {}).items():
+            if item.get("status") == "MISMATCH":
+                print(f"  {name}: local={item['localImageId']} container={item['containerImageId']}; review before replacement")
+            elif item.get("status") != "ALIGNED":
+                print(f"  {name}: {item['status']} - {item.get('reason','')}")
+        if selected("qmd"):
+            print("QMD indexer observation: " + json.dumps(report["qmdIndexObservation"],sort_keys=True))
+        if report["workerReadiness"]:
+            print("Dependency/worker readiness (queue execution not asserted): " + json.dumps(report["workerReadiness"],sort_keys=True))
+        if report["verificationPending"]:
+            print("Verification scope incomplete; service health does not establish managed software convergence.")
+        if counts:
+            print(f"Other backup name candidates (ownership/restore not verified): collation={counts['collationCandidates']}; Matrix limits={counts['matrixLimitCandidates']}; Webapp migration={counts['webappMigrationCandidates']}; other={counts['otherDirectories']}")
         print(f"Overall: {report['overall']}")
         if report.get("overall") == "STOPPED":
             print("The stack is configured but stopped; use ./manage.sh start or Resume / repair to start/reconcile it without treating stop state as corruption.")

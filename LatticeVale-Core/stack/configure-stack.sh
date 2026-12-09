@@ -3108,6 +3108,20 @@ PY_ABANDONED_RESOURCE_TEMP
   return 0
 }
 
+# Read statistics only, never print table names or contents. Unknown statistics
+# defer routine manual work rather than asserting that vacuum succeeded.
+database_manual_maintenance_due() {
+  local service="$1" role="$2" observed
+  if [[ "$(opt_bool forceManagedUpdate)" == true || "$(opt_text installerMode)" == update ]]; then return 0; fi
+  if ! observed="$(timeout --foreground --kill-after=3s 20s docker compose exec -T "$service" psql -X -w -v ON_ERROR_STOP=1 -U "$role" -d "$role" -At -c "SELECT CASE WHEN current_setting('autovacuum') <> 'on' THEN 'due' WHEN EXISTS (SELECT 1 FROM pg_stat_user_tables WHERE n_dead_tup >= 50 + n_live_tup * 0.2 OR n_mod_since_analyze >= 50 + n_live_tup * 0.1) THEN 'due' ELSE 'not-due' END;" 2>/dev/null)"; then
+    echo "Database maintenance $service: statistics unavailable; routine manual vacuum deferred (autovacuum configuration unchanged)." >&2
+    return 1
+  fi
+  if [[ "$observed" == due ]]; then return 0; fi
+  echo "Database maintenance $service: manual vacuum not justified by current statistics; preserving autovacuum."
+  return 1
+}
+
 repair_database_maintenance() {
   repair_maintenance_enabled || return 0
   # Normal VACUUM reclaims dead tuples for database reuse and ANALYZE refreshes planner
@@ -3118,18 +3132,22 @@ repair_database_maintenance() {
     if ! lv_postgres_collation synapse-db; then
       echo 'WARNING: Synapse collation maintenance was deferred or incomplete; existing collation warnings may remain. No unverified version refresh is performed.' >&2
     fi
-    echo 'Running bounded PostgreSQL VACUUM (ANALYZE) for Synapse.'
-    if ! timeout --foreground --kill-after=15s 900s docker compose exec -T synapse-db psql -v ON_ERROR_STOP=1 -U synapse -d synapse -c 'VACUUM (ANALYZE);' >/dev/null; then
-      echo 'WARNING: Synapse VACUUM (ANALYZE) did not complete; persistent data is unchanged and repair will continue.' >&2
+    if database_manual_maintenance_due synapse-db synapse; then
+      echo 'Running bounded PostgreSQL VACUUM (ANALYZE) for Synapse.'
+      if ! timeout --foreground --kill-after=15s 900s docker compose exec -T synapse-db psql -v ON_ERROR_STOP=1 -U synapse -d synapse -c 'VACUUM (ANALYZE);' >/dev/null; then
+        echo 'WARNING: Synapse VACUUM (ANALYZE) did not complete; persistent data is unchanged and repair will continue.' >&2
+      fi
     fi
   fi
   if [[ "$(opt_bool honcho)" == true ]] && docker compose ps --status running honcho-db 2>/dev/null | grep -q honcho-db; then
     if ! lv_postgres_collation honcho-db; then
       echo 'WARNING: Honcho collation maintenance was deferred or incomplete; existing collation warnings may remain. No unverified version refresh is performed.' >&2
     fi
-    echo 'Running bounded PostgreSQL VACUUM (ANALYZE) for Honcho.'
-    if ! timeout --foreground --kill-after=15s 900s docker compose exec -T honcho-db psql -v ON_ERROR_STOP=1 -U honcho -d honcho -c 'VACUUM (ANALYZE);' >/dev/null; then
-      echo 'WARNING: Honcho VACUUM (ANALYZE) did not complete; persistent data is unchanged and repair will continue.' >&2
+    if database_manual_maintenance_due honcho-db honcho; then
+      echo 'Running bounded PostgreSQL VACUUM (ANALYZE) for Honcho.'
+      if ! timeout --foreground --kill-after=15s 900s docker compose exec -T honcho-db psql -v ON_ERROR_STOP=1 -U honcho -d honcho -c 'VACUUM (ANALYZE);' >/dev/null; then
+        echo 'WARNING: Honcho VACUUM (ANALYZE) did not complete; persistent data is unchanged and repair will continue.' >&2
+      fi
     fi
   fi
 }
@@ -5619,7 +5637,7 @@ mapfile -t infrastructure_services < <(selected_infrastructure_services)
 if ((${#infrastructure_services[@]})); then
   timeout --foreground --kill-after=15s 3600s docker compose pull --ignore-buildable "${infrastructure_services[@]}"
 fi
-[[ "$(opt_bool qmd)" == true ]] && timeout --foreground --kill-after=15s 3600s docker compose build --pull qmd
+[[ "$(opt_bool qmd)" == true ]] && timeout --foreground --kill-after=15s 3600s python3 -B ./managed-upstreams.py build-qmd --stack . --pull
 [[ "$(opt_bool honcho)" == true ]] && timeout --foreground --kill-after=15s 3650s python3 -B ./managed-upstreams.py build-honcho --stack . --pull
 
 # The selected Ollama backend is made reachable before Honcho/Hermes whenever either uses it.
@@ -7743,6 +7761,40 @@ stage_webapp_migration() {
   return 1
 }
 
+repair_qmd_runtime_images() {
+  [[ "$(opt_bool qmd)" == true ]] || return 0
+  local rc=0 answer
+  python3 -B ./managed-upstreams.py qmd-runtime --stack . || rc=$?
+  case "$rc" in
+    0|2) return 0 ;;
+    11)
+      # The legacy image tag alone cannot identify the intended build.
+      if [[ ! -t 0 ]]; then
+        echo 'WARNING: QMD legacy mismatch requires explicit scoped build approval; preserving existing runtime.' >&2
+        return 0
+      fi
+      read -r -p 'Build only QMD using the verified managed recipe and reconcile server/indexer? [y/N]: ' answer || return 0
+      [[ "$answer" =~ ^([Yy]|[Yy][Ee][Ss])$ ]] || return 0
+      python3 -B ./managed-upstreams.py build-qmd --stack . --require-owned || return 1 ;;
+    10) ;;
+    *) return 1 ;;
+  esac
+  verify_live_resource_policy_limits || return 1
+  rc=0
+  python3 -B ./managed-upstreams.py qmd-runtime --stack . --apply || rc=$?
+  if [[ "$rc" != 0 && "$rc" != 2 && "$rc" != 11 ]]; then
+    if [[ "$(opt_bool containerResourceLimits)" == true ]]; then
+      python3 -B resource-burst-controller.py --reconcile-static --stack "$PWD" || return 1
+    fi
+    verify_live_resource_policy_limits || return 1
+  fi
+  case "$rc" in
+    0|2|11) return 0 ;;
+    10) wait_qmd_health 90 && verify_reconcile ;;
+    *) return 1 ;;
+  esac
+}
+
 repair_honcho_runtime_images() {
   [[ "$(opt_bool honcho)" == true ]] || return 0
   local rc=0 answer service
@@ -8058,6 +8110,7 @@ run_stage integrations 'Apply and verify Hermes integrations' verify_integration
 run_stage reconcile 'Reconcile and health-check the complete Docker stack' verify_reconcile stage_reconcile
 run_stage kanban_gateway 'Initialize Kanban and reload the Hermes gateway' verify_kanban_gateway stage_kanban_gateway
 stage_webapp_migration
+run_uncheckpointed_repair_step repair_qmd_runtime 'Verify and reconcile managed QMD runtime image provenance' repair_qmd_runtime_images
 run_uncheckpointed_repair_step repair_honcho_runtime 'Verify and reconcile managed Honcho runtime image provenance' repair_honcho_runtime_images
 if [[ "$(opt_text installerMode)" == fresh ]]; then
   echo
@@ -8094,7 +8147,15 @@ state_finish
 LV_INSTALLER_STATE_ACTIVE=false
 
 echo
-if [[ -e data/latticevale/managed-plugin-activation-pending.json ]] || python3 -B -c 'import json; from pathlib import Path; p=Path("data/latticevale/managed-plugin-maintenance-status.json"); d=json.loads(p.read_text()) if p.is_file() else {}; raise SystemExit(0 if any(isinstance(v,dict) and v.get("status")=="deferred" for v in d.values()) else 1)' 2>/dev/null; then
+# The record was taken after runtime/resource verification. It is an observation,
+# not a persistent certificate or permission to replace a stateful service.
+deployment_status="$(python3 -B -c 'import json; from pathlib import Path; print(json.loads(Path("data/latticevale/managed-upstreams.json").read_text()).get("deploymentObservation",{}).get("status","UNVERIFIED"))' 2>/dev/null || echo UNVERIFIED)"
+if [[ "$deployment_status" != ALIGNED && "$deployment_status" != PRESERVED ]]; then
+  echo "WARNING: Managed deployment alignment is $deployment_status; configuration completed but software convergence remains unverified or mismatched. Review ./manage.sh audit before replacement."
+fi
+if [[ "$deployment_status" != ALIGNED && "$deployment_status" != PRESERVED ]]; then
+  echo 'Recovery-aware configuration completed with deployment verification or maintenance outstanding.'
+elif [[ -e data/latticevale/managed-plugin-activation-pending.json ]] || python3 -B -c 'import json; from pathlib import Path; p=Path("data/latticevale/managed-plugin-maintenance-status.json"); d=json.loads(p.read_text()) if p.is_file() else {}; raise SystemExit(0 if any(isinstance(v,dict) and v.get("status")=="deferred" for v in d.values()) else 1)' 2>/dev/null; then
   echo 'Recovery-aware configuration completed with managed-plugin maintenance or activation deferred; see component diagnostics.'
 else
   echo 'Recovery-aware configuration complete.'

@@ -196,7 +196,7 @@ check('Show-WindowsRecoveryAudit' in ps1 and 'Test-WingetPackageInstalled' in ps
 check('INSTALLER_VERSION="$(opt_text installerVersion)"' in configure,'dynamic installer bundle version missing from checkpoint identity')
 check("payload=json.dumps({'options':d}" in configure and "{'installerVersion':ver,'options':d}" not in configure,'checkpoint fingerprint must be stable across bundle-version-only changes')
 check('QMD_VERSION=latest' in configure and 'QMD_VERSION:-latest' in compose_text,'QMD must track the latest stable npm channel under managed-upstream policy')
-check('docker compose build --pull qmd' in configure and '--no-cache qmd' not in configure,'QMD repair should reuse Docker build cache')
+check('python3 -B ./managed-upstreams.py build-qmd --stack . --pull' in configure and '--no-cache qmd' not in configure,'QMD repair should reuse Docker build cache')
 check('start_qmd_resilient' in configure and 'qmd_quarantine_index' in configure,'QMD backup-first self-repair missing')
 check('docker compose up -d --pull never --no-build --no-deps qmd' in configure,'QMD must start independently for diagnosable health failures')
 check('quote_env_key_literal secrets/hermes-runtime.env HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH' in configure,'Compose-safe dashboard hash migration missing')

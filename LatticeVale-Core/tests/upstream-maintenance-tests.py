@@ -254,5 +254,154 @@ class WebappTests(unittest.TestCase):
         self.assertIn('--verify-managed-webapp',(ROOT/'stack/manage.sh').read_text())
 
 
+class RegressionQCTests(unittest.TestCase):
+    """Exercise the actual helpers with isolated Docker/SQL/QMD observations."""
+    def setUp(self):
+        import runpy
+        self.up = types.SimpleNamespace(**runpy.run_path(str(ROOT/'stack/managed-upstreams.py')))
+        self.audit = types.SimpleNamespace(**runpy.run_path(str(ROOT/'stack/state-audit.py')))
+        # runpy functions retain their original global dictionaries; patch those.
+        self.g = self.up.deployment_inventory.__globals__
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        (self.root/'data/latticevale').mkdir(parents=True)
+        (self.root/'.env').write_text('')
+        self.tag = 'sha256:'+'a'*64
+        self.old = 'sha256:'+'b'*64
+
+    def completed(self, out='', rc=0):
+        import subprocess
+        return subprocess.CompletedProcess([],rc,out,'')
+
+    def inventory(self, changed=(), foreign=(), stopped=()):
+        channels=self.up.DEPLOYMENT_CHANNELS
+        model={'name':'hermesstack','services':{name:{'image':spec[1], 'container_name':('hermes-agent' if name=='hermes' else 'hermes-'+name)} for name,spec in channels.items()}}
+        def invoke(args, **kw):
+            if args[:3]==['docker','compose','config']:
+                return self.completed(json.dumps(model))
+            if args[:3]==['docker','image','inspect']:
+                return self.completed(self.tag)
+            if args[:3]==['docker','container','inspect']:
+                name=args[3]; service='hermes' if name=='hermes-agent' else name[7:]
+                obj={'Name':'/'+name,'Image':self.old if service in changed else self.tag,
+                     'Id':hashlib.sha256(service.encode()).hexdigest(),
+                     'State':{'Running':service not in stopped},
+                     'Config':{'Image':channels[service][1], 'Labels':{'com.docker.compose.project':'foreign' if service in foreign else 'hermesstack',
+                        'com.docker.compose.service':service,'com.docker.compose.project.working_dir':str(self.root)}}}
+                return self.completed(json.dumps([obj]))
+            self.fail('unexpected mutating or network command '+str(args[:3]))
+        opts={k:True for k in ('matrix','honcho','searxng','qmd','hermesLocalAI')}
+        opts['ollamaBackend']='managed'
+        with patch.dict(self.g,run=Mock(side_effect=invoke)):
+            return self.up.deployment_inventory(self.root,opts)
+
+    def test_all_selected_services_and_three_qc_mismatches(self):
+        rows=self.inventory(changed=('qmd','qmd-indexer','synapse-db'))
+        self.assertEqual(len(rows['services']),12)
+        self.assertEqual(rows['status'],'MISMATCH')
+        self.assertEqual({n for n,r in rows['services'].items() if r['status']=='MISMATCH'},{'qmd','qmd-indexer','synapse-db'})
+        self.assertEqual(rows['services']['synapse-db']['localImageId'],self.tag)
+        self.assertEqual(rows['services']['synapse-db']['containerImageId'],self.old)
+        self.assertEqual(self.inventory()['status'],'ALIGNED')
+
+    def test_foreign_container_and_custom_override_are_not_claimed(self):
+        row=self.inventory(changed=('qmd',), foreign=('qmd',))
+        self.assertEqual(row['status'],'UNVERIFIED')
+        self.assertEqual(row['services']['qmd']['status'],'UNVERIFIED')
+        (self.root/'compose.override.yaml').write_text('services: {}')
+        self.assertEqual(self.inventory(changed=('qmd',))['status'],'PRESERVED')
+
+    def test_stopped_container_identity_does_not_imply_running(self):
+        row=self.inventory(stopped=('qmd-indexer',))
+        self.assertEqual(row['services']['qmd-indexer']['status'],'ALIGNED')
+        self.assertFalse(row['services']['qmd-indexer']['running'])
+
+    def test_qmd_receipt_requires_exact_version_and_image(self):
+        inputs={'recipeSha256':'c'*64,'buildModelSha256':'d'*64,'channel':'latest'}
+        rows={'qmd':('a'*64,self.old),'qmd-indexer':('b'*64,self.old)}
+        path=self.up.qmd_receipt_path(self.root)
+        with patch.dict(self.g,managed_qmd_build_inputs=Mock(return_value=inputs),qmd_tag_image_id=Mock(return_value=self.tag),qmd_runtime_rows=Mock(return_value=rows)):
+            self.assertEqual(self.up.qmd_runtime_plan(self.root),(11,None))
+            path.write_text(json.dumps({'schema':1,**inputs,'imageId':self.tag,'resolvedVersion':'2.9.0'}))
+            rc,plan=self.up.qmd_runtime_plan(self.root)
+            self.assertEqual(rc,10)
+            self.assertEqual(plan['rows'],rows)
+            path.write_text(json.dumps({'schema':1,**inputs,'imageId':self.old,'resolvedVersion':'2.9.0'}))
+            self.assertEqual(self.up.qmd_runtime_plan(self.root),(11,None))
+            path.write_text(json.dumps({'schema':1,**inputs,'imageId':self.tag,'resolvedVersion':'2.9.0-rc.1'}))
+            self.assertEqual(self.up.qmd_runtime_plan(self.root),(11,None))
+        with patch.dict(self.g,managed_qmd_build_inputs=Mock(return_value=None)):
+            self.assertEqual(self.up.qmd_runtime_plan(self.root),(2,None))
+
+    def test_qmd_build_pin_and_receipt_invalidation(self):
+        from argparse import Namespace
+        inputs={'recipeSha256':'c'*64,'buildModelSha256':'d'*64,'channel':'latest'}
+        path=self.up.qmd_receipt_path(self.root); path.write_text('old receipt')
+        def build(stack,args,timeout):
+            self.assertFalse(path.exists())
+            self.assertEqual(args,['build','--pull','--build-arg','QMD_VERSION=2.10.0','qmd'])
+        # Direct receipt-validation tests remain meaningful on root CI; the
+        # build entrypoint must refuse actual root execution.
+        if os.geteuid()==0:
+            self.assertEqual(self.up.cmd_build_qmd(Namespace(stack=str(self.root),pull=True,require_owned=True)),2)
+            self.assertEqual(path.read_text(),'old receipt')
+        else:
+            with patch.dict(self.g,managed_qmd_build_inputs=Mock(return_value=inputs),qmd_stable_version=Mock(return_value='2.10.0'),honcho_compose=Mock(side_effect=build),qmd_tag_image_id=Mock(return_value=self.tag),qmd_built_version=Mock(return_value='2.10.0')):
+                self.assertEqual(self.up.cmd_build_qmd(Namespace(stack=str(self.root),pull=True,require_owned=True)),0)
+                self.assertTrue(self.up.valid_qmd_receipt(json.loads(path.read_text()),inputs,self.tag))
+
+    def test_receipt_backed_qmd_replacement_is_scoped_and_rechecked(self):
+        from argparse import Namespace
+        inputs={'recipeSha256':'c'*64,'buildModelSha256':'d'*64,'channel':'latest'}
+        receipt={'schema':1,**inputs,'imageId':self.tag,'resolvedVersion':'2.9.0'}
+        self.up.qmd_receipt_path(self.root).write_text(json.dumps(receipt))
+        rows={'qmd':('a'*64,self.old),'qmd-indexer':('b'*64,self.old)}
+        calls=[]
+        def replace(stack,args,timeout):
+            self.assertEqual(args[:-1],['up','-d','--pull','never','--no-build','--no-deps','--force-recreate'])
+            svc=args[-1]; calls.append(svc); rows[svc]=(hashlib.sha256(svc.encode()).hexdigest(),self.tag)
+        with patch.dict(self.g,managed_qmd_build_inputs=Mock(return_value=inputs),qmd_tag_image_id=Mock(return_value=self.tag),qmd_runtime_rows=Mock(side_effect=lambda stack:dict(rows)),honcho_compose=Mock(side_effect=replace),reconcile_honcho_replacement_resources=Mock(),run=Mock(return_value=self.completed('healthy'))):
+            self.assertEqual(self.up.cmd_qmd_runtime(Namespace(stack=str(self.root),apply=True)),10)
+            self.assertEqual(calls,['qmd','qmd-indexer'])
+            self.assertEqual(self.g['reconcile_honcho_replacement_resources'].call_count,2)
+            self.assertEqual(self.up.cmd_qmd_runtime(Namespace(stack=str(self.root),apply=True)),0)
+            self.assertEqual(calls,['qmd','qmd-indexer'])
+
+    def test_qmd_cycle_status_real_shell_failure_and_success(self):
+        import subprocess
+        for phase in ('collection','update','embed','success'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as d:
+                root=Path(d); config=root/'config'; config.mkdir(); bin=root/'bin'; bin.mkdir()
+                qmd=bin/'qmd'
+                qmd.write_text('#!/bin/sh\ncase "$1" in collection) echo obsidian; [ "$QC_PHASE" != collection ];; update) [ "$QC_PHASE" != update ];; embed) echo embed >> "$QC_TRACE"; [ "$QC_PHASE" != embed ];; *) exit 1;; esac\n')
+                (bin/'sleep').write_text('#!/bin/sh\nexit 17\n')
+                qmd.chmod(0o755); (bin/'sleep').chmod(0o755)
+                proc=subprocess.run(['sh',str(ROOT/'stack/qmd-index-cycle.sh')],env={**os.environ,'PATH':str(bin)+':'+os.environ['PATH'],'QMD_CONFIG_DIR':str(config),'QMD_INDEX_INTERVAL':'1','HOME':str(root),'QC_PHASE':phase,'QC_TRACE':str(root/'trace')},capture_output=True,text=True,timeout=15)
+                self.assertEqual(proc.returncode,17)
+                data=json.loads((config/'latticevale-index-status.json').read_text())
+                self.assertEqual(data['phase'],{'collection':'collection-failed','update':'update-failed','embed':'embedding-failed','success':'complete'}[phase])
+                self.assertEqual('QMD cycle complete' in proc.stdout,phase=='success')
+                self.assertEqual('lastCycleSuccess' in data,phase=='success')
+                self.assertEqual((root/'trace').exists(),phase in ('embed','success'))
+
+    def test_qmd_index_status_not_live_or_success_after_failure(self):
+        config=self.root/'data/qmd/config'; config.mkdir(parents=True)
+        cache=self.root/'data/qmd/cache'; cache.mkdir(); (cache/'index.sqlite').touch()
+        path=config/'latticevale-index-status.json'
+        data={'schema':1,'phase':'complete','observedAt':1000,'intervalSeconds':7200,'lastCycleSuccess':1000}
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.audit.qmd_index_observation(self.root,now=1001)['status'],'RECORDED_SUCCESS')
+        self.assertEqual(self.audit.qmd_index_observation(self.root,now=10000)['status'],'OVERDUE_OR_LONG_RUNNING')
+        data.update(phase='embedding-failed'); path.write_text(json.dumps(data))
+        self.assertEqual(self.audit.qmd_index_observation(self.root,now=1001)['status'],'FAILED_ATTEMPT')
+
+    def test_database_maintenance_gate(self):
+        import subprocess
+        body=SOURCE.split('database_manual_maintenance_due() {',1)[1].split('\n}\n',1)[0]
+        for forced,answer,expected in (('false','due','due'),('false','not-due','skip'),('false','unavailable','skip'),('true','not-due','due')):
+            script='set -eu\nopt_bool() { echo "$FORCED"; }\nopt_text() { echo resume; }\ntimeout() { if [ "$ANSWER" = unavailable ]; then return 1; fi; echo "$ANSWER"; }\ndatabase_manual_maintenance_due() {'+body+'\n}\nif database_manual_maintenance_due synapse-db synapse; then echo due; else echo skip; fi\n'
+            proc=subprocess.run(['bash','-c',script],env={**os.environ,'FORCED':forced,'ANSWER':answer},capture_output=True,text=True,timeout=10,check=True)
+            self.assertEqual(proc.stdout.splitlines()[-1],expected)
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

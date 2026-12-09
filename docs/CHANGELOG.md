@@ -1,5 +1,13 @@
 # Changelog
 
+## 14.7.2 same-version corrective overlay — deployed image and maintenance verification
+
+- Managed runtime audits now compare effective Compose selection and owned container image IDs with local image IDs separately from registry availability. A mismatch is not proof of which image is newer. Custom selections are preserved; unknown evidence is reported separately. The repair planner surfaces deployment and activation findings instead of equating endpoint readiness with full convergence.
+- QMD managed builds resolve an exact stable npm version and record recipe, effective build and image identity. The scoped repair verifies the receipt and persistent mounts, replaces only mismatched QMD services, checks server health before the indexer, and reconciles existing resource limits. Legacy mismatches without receipts require explicit approval for a new managed build. Indexer status distinguishes attempts, failed steps and completed update/embedding cycles; recorded completion is not a live semantic-query test.
+- Bundled Honcho audit dependencies are staged together; historical plugin activation observations and missing dependencies are distinguished from live verification. APT refresh consent precedes the Option 1 availability phase. Routine manual database maintenance uses statistics; explicit managed refresh retains the manual maintenance path. Storage measurements report qualified partial results, and backup inventory separates additional candidate types.
+- This overlay adds no forced PostgreSQL replacement. Ordinary Compose reconciliation retains its existing behavior, so create a verified full recovery backup before applying. Complete generalized scoped upstream updates, Windows relay idempotence, diagnostic-route ownership, background worker functional verification and live lifecycle qualification remain separate work. The resource allocator, schemas and public version are unchanged.
+
+
 ## 14.7.2 same-version runtime verification corrective overlay
 
 - Honcho plugin 1.3.0 uses canonical underscore profile keys and schema-2 host-local configuration. Legacy dotted keys remain readable; ambiguous or custom settings are not rewritten. Existing peers and workspace identities are preserved. Maintenance reassesses each managed profile, distinguishes explicit exclusions from unresolved activation, and records deferred catalog/runtime checks independently. Configuration and fresh-provider readiness are not proof of memory I/O.

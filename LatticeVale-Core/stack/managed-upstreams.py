@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import time
 from datetime import datetime, timezone
+from urllib.request import Request, urlopen
 
 OFFICIAL_HONCHO_ORIGINS = {
     "https://github.com/plastic-labs/honcho.git",
@@ -755,6 +756,359 @@ def cmd_search_images(args: argparse.Namespace) -> int:
     return 0
 
 
+QMD_IMAGE = "hermes-qmd:local"
+QMD_SERVICES = ("qmd", "qmd-indexer")
+# Exact audited Dockerfile; custom Dockerfiles remain outside receipt-backed
+# automatic replacement. Update this digest when the managed recipe changes.
+QMD_DOCKERFILE_SHA256 = "2acd3e53aacd69ace3b75e1d42772d019d6b8a1a9aad8abe902ba6c7ad9a7482"
+
+
+def managed_qmd_build_inputs(stack: Path) -> dict | None:
+    try:
+        if os.geteuid() == 0 or stack.stat().st_uid != os.geteuid():
+            return None
+        opts = json.loads((stack / "install-options.json").read_text(encoding="utf-8"))
+        if opts.get("qmd") is not True or any((stack / n).exists() or (stack / n).is_symlink() for n in ("compose.override.yaml", "compose.override.yml")):
+            return None
+        env = stack / ".env"; recipe = stack / "Dockerfile.qmd"
+        if any(p.is_symlink() or p.stat().st_uid != os.geteuid() for p in (env, recipe)):
+            return None
+        lines = env_lines(env)
+        version = get_env(lines, "QMD_VERSION")
+        if version != "latest" or get_env(lines, "LATTICEVALE_QMD_VERSION_AUTO") != version:
+            return None
+        digest = hashlib.sha256(recipe.read_bytes()).hexdigest()
+        if digest != QMD_DOCKERFILE_SHA256:
+            return None
+        model = json.loads(run(["docker", "compose", "config", "--format", "json"], cwd=stack, timeout=20).stdout)
+        if model.get("name") != "hermesstack":
+            return None
+        services = model["services"]
+        if any(services[n].get("image") != QMD_IMAGE or services[n].get("container_name") != "hermes-"+n for n in QMD_SERVICES):
+            return None
+        build = services["qmd"].get("build")
+        if (not isinstance(build, dict) or set(build) - {"context", "dockerfile", "args"} or
+                Path(build.get("context", "")).resolve() != stack or build.get("dockerfile") != "Dockerfile.qmd" or
+                build.get("args") != {"QMD_VERSION":version} or services["qmd-indexer"].get("build")):
+            return None
+        # Validate effective mounts too, not just historical container labels.
+        for name in QMD_SERVICES:
+            volumes = {v.get("target"):v for v in services[name].get("volumes", []) if isinstance(v, dict)}
+            for target, source in (("/home/node/.config/qmd", "data/qmd/config"), ("/home/node/.cache/qmd", "data/qmd/cache")):
+                volume = volumes.get(target, {})
+                path = stack / source
+                if (path.resolve() != path or not path.is_dir() or path.stat().st_uid != os.geteuid() or
+                    volume.get("type") != "bind" or Path(volume.get("source", "")).resolve() != path or volume.get("read_only") is True):
+                    return None
+            vault = volumes.get("/vault", {})
+            if vault.get("type") != "bind" or vault.get("read_only") is not True:
+                return None
+            if name == "qmd-indexer":
+                script = volumes.get("/usr/local/bin/qmd-index-cycle", {})
+                if script.get("type") != "bind" or Path(script.get("source", "")).resolve() != stack / "qmd-index-cycle.sh" or script.get("read_only") is not True:
+                    return None
+        return {"recipeSha256":digest, "buildModelSha256":hashlib.sha256(json.dumps(build,sort_keys=True,separators=(",", ":")).encode()).hexdigest(), "channel":version}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError):
+        return None
+
+
+def qmd_receipt_path(stack: Path) -> Path:
+    # Reuse the exact parent ownership contract without adopting the Honcho file.
+    parent = stack / "data/latticevale"
+    if parent.resolve() != parent or not parent.is_dir() or parent.stat().st_uid != stack.stat().st_uid:
+        raise ValueError("unsafe QMD receipt directory")
+    path = parent / "qmd-build-receipt.json"
+    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid != stack.stat().st_uid)):
+        raise ValueError("unsafe QMD receipt")
+    return path
+
+
+def qmd_tag_image_id(stack: Path) -> str:
+    value = run(["docker", "image", "inspect", QMD_IMAGE, "--format", "{{.Id}}"], cwd=stack, timeout=20).stdout.strip()
+    if not IMAGE_ID.fullmatch(value):
+        raise ValueError("QMD image identity unavailable")
+    return value
+
+
+def qmd_stable_version() -> str:
+    request = Request("https://registry.npmjs.org/@tobilu%2Fqmd/latest", headers={"User-Agent":"LatticeVale-managed-build/14.7.2"})
+    with urlopen(request, timeout=20) as response:
+        value = json.loads(response.read(2*1024*1024+1))
+    version = value.get("version") if isinstance(value,dict) else None
+    if not isinstance(version,str) or not re.fullmatch(r"\d+\.\d+\.\d+",version):
+        raise ValueError("QMD stable version unavailable")
+    return version
+
+
+def qmd_built_version(stack: Path, image: str) -> str:
+    # The build probe has no network or mounts and uses the exact image ID.
+    value = run(["docker","run","--rm","--pull","never","--network","none","--entrypoint","qmd",image,"--version"],cwd=stack,timeout=30).stdout
+    match = re.search(r"(?m)^qmd\s+(\d+\.\d+\.\d+)(?:\s|$)",value)
+    if not match:
+        raise ValueError("built QMD version unavailable")
+    return match.group(1)
+
+
+def valid_qmd_receipt(receipt, inputs, tag) -> bool:
+    if not isinstance(receipt,dict):
+        return False
+    version = receipt.get("resolvedVersion")
+    return (isinstance(version,str) and bool(re.fullmatch(r"\d+\.\d+\.\d+",version)) and
+            receipt == {"schema":1, **inputs, "imageId":tag,"resolvedVersion":version})
+
+
+def cmd_build_qmd(args: argparse.Namespace) -> int:
+    stack = Path(args.stack).resolve()
+    if os.geteuid() == 0 or stack.stat().st_uid != os.geteuid():
+        return 2
+    before = managed_qmd_build_inputs(stack)
+    if args.require_owned and before is None:
+        print("QMD build deferred: exact managed build or mount ownership unavailable")
+        return 2
+    version = None
+    if before is not None:
+        try:
+            version = qmd_stable_version()
+        except (OSError, ValueError, TypeError, RuntimeError):
+            print("QMD managed stable version unavailable; refusing an unverified latest build")
+            return 2
+    try:
+        receipt = qmd_receipt_path(stack)
+        receipt.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        if args.require_owned:
+            return 2
+        receipt = None
+    command = ["build"] + (["--pull"] if args.pull else [])
+    # An exact version prevents a cached npm install for a floating 'latest'
+    # build argument from masquerading as the newly available stable release.
+    if version:
+        command += ["--build-arg", "QMD_VERSION="+version]
+    honcho_compose(stack, command+["qmd"], 3600)
+    if before is not None and receipt is not None and managed_qmd_build_inputs(stack) == before:
+        try:
+            image = qmd_tag_image_id(stack)
+            if qmd_built_version(stack,image) == version and managed_qmd_build_inputs(stack) == before and qmd_tag_image_id(stack) == image:
+                atomic_write(receipt, json.dumps({"schema":1, **before, "imageId":image,"resolvedVersion":version},sort_keys=True)+"\n")
+                print("QMD managed build receipt recorded (recipe, effective build and image identity; not npm signature verification)")
+                return 0
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
+    print("QMD build completed; managed build provenance not established")
+    return 2 if args.require_owned else 0
+
+
+def qmd_runtime_rows(stack: Path) -> dict:
+    rows = {}
+    for service in QMD_SERVICES:
+        row = scoped_search_container(stack, service, QMD_IMAGE)
+        if not row or row["State"].get("Running") is not True:
+            raise ValueError("owned QMD runtime unavailable")
+        mounts = {v.get("Destination"):v for v in row.get("Mounts", [])}
+        for target, source in (("/home/node/.config/qmd","data/qmd/config"),("/home/node/.cache/qmd","data/qmd/cache")):
+            mount = mounts.get(target, {})
+            if (mount.get("Type") != "bind" or Path(mount.get("Source", "")).resolve() != stack / source or mount.get("RW") is not True):
+                raise ValueError("QMD persistent mount differs")
+        vault = mounts.get("/vault", {})
+        if vault.get("Type") != "bind" or vault.get("RW") is not False:
+            raise ValueError("QMD vault mount differs")
+        if service == "qmd-indexer":
+            script = mounts.get("/usr/local/bin/qmd-index-cycle", {})
+            if script.get("Type") != "bind" or Path(script.get("Source", "")).resolve() != stack / "qmd-index-cycle.sh" or script.get("RW") is not False:
+                raise ValueError("QMD indexer script mount differs")
+        rows[service] = (row["Id"], row["Image"])
+    return rows
+
+
+def qmd_runtime_plan(stack: Path) -> tuple[int, dict | None]:
+    try:
+        inputs = managed_qmd_build_inputs(stack)
+        if inputs is None:
+            return 2, None
+        tag = qmd_tag_image_id(stack); rows = qmd_runtime_rows(stack)
+        path = qmd_receipt_path(stack)
+        receipt = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        if all(value[1] == tag for value in rows.values()):
+            return 0, None
+        if not valid_qmd_receipt(receipt, inputs, tag):
+            return 11, None
+        return 10, {"inputs":inputs,"tag":tag,"rows":rows,"receipt":receipt}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError):
+        return 2, None
+
+
+def cmd_qmd_runtime(args: argparse.Namespace) -> int:
+    stack = Path(args.stack).resolve()
+    rc, plan = qmd_runtime_plan(stack)
+    print("Managed QMD runtime: " + {0:"both image IDs align (runtime indexing and build provenance separate)",2:"ownership or observations unavailable; preserved",11:"legacy mismatch without verified build receipt; review required",10:"receipt-backed local build differs from owned runtime"}[rc])
+    if rc != 10 or not args.apply:
+        return rc
+    if qmd_runtime_plan(stack) != (10, plan):
+        return 2
+    expected = dict(plan["rows"])
+    expected_receipt = plan["receipt"]
+    def verify_receipt():
+        if json.loads(qmd_receipt_path(stack).read_text(encoding="utf-8")) != expected_receipt:
+            raise ValueError("QMD build receipt changed")
+    try:
+        # Server first, health before the indexer. Never replace a database/cache
+        # dependency or move index files. Recheck unchanged services and tag.
+        for service in QMD_SERVICES:
+            verify_receipt()
+            if managed_qmd_build_inputs(stack) != plan["inputs"] or qmd_tag_image_id(stack) != plan["tag"] or qmd_runtime_rows(stack) != expected:
+                raise ValueError("QMD replacement observations changed")
+            old_id, old_image = expected[service]
+            if old_image != plan["tag"]:
+                honcho_compose(stack,["up","-d","--pull","never","--no-build","--no-deps","--force-recreate",service],240)
+                reconcile_honcho_replacement_resources(stack)
+                observed = qmd_runtime_rows(stack)
+                new_id, new_image = observed[service]
+                if new_id == old_id or new_image != plan["tag"]:
+                    raise ValueError("QMD replacement identity failed")
+                expected[service] = observed[service]
+                if observed != expected:
+                    raise ValueError("unrelated QMD identity changed")
+            if service == "qmd":
+                deadline = time.monotonic() + 90
+                while time.monotonic() < deadline:
+                    health = run(["docker","container","inspect",expected[service][0],"--format","{{.State.Health.Status}}"],cwd=stack,timeout=10).stdout.strip()
+                    if health == "healthy":
+                        break
+                    time.sleep(2)
+                else:
+                    raise ValueError("QMD server readiness failed")
+        verify_receipt()
+        if qmd_runtime_plan(stack)[0] != 0 or qmd_runtime_rows(stack) != expected:
+            raise ValueError("QMD final alignment failed")
+        print("Managed QMD runtime: receipt-backed image convergence verified; indexing completion remains separate")
+        return 10
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+        print("WARNING: QMD scoped replacement incomplete; preserve index and verify resource recovery")
+        return 1
+
+
+# Live deployment observation is deliberately separate from registry currency and
+# from build provenance. Never authorize replacement from a mutable local tag.
+DEPLOYMENT_CHANNELS = {
+    "hermes": ("HERMES_IMAGE", "nousresearch/hermes-agent:latest", None),
+    "synapse": ("SYNAPSE_IMAGE", "matrixdotorg/synapse:latest", "matrix"),
+    "synapse-db": ("POSTGRES_IMAGE", "postgres:16-alpine", "matrix"),
+    "searxng": ("SEARXNG_IMAGE", "searxng/searxng:latest", "searxng"),
+    "searxng-valkey": ("VALKEY_IMAGE", "valkey/valkey:8-alpine", "searxng"),
+    "qmd": (None, "hermes-qmd:local", "qmd"),
+    "qmd-indexer": (None, "hermes-qmd:local", "qmd"),
+    "ollama": ("OLLAMA_IMAGE", "ollama/ollama:latest", "ollama"),
+    "honcho-api": (None, "hermes-honcho:local", "honcho"),
+    "honcho-deriver": (None, "hermes-honcho:local", "honcho"),
+    "honcho-db": ("PGVECTOR_IMAGE", "pgvector/pgvector:pg15", "honcho"),
+    "honcho-redis": ("REDIS_IMAGE", "redis:8-alpine", "honcho"),
+}
+
+
+def deployment_inventory(stack: Path, opts: dict, *, budget: float = 25) -> dict:
+    """Read-only, bounded local image comparison; no raw image references or env output.
+
+    An exact stack/project/service/name match proves container ownership, not the
+    provenance of a mutable tag. Custom effective models are outside the managed
+    convergence verdict. Missing evidence is never equivalent to current.
+    """
+    result = {"status": "UNVERIFIED", "services": {}, "scope": "local tag/container alignment only"}
+    deadline = time.monotonic() + budget
+    def observe(args):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("deployment observation budget exhausted")
+        return run(args, cwd=stack, timeout=min(8, left), check=False)
+    try:
+        lines = env_lines(stack / ".env")
+        proc = observe(["docker", "compose", "config", "--format", "json"])
+        if proc.returncode:
+            return result
+        model = json.loads(proc.stdout)
+        if model.get("name") != "hermesstack" or not isinstance(model.get("services"), dict):
+            return result
+        services = model["services"]
+        # Explicit Compose profiles are already resolved by config. Require the
+        # mandatory/selected service names too; never let a missing model look current.
+        ollama_selected = (opts.get("ollamaBackend", "managed") != "windows-native" and
+            (opts.get("honcho") is True or (opts.get("hermesLocalAI") is True and
+             (opts.get("localTextBackend") != "directml" or
+              opts.get("directmlFallbackPolicy") in ("managed", "windows-native")))))
+        tags = {}
+        for name, (key, default, feature) in DEPLOYMENT_CHANNELS.items():
+            selected = (feature is None or (ollama_selected if feature == "ollama" else opts.get(feature) is True))
+            if not selected:
+                continue
+            row = {"status": "UNVERIFIED"}
+            result["services"][name] = row
+            try:
+                effective = services.get(name)
+                if not isinstance(effective, dict):
+                    row["reason"] = "selected service absent from effective Compose model"
+                    continue
+                expected_name = "hermes-agent" if name == "hermes" else "hermes-" + name
+                if name == "ollama" and get_env(lines, "LATTICEVALE_OLLAMA_ACCELERATION") == "amd":
+                    default = "ollama/ollama:rocm"
+                ref = get_env(lines, key) or default if key else default
+                marker = get_env(lines, "LATTICEVALE_" + key + "_AUTO") if key else ""
+                if (effective.get("image") != ref or effective.get("container_name") != expected_name or
+                        (key and ref not in (default, marker)) or (key and effective.get("build")) or
+                        (stack / "compose.override.yaml").exists() or (stack / "compose.override.yml").exists()):
+                    row.update(status="PRESERVED", reason="custom or unproven effective Compose selection")
+                    continue
+                if ref not in tags:
+                    p = observe(["docker", "image", "inspect", ref, "--format", "{{.Id}}"])
+                    image = p.stdout.strip()
+                    tags[ref] = image if p.returncode == 0 and IMAGE_ID.fullmatch(image) else None
+                local = tags[ref]
+                if not local:
+                    row["reason"] = "local tag identity unavailable"
+                    continue
+                p = observe(["docker", "container", "inspect", expected_name])
+                if p.returncode:
+                    row["reason"] = "container inspection unavailable"
+                    continue
+                rows = json.loads(p.stdout)
+                if not isinstance(rows, list) or len(rows) != 1:
+                    raise ValueError("ambiguous container")
+                obj = rows[0]; cfg = obj["Config"]; labels = cfg["Labels"]
+                if (obj.get("Name") != "/" + expected_name or cfg.get("Image") != ref or
+                        labels.get("com.docker.compose.project") != "hermesstack" or
+                        labels.get("com.docker.compose.service") != name or
+                        not labels.get("com.docker.compose.project.working_dir") or
+                        Path(labels["com.docker.compose.project.working_dir"]).resolve() != stack or
+                        not IMAGE_ID.fullmatch(obj["Image"]) or not re.fullmatch(r"[0-9a-f]{64}", obj["Id"]) or
+                        type(obj["State"]["Running"]) is not bool):
+                    row["reason"] = "container ownership or effective image selection unavailable"
+                    continue
+                row.update(status="ALIGNED" if obj["Image"] == local else "MISMATCH",
+                           localImageId=local, containerImageId=obj["Image"], containerId=obj["Id"],
+                           running=obj["State"]["Running"])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+                row["reason"] = "bounded image observation unavailable"
+        states = {r["status"] for r in result["services"].values()}
+        result["status"] = ("MISMATCH" if "MISMATCH" in states else "UNVERIFIED" if "UNVERIFIED" in states or not states
+                            else "PRESERVED" if "PRESERVED" in states else "ALIGNED")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def cmd_deployment(args: argparse.Namespace) -> int:
+    stack = Path(args.stack).resolve()
+    opts = json.loads((stack / "install-options.json").read_text(encoding="utf-8"))
+    report = deployment_inventory(stack, opts)
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        print("Managed deployment alignment: " + report["status"] + " (local identities; registry currency and provenance separate)")
+        for name, item in report["services"].items():
+            if item["status"] != "ALIGNED":
+                print(name + ": " + item["status"] + " " + str(item.get("reason", "")) +
+                      (" local=" + item["localImageId"] + " container=" + item["containerImageId"] if item["status"] == "MISMATCH" else ""))
+    return 10 if report["status"] == "MISMATCH" else 2 if report["status"] == "UNVERIFIED" else 0
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     stack = Path(args.stack).resolve()
     lines = env_lines(stack / ".env")
@@ -779,6 +1133,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         "channels": {key: get_env(lines, key) for key in [*image_keys, "QMD_VERSION"] if get_env(lines, key)},
         "images": images,
         "hermesContainer": inspect_hermes_container(stack, images.get("HERMES_IMAGE")),
+        "deploymentObservation": deployment_inventory(stack, json.loads((stack / "install-options.json").read_text(encoding="utf-8"))),
         "honcho": honcho,
         "directml": {
             "policy": "LatticeVale compatibility envelope",
@@ -794,6 +1149,19 @@ def cmd_record(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("build-qmd")
+    p.add_argument("--stack", default=".")
+    p.add_argument("--pull", action="store_true")
+    p.add_argument("--require-owned", action="store_true")
+    p.set_defaults(func=cmd_build_qmd)
+    p = sub.add_parser("qmd-runtime")
+    p.add_argument("--stack", default=".")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_qmd_runtime)
+    p = sub.add_parser("deployment")
+    p.add_argument("--stack", default=".")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_deployment)
     p = sub.add_parser("reconcile")
     p.add_argument("--stack", default=".")
     p.add_argument("--refresh", action="store_true")

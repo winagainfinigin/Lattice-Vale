@@ -34,6 +34,7 @@ IMAGES = (
     ("OLLAMA_IMAGE", "ollama", "ollama/ollama:latest"),
 )
 SEARCH_IMAGES = {"VALKEY_IMAGE": "searxng-valkey", "SEARXNG_IMAGE": "searxng"}
+OTHER_REGISTRY_SERVICES = {"SYNAPSE_IMAGE": "synapse", "POSTGRES_IMAGE": "synapse-db", "PGVECTOR_IMAGE": "honcho-db", "REDIS_IMAGE": "honcho-redis", "OLLAMA_IMAGE": "ollama"}
 DIGEST = re.compile(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", re.MULTILINE)
 VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
 
@@ -247,6 +248,16 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                 row = data.get("services", {}).get(SEARCH_IMAGES[key], {})
                 if row.get("image") != current or row.get("build"):
                     continue
+            if key in OTHER_REGISTRY_SERVICES:
+                effective = command(["docker", "compose", "config", "--format", "json"], 30, cwd=stack)
+                model = json.loads(effective.stdout) if effective.returncode == 0 else {}
+                service = OTHER_REGISTRY_SERVICES[key]
+                row = model.get("services", {}).get(service, {})
+                if model.get("name") != "hermesstack" or not row:
+                    errors.append(f"Cannot verify effective Compose image channel: {key}")
+                    continue
+                if row.get("image") != current or row.get("build"):
+                    continue
             if key == "HERMES_IMAGE":
                 channel = hermes_effective_channel(stack)
                 if channel == "override":
@@ -279,6 +290,17 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                     isinstance(d, str) and re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", d) for d in digests):
                 errors.append(f"Cannot verify locally imported Docker image digest: {key}")
                 continue
+            if key in OTHER_REGISTRY_SERVICES:
+                local_image = command(["docker", "image", "inspect", current, "--format", "{{.Id}}"], 20)
+                local_id = local_image.stdout.strip()
+                if local_image.returncode or not re.fullmatch(r"sha256:[0-9a-f]{64}", local_id):
+                    errors.append(f"Cannot verify local image identity: {key}")
+                else:
+                    drift = search_image_drift(stack, OTHER_REGISTRY_SERVICES[key], current, local_id)
+                    if drift == "stale":
+                        errors.append(f"Managed container image differs from local tag: {key}; local deployment review required")
+                    elif drift == "unknown":
+                        errors.append(f"Cannot verify owned container image ID: {key}")
             registry = command(["docker", "buildx", "imagetools", "inspect", current], 30)
             match = DIGEST.search(registry.stdout)
             if registry.returncode or not match:
@@ -299,6 +321,7 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                     updates.append(f"Managed search container image differs from local tag: {key}")
                 elif drift == "unknown":
                     errors.append(f"Cannot verify owned search container image ID: {key}")
+
         except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError, AttributeError):
             errors.append(f"Cannot compare image digests: {key}")
     return updates, errors
@@ -365,6 +388,24 @@ def optional_sources(stack: Path, env: dict[str, str], options: dict) -> tuple[l
                         errors.append("Cannot determine current QMD stable release")
                     elif tuple(map(int, proposed.groups())) > tuple(map(int, match.groups())):
                         updates.append("Newer QMD npm release")
+                # Compare both actual deployments separately from npm currency.
+                effective = command(["docker", "compose", "config", "--format", "json"], 30, cwd=stack)
+                model = json.loads(effective.stdout) if effective.returncode == 0 else {}
+                if model.get("name") != "hermesstack":
+                    errors.append("Cannot verify effective QMD Compose selection")
+                else:
+                    image = command(["docker", "image", "inspect", "hermes-qmd:local", "--format", "{{.Id}}"], 20)
+                    local_id = image.stdout.strip()
+                    for service in ("qmd", "qmd-indexer"):
+                        row = model.get("services", {}).get(service, {})
+                        if row.get("image") != "hermes-qmd:local":
+                            continue
+                        if image.returncode or not re.fullmatch(r"sha256:[0-9a-f]{64}", local_id):
+                            errors.append("Cannot verify QMD local image identity")
+                            break
+                        drift = search_image_drift(stack, service, "hermes-qmd:local", local_id)
+                        if drift in ("stale", "unknown"):
+                            errors.append(f"QMD deployment {service}: {drift}; local deployment review required")
         except (OSError, ValueError, HTTPException, RecursionError, subprocess.TimeoutExpired):
             errors.append("Cannot compare QMD npm versions")
     if options.get("honcho"):
@@ -398,7 +439,7 @@ def optional_sources(stack: Path, env: dict[str, str], options: dict) -> tuple[l
     return updates, errors
 
 
-def check(stack: Path) -> tuple[list[str], list[str]]:
+def check(stack: Path, *, skip_apt_refresh: bool = False) -> tuple[list[str], list[str]]:
     if not stack.is_dir() or stack.is_symlink():
         return [], ["Managed stack directory is absent or unsafe"]
     try:
@@ -408,7 +449,7 @@ def check(stack: Path) -> tuple[list[str], list[str]]:
             raise ValueError("invalid options")
     except (OSError, ValueError, TypeError):
         return [], ["Managed options or environment cannot be read"]
-    updates, errors = latest_apt()
+    updates, errors = ([], ["APT availability not verified: per-run package-index refresh skipped"]) if skip_apt_refresh else latest_apt()
     for probe in (image_updates,):
         available, unknown = probe(env, options, stack)
         updates.extend(available)
@@ -420,10 +461,10 @@ def check(stack: Path) -> tuple[list[str], list[str]]:
 
 
 def main() -> int:
-    if len(sys.argv) != 2 or os.geteuid() != 0:
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in ("refresh-apt", "skip-apt-refresh")) or os.geteuid() != 0:
         print("Managed update check requires a stack path and root privileges", file=sys.stderr)
         return 2
-    updates, unknown = check(Path(sys.argv[1]))
+    updates, unknown = check(Path(sys.argv[1]), skip_apt_refresh=len(sys.argv) == 3 and sys.argv[2] == "skip-apt-refresh")
     for item in updates:
         print("UPDATE: " + item)
     for item in unknown:

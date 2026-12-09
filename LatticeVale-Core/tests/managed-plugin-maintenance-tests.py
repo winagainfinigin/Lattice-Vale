@@ -492,7 +492,7 @@ class RuntimeObservationTests(unittest.TestCase):
 
     def test_script_wiring_and_independent_scope(self):
         ps=(ROOT/'Install-LatticeVale.ps1').read_text()
-        block=ps.split('# Catalog plugins are an independent maintenance scope.',1)[1].split('$skipUbuntuAptRefresh = $false',1)[0]
+        block=ps.split('# Catalog plugins are an independent maintenance scope.',1)[1].split('$aptRefreshNeeded =',1)[0]
         self.assertIn("'check', '--stack'",block)
         self.assertNotIn('$forceManagedUpdate = $true',block)
         self.assertNotIn('$refreshPrerequisitesOnly = $true',block)

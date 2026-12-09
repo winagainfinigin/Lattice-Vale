@@ -1746,7 +1746,7 @@ case "$cmd" in
     if ((${#update_services[@]})); then
       timeout --foreground --kill-after=15s 3600s docker compose pull --ignore-buildable "${update_services[@]}"
     fi
-    [[ "$(opt_bool qmd)" == true ]] && timeout --foreground --kill-after=15s 3600s docker compose build --pull qmd
+    [[ "$(opt_bool qmd)" == true ]] && timeout --foreground --kill-after=15s 3600s python3 -B ./managed-upstreams.py build-qmd --stack . --pull
     if [[ "$(opt_bool honcho)" == true ]]; then
       # managed-upstreams.py already advanced an installer-owned checkout to the
       # newest stable semantic-version tag. Custom source remains user-owned.

@@ -96,6 +96,10 @@ def _runtime_findings(audit: dict[str, Any]) -> list[dict[str, str]]:
                     "detail": str(item.get("detail") or ""),
                 }
             )
+    for item in audit.get("maintenanceFindings", []):
+        if isinstance(item, dict) and item.get("status") in _BAD_AUDIT_STATES:
+            findings.append({"component": str(item.get("component", "maintenance")),
+                             "status": item["status"], "detail": str(item.get("detail", ""))})
     return findings
 
 
@@ -140,6 +144,8 @@ def build_plan(snapshot: StackSnapshot, audit: dict[str, Any], audit_error: str 
     warnings = list(snapshot.warnings)
     if audit_error:
         warnings.append(audit_error)
+    if audit.get("verificationPending"):
+        warnings.append("Some managed deployment or profile verification is incomplete; no automatic replacement authorized by this observation.")
     if snapshot.user_override_present:
         warnings.append(
             "compose.override.yaml is user-owned and remains opaque to this planner; it will not be normalized or rewritten"
@@ -173,6 +179,7 @@ def build_plan(snapshot: StackSnapshot, audit: dict[str, Any], audit_error: str 
         "architectureActions": architecture_actions,
         "runtimeFindings": runtime_findings,
         "needsRepair": needs_repair,
+        "verificationPending": bool(audit_error or not audit or audit.get("verificationPending")),
         "explicitIdentityRebuildRequested": explicit_identity_rebuild,
         "destructiveOperations": (
             ["explicit installer-owned Matrix identity rebuild is requested by current options"]
@@ -253,6 +260,8 @@ def _print_human(plan: dict[str, Any]) -> None:
     if plan["needsRepair"]:
         print("Plan result: REPAIR/VERIFICATION WORK DETECTED")
         print("Apply: rerun Install-LatticeVale.ps1 and choose Resume / repair.")
+    elif plan.get("verificationPending"):
+        print("Plan result: VERIFICATION INCOMPLETE; absence of repair findings is not proof of convergence")
     else:
         print("Plan result: NO REPAIR WORK DETECTED")
     print("No changes were made.")

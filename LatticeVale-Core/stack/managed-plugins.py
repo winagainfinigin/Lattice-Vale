@@ -607,6 +607,7 @@ def verify_existing_activation(home, profile):
     with bind_profile_scope(home, hydrate_secrets=True):
         state, detail, restart = verify_memory_provider(home, profile, owned[0])
     return {"status": state, "reason": detail, "changed": False,
+            "pluginRevision": owned[1],
             "restart_required": isinstance(restart, tuple),
             "restart_target": restart[0] if isinstance(restart, tuple) else None,
             "restart_generation": restart[1] if isinstance(restart, tuple) else None}
@@ -870,7 +871,7 @@ def write_pending(stack, pending, restarts=None):
         Path(tmp).unlink(missing_ok=True)
 
 
-def record_maintenance_status(stack, phase, result):
+def record_maintenance_status(stack, phase, result, *, profiles_observed=None):
     """Publish only bounded status labels, never provider config or task content."""
     parent = activation_path(stack).parent
     path = parent / "managed-plugin-maintenance-status.json"
@@ -882,6 +883,9 @@ def record_maintenance_status(stack, phase, result):
         if not isinstance(data, dict):
             raise ValueError("invalid managed plugin status")
     data[phase] = {"status": result, "observedAt": int(time.time())}
+    if profiles_observed is not None:
+        data[phase]["profiles"] = profiles_observed
+        data[phase]["scope"] = "recorded per-profile fresh-agent activation/exclusion; not live memory I/O"
     fd, name = tempfile.mkstemp(prefix=path.name + ".", dir=parent)
     try:
         with os.fdopen(fd,"w",encoding="utf-8") as f:
@@ -921,13 +925,21 @@ def maintain_stack(stack, mode, *, review_required=False):
         cid = container(stack)
         deadline = time.monotonic() + 240
         restart_targets = {}
+        observed = {}
         for name in sorted(pending):
+            observed[name] = {"status":"deferred", "observedAt":int(time.time())}
             try:
                 remaining = int(deadline - time.monotonic()) - 15
                 if name not in roster or remaining < 10 or container(stack) != cid:
                     raise ValueError("profile, container or verification deadline unavailable")
                 result = worker(stack, cid, name, roster[name], "activate", min(remaining, 45))
                 print(f"Managed plugin {name}/honcho activation: {result['status'].upper()} - {result['reason']}", flush=True)
+                observed[name]["status"] = ("current" if result["status"] == "current" else
+                    "excluded" if result["status"] == "preserved" and result.get("activation_excluded") is True else "deferred")
+                observed[name]["containerId"] = cid if isinstance(cid,str) and CID.fullmatch(cid) else None
+                revision = result.get("pluginRevision")
+                if isinstance(revision,str) and re.fullmatch(r"[0-9a-f]{40}", revision):
+                    observed[name]["pluginRevision"] = revision
                 target = result.get("restart_target")
                 generation = result.get("restart_generation")
                 if (result.get("restart_required") is True and isinstance(target, str) and target in {"default", name}
@@ -944,7 +956,9 @@ def maintain_stack(stack, mode, *, review_required=False):
                     pending.remove(name)
                     write_pending(stack, pending)
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                observed[name]["status"] = "deferred"
                 print(f"Managed plugin {name}/honcho activation: UNVERIFIED - ownership or probe unavailable", flush=True)
+        record_maintenance_status(stack, "activation", "deferred" if pending else "assessed", profiles_observed=observed)
         if pending and restart_targets and mode in {"probe-activation", "reassess-activation"}:
             # Record before handing off: an interrupted restart must not cause
             # an unbounded restart loop. A new generation may be tried once.
@@ -1047,9 +1061,6 @@ def main():
     try:
         stack = Path(args.stack)
         rc = maintain_stack(stack, args.mode, review_required=args.review_required)
-        if args.mode in {"reassess-activation", "probe-activation", "clear-activation"}:
-            owned, _ = safe_stack(stack)
-            record_maintenance_status(owned, "activation", "assessed" if rc == 0 else "deferred")
         return rc
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         if args.mode != "check":
