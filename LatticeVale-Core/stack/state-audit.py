@@ -2042,7 +2042,7 @@ def main() -> int:
             report["maintenanceFindings"].append({"component":"runtime:"+name,"status":"PARTIAL","detail":"selected owned service is not running while stack is active"})
         if item.get("status") == "MISMATCH":
             report["maintenanceFindings"].append({"component":"deployment:"+name,"status":"PARTIAL",
-                "detail":"owned container/local tag image mismatch; direction and safe replacement require review"})
+                "detail":"owned container/local tag image mismatch (" + item.get("identityEvidence", "identity comparison") + "); direction and safe replacement require review"})
     if report["qmdIndexObservation"]["status"] in ("FAILED_ATTEMPT", "OVERDUE_OR_LONG_RUNNING"):
         report["maintenanceFindings"].append({"component":"qmd-indexer","status":"UNKNOWN","detail":"recorded indexing failure or overdue progress; inspect before repair"})
     for item in report["honchoProfiles"]:
@@ -2131,6 +2131,8 @@ def main() -> int:
         for name, item in report["deployment"].get("services", {}).items():
             if item.get("status") == "MISMATCH":
                 print(f"  {name}: local={item['localImageId']} container={item['containerImageId']}; review before replacement")
+            elif item.get("status") == "ALIGNED" and item.get("localImageId") != item.get("containerImageId"):
+                print(f"  {name}: ALIGNED (equivalent platform manifest; top-level IDs differ)")
             elif item.get("status") != "ALIGNED":
                 print(f"  {name}: {item['status']} - {item.get('reason','')}")
         if selected("qmd"):

@@ -3585,6 +3585,7 @@ function Invoke-BundledStackAudit([string]$Name, [string]$User, [string]$LinuxHo
     $archSource = Join-Path $PSScriptRoot 'stack\latticevale_arch.py'
     $pluginAuditSource = Join-Path $PSScriptRoot 'stack\managed-plugins.py'
     $upstreamAuditSource = Join-Path $PSScriptRoot 'stack\managed-upstreams.py'
+    $imageIdentitySource = Join-Path $PSScriptRoot 'stack\latticevale_image_identity.py'
     $compatSource = Join-Path $PSScriptRoot 'compatibility.conf'
     if (-not (Test-Path -LiteralPath $auditSource -PathType Leaf) -or -not (Test-Path -LiteralPath $archSource -PathType Leaf) -or -not (Test-Path -LiteralPath $compatSource -PathType Leaf)) { return $null }
     $stageName = "latticevale-audit-$([guid]::NewGuid().ToString('N'))"
@@ -3597,6 +3598,7 @@ function Invoke-BundledStackAudit([string]$Name, [string]$User, [string]$LinuxHo
         Copy-LocalFileToWslRoot $Name $archSource "$stageLinux/latticevale_arch.py" '0644'
         Copy-LocalFileToWslRoot $Name $pluginAuditSource "$stageLinux/managed-plugins.py" '0644'
         Copy-LocalFileToWslRoot $Name $upstreamAuditSource "$stageLinux/managed-upstreams.py" '0644'
+        Copy-LocalFileToWslRoot $Name $imageIdentitySource "$stageLinux/latticevale_image_identity.py" '0644'
         Copy-LocalFileToWslRoot $Name $compatSource "$stageLinux/compatibility.conf" '0644'
         $windowsSnapshot = Get-LatticeValeWindowsHardwareSnapshot $bundleVersion
         $snapshotJson = $windowsSnapshot | ConvertTo-Json -Depth 8 -Compress
@@ -7642,6 +7644,7 @@ $requiredBundleFiles = @(
     'stack\gateway-park-policy.py',
     'stack\manage.sh',
     'stack\managed-upstreams.py',
+    'stack\latticevale_image_identity.py',
     'stack\managed-plugins.py',
     'stack\resource-burst-controller.py',
     'stack\state-audit.py',
@@ -9291,7 +9294,20 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
     $aptRefreshChoiceMade = $true
     Write-Step 'Checking latest-supported managed software for Option 1'
     $aptAvailabilityMode = if ($skipUbuntuAptRefresh) { 'skip-apt-refresh' } else { 'refresh-apt' }
-    $updateCheck = Invoke-NativeProcessCapture 'wsl.exe' @('-d', $DistroName, '-u', 'root', '--', 'python3', '-', $stackLinuxPath, $aptAvailabilityMode) 600 $updateCheckFile
+    $updateStage = "/tmp/latticevale-updatecheck-$([guid]::NewGuid().ToString('N'))"
+    $updateCheck = [pscustomobject]@{ Success = $false; StdOut = ''; Text = 'Private update-check staging unavailable.' }
+    $stageResult = Invoke-WslDirectCapture $DistroName 'root' 'install' @('-d','-m','0700',$updateStage) 30
+    if ($stageResult.Success) {
+        try {
+            Copy-LocalFileToWslRoot $DistroName $updateCheckFile "$updateStage/check-managed-updates.py" '0600'
+            Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'stack\latticevale_image_identity.py') "$updateStage/latticevale_image_identity.py" '0600'
+            $updateCheck = Invoke-WslDirectCapture $DistroName 'root' 'python3' @('-I','-B',"$updateStage/check-managed-updates.py",$stackLinuxPath,$aptAvailabilityMode) 600
+        } catch {
+            Write-Warning 'Managed-update checker staging failed; availability is unverified and local-first repair remains available.'
+        } finally {
+            [void](Invoke-WslDirectCapture $DistroName 'root' 'rm' @('-rf',$updateStage) 30)
+        }
+    }
     $updateVerdict = 'unknown'
     $updateScope = 'unknown'
     if ($updateCheck.Success) {
@@ -9569,7 +9585,7 @@ if (-not $mkdirProbe.Success) {
 try {
     Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'compatibility.conf') "$stageLinux/compatibility.conf" '0600'
     Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'linux\bootstrap.sh') "$stageLinux/linux/bootstrap.sh" '0600'
-    foreach ($file in @('compose.yaml','Dockerfile.qmd','configure-stack.sh','gateway-multiplex-verify.py','gateway-park-policy.py','manage.sh','managed-upstreams.py','managed-plugins.py','state-audit.py','latticevale_readonly.py','latticevale_arch.py','hardware-capabilities.py','backend-capabilities.py','runtime-policy.py','resource-burst-controller.py','diagnostics.py','repair-plan.py','audit-free.py','checkpoint-metadata.json','qmd-index-cycle.sh','native-ollama-relay.py','native-ollama-relay.sh','directml-gateway.py','directml-gateway.sh','directml-requirements.txt')) {
+    foreach ($file in @('compose.yaml','Dockerfile.qmd','configure-stack.sh','gateway-multiplex-verify.py','gateway-park-policy.py','manage.sh','managed-upstreams.py','latticevale_image_identity.py','managed-plugins.py','state-audit.py','latticevale_readonly.py','latticevale_arch.py','hardware-capabilities.py','backend-capabilities.py','runtime-policy.py','resource-burst-controller.py','diagnostics.py','repair-plan.py','audit-free.py','checkpoint-metadata.json','qmd-index-cycle.sh','native-ollama-relay.py','native-ollama-relay.sh','directml-gateway.py','directml-gateway.sh','directml-requirements.txt')) {
         Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot "stack\$file") "$stageLinux/stack/$file" '0600'
     }
     $optionsJson = $options | ConvertTo-Json -Depth 8 -Compress

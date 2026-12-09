@@ -318,7 +318,7 @@ class RegressionQCTests(unittest.TestCase):
 
     def test_qmd_receipt_requires_exact_version_and_image(self):
         inputs={'recipeSha256':'c'*64,'buildModelSha256':'d'*64,'channel':'latest'}
-        rows={'qmd':('a'*64,self.old),'qmd-indexer':('b'*64,self.old)}
+        rows={'qmd':('a'*64,self.old,'MISMATCH'),'qmd-indexer':('b'*64,self.old,'MISMATCH')}
         path=self.up.qmd_receipt_path(self.root)
         with patch.dict(self.g,managed_qmd_build_inputs=Mock(return_value=inputs),qmd_tag_image_id=Mock(return_value=self.tag),qmd_runtime_rows=Mock(return_value=rows)):
             self.assertEqual(self.up.qmd_runtime_plan(self.root),(11,None))
@@ -355,12 +355,12 @@ class RegressionQCTests(unittest.TestCase):
         inputs={'recipeSha256':'c'*64,'buildModelSha256':'d'*64,'channel':'latest'}
         receipt={'schema':1,**inputs,'imageId':self.tag,'resolvedVersion':'2.9.0'}
         self.up.qmd_receipt_path(self.root).write_text(json.dumps(receipt))
-        rows={'qmd':('a'*64,self.old),'qmd-indexer':('b'*64,self.old)}
+        rows={'qmd':('a'*64,self.old,'MISMATCH'),'qmd-indexer':('b'*64,self.old,'MISMATCH')}
         calls=[]
         def replace(stack,args,timeout):
             self.assertEqual(args[:-1],['up','-d','--pull','never','--no-build','--no-deps','--force-recreate'])
-            svc=args[-1]; calls.append(svc); rows[svc]=(hashlib.sha256(svc.encode()).hexdigest(),self.tag)
-        with patch.dict(self.g,managed_qmd_build_inputs=Mock(return_value=inputs),qmd_tag_image_id=Mock(return_value=self.tag),qmd_runtime_rows=Mock(side_effect=lambda stack:dict(rows)),honcho_compose=Mock(side_effect=replace),reconcile_honcho_replacement_resources=Mock(),run=Mock(return_value=self.completed('healthy'))):
+            svc=args[-1]; calls.append(svc); rows[svc]=(hashlib.sha256(svc.encode()).hexdigest(),self.tag,'ALIGNED')
+        with patch.dict(self.g,managed_qmd_build_inputs=Mock(return_value=inputs),qmd_tag_image_id=Mock(return_value=self.tag),qmd_runtime_rows=Mock(side_effect=lambda stack, **kw:dict(rows)),honcho_compose=Mock(side_effect=replace),reconcile_honcho_replacement_resources=Mock(),run=Mock(return_value=self.completed('healthy'))):
             self.assertEqual(self.up.cmd_qmd_runtime(Namespace(stack=str(self.root),apply=True)),10)
             self.assertEqual(calls,['qmd','qmd-indexer'])
             self.assertEqual(self.g['reconcile_honcho_replacement_resources'].call_count,2)
@@ -402,6 +402,115 @@ class RegressionQCTests(unittest.TestCase):
             script='set -eu\nopt_bool() { echo "$FORCED"; }\nopt_text() { echo resume; }\ntimeout() { if [ "$ANSWER" = unavailable ]; then return 1; fi; echo "$ANSWER"; }\ndatabase_manual_maintenance_due() {'+body+'\n}\nif database_manual_maintenance_due synapse-db synapse; then echo due; else echo skip; fi\n'
             proc=subprocess.run(['bash','-c',script],env={**os.environ,'FORCED':forced,'ANSWER':answer},capture_output=True,text=True,timeout=10,check=True)
             self.assertEqual(proc.stdout.splitlines()[-1],expected)
+
+class PlatformImageIdentityTests(unittest.TestCase):
+    # Exact three identities observed on Docker 29.10.1 in the user's QC.
+    local = "sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf"
+    running = "sha256:5f667e716d3899b935aa34bea216fafc64aab6aa26636dae2db76881b526e614"
+    manifest = "sha256:5d522d0586817f1c679d9ae2c1952fc2989fefe65d48738982b48501c558f6ee"
+    media = "application/vnd.oci.image.manifest.v1+json"
+
+    def setUp(self):
+        import runpy
+        self.helper = runpy.run_path(str(ROOT/'stack/latticevale_image_identity.py'))['compare_container_image']
+        self.up = types.SimpleNamespace(**runpy.run_path(str(ROOT/'stack/managed-upstreams.py')))
+        self.row = {'Image':self.running,'ImageManifestDescriptor':self.descriptor(self.manifest)}
+
+    def descriptor(self, digest):
+        return {'digest':digest,'mediaType':self.media,'platform':{'os':'linux','architecture':'amd64'}}
+
+    def response(self, digest=None, *, descriptor=True, arch='amd64', rc=0):
+        import subprocess
+        digest = digest or self.manifest
+        meta = {'Id':digest,'Os':'linux','Architecture':arch}
+        if descriptor: meta['Descriptor']=self.descriptor(digest)
+        return subprocess.CompletedProcess([],rc,json.dumps([meta]),'')
+
+    def check(self, row, local, response):
+        inspect=Mock(return_value=response)
+        return self.helper(row,local,inspect),inspect
+
+    def test_exact_qc_platform_manifest_equivalence(self):
+        verdict,probe=self.check(self.row,self.local,self.response())
+        self.assertEqual(verdict,('ALIGNED','platform manifest'))
+        probe.assert_called_once_with(['docker','image','inspect','--platform','linux/amd64',self.local])
+        # Exact digest equality remains provable if the experimental image
+        # Descriptor field is not emitted, or no platform API call is needed.
+        self.assertEqual(self.check(self.row,self.local,self.response(descriptor=False))[0][0],'ALIGNED')
+        verdict,probe=self.check(self.row,self.manifest,self.response(rc=1))
+        self.assertEqual(verdict[0],'ALIGNED'); probe.assert_not_called()
+
+    def test_distinct_platform_manifest_even_with_equal_top_level_ids(self):
+        different='sha256:'+'d'*64
+        row={**self.row,'Image':self.local}
+        self.assertEqual(self.check(row,self.local,self.response(different))[0],('MISMATCH','platform manifest'))
+        self.assertEqual(self.check(row,self.local,self.response(different,descriptor=False))[0][0],'UNVERIFIED')
+
+    def test_malformed_unavailable_wrong_platform_and_legacy(self):
+        self.assertEqual(self.check(self.row,self.local,self.response(rc=1))[0][0],'UNVERIFIED')
+        self.assertEqual(self.check(self.row,self.local,self.response(arch='arm64'))[0][0],'UNVERIFIED')
+        self.assertEqual(self.check({**self.row,'ImageManifestDescriptor':{}},self.local,self.response())[0][0],'UNVERIFIED')
+        self.assertEqual(self.check({'Image':self.running,'Driver':'overlayfs'},self.local,self.response())[0][0],'UNVERIFIED')
+        for raw,expected in ((self.local,'ALIGNED'),(self.running,'MISMATCH')):
+            verdict,probe=self.check({'Image':raw,'Driver':'overlay2'},self.local,self.response(rc=1))
+            self.assertEqual(verdict,(expected,'legacy image ID')); probe.assert_not_called()
+        self.assertEqual(self.check({'Image':'invalid'},self.local,self.response())[0][0],'UNVERIFIED')
+
+    def test_real_deployment_inventory_consumes_platform_relation(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve(); (root/'.env').write_text('')
+            model={'name':'hermesstack','services':{'hermes':{'image':'nousresearch/hermes-agent:latest','container_name':'hermes-agent'},
+                'synapse':{'image':'matrixdotorg/synapse:latest','container_name':'hermes-synapse'},
+                'synapse-db':{'image':'postgres:16-alpine','container_name':'hermes-synapse-db'}}}
+            def invoke(argv,**kw):
+                def done(out): return subprocess.CompletedProcess(argv,0,out,'')
+                if argv[:3]==['docker','compose','config']: return done(json.dumps(model))
+                if argv[:4]==['docker','image','inspect','--platform']:
+                    self.assertEqual(argv[-1],self.local); return self.response()
+                if argv[:3]==['docker','image','inspect']: return done(self.local)
+                if argv[:3]==['docker','container','inspect']:
+                    name=argv[3]; svc='hermes' if name=='hermes-agent' else name[7:]
+                    obj={'Name':'/'+name,'Image':self.local,'Id':hashlib.sha256(svc.encode()).hexdigest(),'State':{'Running':True},
+                         'Config':{'Image':model['services'][svc]['image'],'Labels':{'com.docker.compose.project':'hermesstack','com.docker.compose.service':svc,'com.docker.compose.project.working_dir':str(root)}}}
+                    if svc=='synapse-db': obj.update(self.row)
+                    return done(json.dumps([obj]))
+                self.fail('unexpected operation: '+str(argv))
+            with patch.dict(self.up.deployment_inventory.__globals__,run=Mock(side_effect=invoke)):
+                report=self.up.deployment_inventory(root,{'matrix':True})
+            self.assertEqual(report['status'],'ALIGNED')
+            self.assertEqual(report['services']['synapse-db']['identityEvidence'],'platform manifest')
+            self.assertEqual(report['services']['synapse-db']['containerImageId'],self.running)
+
+    def test_scoped_search_equivalence_never_recreates(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as td:
+            row={**self.row,'Id':'1'*64,'State':{'Running':True}}
+            g=self.up.cmd_search_images.__globals__
+            with patch.dict(g,scoped_search_model=Mock(return_value=('searxng-valkey','valkey/valkey:8-alpine')),
+                            scoped_search_container=Mock(return_value=row),scoped_search_local_image=Mock(return_value=(self.local,[])),
+                            run=Mock(return_value=self.response()),honcho_compose=Mock()):
+                self.assertEqual(self.up.cmd_search_images(Namespace(stack=td,keys='VALKEY_IMAGE',phase='reconcile')),0)
+                g['honcho_compose'].assert_not_called()
+                g['run'].return_value=self.response(rc=1)
+                self.assertEqual(self.up.cmd_search_images(Namespace(stack=td,keys='VALKEY_IMAGE',phase='reconcile')),1)
+                g['honcho_compose'].assert_not_called()
+
+class VerifyImageGuidanceTests(unittest.TestCase):
+    def test_healthy_equivalence_and_genuine_drift_advice(self):
+        import subprocess
+        manage=(ROOT/'stack/manage.sh').read_text()
+        body=manage.split('\nverify() {',1)[1].split('\n}\n',1)[0]
+        for overall, alignment, pending, code, expected in (
+            ('HEALTHY','ALIGNED',False,0,'HEALTHY (confirmed twice)'),
+            ('HEALTHY','UNVERIFIED',True,0,'some deployment/profile evidence remains unverified'),
+            ('NEEDS_REPAIR','MISMATCH',False,2,'Resume / repair alone may preserve this condition')):
+            with self.subTest(alignment=alignment):
+                audit={'overall':overall,'serviceHealth':'HEALTHY','deployment':{'status':alignment},'verificationPending':pending,'windowsFollowup':[],'honchoProfiles':[]}
+                script='docker_ready() { return 0; }\npython3() { printf "%s\\n" "$AUDIT"; }\nstatus() { :; }\nverify() {'+body+'\n}\nverify 5\n'
+                proc=subprocess.run(['bash','-c',script],env={**os.environ,'AUDIT':json.dumps(audit)},text=True,capture_output=True,timeout=10)
+                self.assertEqual(proc.returncode,code,proc.stdout+proc.stderr)
+                self.assertIn(expected,proc.stdout+proc.stderr)
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

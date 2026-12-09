@@ -18,6 +18,12 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 
+def hermes_observation(image, ref, project, workdir, service, descriptor=None):
+    return json.dumps([{'Name':'/hermes-agent','Image':image,'ImageManifestDescriptor':descriptor,
+                        'Config':{'Image':ref,'Labels':{'com.docker.compose.project':project,
+                        'com.docker.compose.project.working_dir':workdir,'com.docker.compose.service':service}}}])
+
+
 def process(stdout: str = '', rc: int = 0, stderr: str = ''):
     return subprocess.CompletedProcess([], rc, stdout, stderr)
 
@@ -53,7 +59,7 @@ with tempfile.TemporaryDirectory() as td:
             assert cwd == stack
             return process(json.dumps({'name':'hermesstack','services':{'hermes':{'image':'nousresearch/hermes-agent:latest'}}}))
         if args[:3] == ['docker','container','inspect']:
-            return process('\n'.join(map(json.dumps,[current_image_id,'nousresearch/hermes-agent:latest','hermesstack',str(stack),'hermes'])))
+            return process(hermes_observation(current_image_id,'nousresearch/hermes-agent:latest','hermesstack',str(stack),'hermes'))
         if args[:3] == ['docker','image','inspect'] and args[3] == 'nousresearch/hermes-agent:latest':
             return process(json.dumps(current_image_id)+'\n'+json.dumps(['docker.io/nousresearch/hermes-agent@'+digest]))
         if args[:3] == ['docker','buildx','imagetools']:
@@ -82,7 +88,7 @@ with tempfile.TemporaryDirectory() as td:
                       changes.get('project','hermesstack'),
                       changes.get('workdir',str(stack)),
                       changes.get('service','hermes')]
-            return process('\n'.join(map(json.dumps,values)))
+            return process(hermes_observation(*values))
         return current_cmd(args,timeout,cwd=cwd)
     with patch.object(mod,'command',side_effect=container_observation):
         assert mod.check(stack)==(['Managed Hermes container image ID differs from the local channel image'],[])
@@ -487,3 +493,24 @@ with tempfile.TemporaryDirectory() as td:
 assert '$searchKeys.Count -eq $updateRows.Count' in ps
 assert '$scopedSearchImages' in ps
 print('PASS search image identity and positive scoped preflight selection')
+
+# Docker 29 containerd-store manifest and index IDs must not cause false drift.
+with tempfile.TemporaryDirectory() as td:
+    stack=Path(td); service='synapse-db'; ref='postgres:16-alpine'
+    local='sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf'
+    old='sha256:5f667e716d3899b935aa34bea216fafc64aab6aa26636dae2db76881b526e614'
+    manifest='sha256:5d522d0586817f1c679d9ae2c1952fc2989fefe65d48738982b48501c558f6ee'
+    desc={'digest':manifest,'mediaType':'application/vnd.oci.image.manifest.v1+json','platform':{'os':'linux','architecture':'amd64'}}
+    row={'Name':'/hermes-'+service,'Image':old,'ImageManifestDescriptor':desc,'Config':{'Image':ref,'Labels':{'com.docker.compose.project':'hermesstack','com.docker.compose.service':service,'com.docker.compose.project.working_dir':str(stack)}}}
+    def modern(args,timeout=30,**kw):
+        if args[:3]==['docker','container','inspect']:
+            return process(json.dumps([row]))
+        assert args==['docker','image','inspect','--platform','linux/amd64',local],args
+        return process(json.dumps([{'Id':manifest,'Descriptor':desc,'Os':'linux','Architecture':'amd64'}]))
+    with patch.object(mod,'command',side_effect=modern):
+        assert mod.search_image_drift(stack,service,ref,local)=='current'
+        row['Name']='/hermes-agent'; row['Config']['Image']='nousresearch/hermes-agent:latest'; row['Config']['Labels']['com.docker.compose.service']='hermes'
+        assert mod.hermes_container_drift(stack,local)=='current'
+    with patch.object(mod,'command',side_effect=lambda args,timeout=30,**kw: modern(args,timeout,**kw) if args[:3]==['docker','container','inspect'] else process(rc=1)):
+        assert mod.hermes_container_drift(stack,local)=='unknown'
+print('PASS platform-aware managed registry and Hermes deployment comparisons')

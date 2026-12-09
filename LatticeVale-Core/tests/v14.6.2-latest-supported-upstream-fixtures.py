@@ -93,10 +93,14 @@ with tempfile.TemporaryDirectory() as tmp:
     raw = [cid, image, True, 'hermesstack', str(root), 'hermes']
     metadata = {'Id': image, 'Config': {'Labels': {'org.opencontainers.image.revision': rev, 'secret': 'hidden'}, 'Env': ['TOKEN=hidden']},
                 'RepoDigests': ['nousresearch/hermes-agent@sha256:'+'d'*64, 'user:secret@bad.invalid@sha256:'+'e'*64]}
+    def container_observation(values):
+        cid, image, running, project, workdir, service = values
+        return json.dumps([{'Id':cid,'Image':image,'State':{'Running':running},'Config':{'Labels':{
+            'com.docker.compose.project':project,'com.docker.compose.project.working_dir':workdir,'com.docker.compose.service':service}}}])
     def observation(cmd, **kwargs):
         if cmd[:3] == ['docker','container','inspect']:
             assert cmd[3] == 'hermes-agent'
-            return subprocess.CompletedProcess(cmd,0,json.dumps(raw),'')
+            return subprocess.CompletedProcess(cmd,0,container_observation(raw),'')
         assert cmd == ['docker','image','inspect',image], cmd
         return subprocess.CompletedProcess(cmd,0,json.dumps([metadata]),'')
     with patch.object(mod,'run',side_effect=observation):
@@ -115,9 +119,9 @@ with tempfile.TemporaryDirectory() as tmp:
         metadata['Id'] = 'sha256:'+'f'*64
         assert mod.inspect_hermes_container(root, None) == {'available': False}
         metadata['Id'] = image
-    first = subprocess.CompletedProcess([],0,json.dumps(raw),'')
+    first = subprocess.CompletedProcess([],0,container_observation(raw),'')
     second = subprocess.CompletedProcess([],0,json.dumps([metadata]),'')
-    replacement = subprocess.CompletedProcess([],0,json.dumps(['f'*64,*raw[1:]]),'')
+    replacement = subprocess.CompletedProcess([],0,container_observation(['f'*64,*raw[1:]]),'')
     with patch.object(mod,'run',side_effect=[first,second,replacement]):
         assert mod.inspect_hermes_container(root, None) == {'available':False}
     with patch.object(mod,'run',side_effect=subprocess.TimeoutExpired('docker',20)):
@@ -150,7 +154,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root/'install-options.json').write_text(json.dumps({'containerResourceLimits':False}))
     target='sha256:'+'a'*64; old='sha256:'+'b'*64
     inputs={'commit':'c'*40,'tag':'v3.8.0','buildModelSha256':'d'*64}
-    running={'honcho-api':('e'*64,old),'honcho-deriver':('f'*64,old)}
+    running={'honcho-api':('e'*64,old,'MISMATCH'),'honcho-deriver':('f'*64,old,'MISMATCH')}
     receipt=mod.honcho_build_receipt_path(root)
     with patch.object(mod,'managed_honcho_build_inputs',return_value=inputs) as source, patch.object(mod,'honcho_tag_image_id',return_value=target), patch.object(mod,'honcho_runtime_images',return_value=running) as live:
         assert mod.honcho_runtime_plan(root)[0]==11
@@ -170,7 +174,7 @@ with tempfile.TemporaryDirectory() as tmp:
             service=command[-1]
             assert service in ('honcho-api','honcho-deriver')
             if '--force-recreate' in command:
-                live.return_value={**live.return_value, service: (('1' if service=='honcho-api' else '2')*64,target)}
+                live.return_value={**live.return_value, service: (('1' if service=='honcho-api' else '2')*64,target,'ALIGNED')}
         health=subprocess.CompletedProcess([],0,'healthy','')
         with patch.object(mod,'honcho_compose') as retained, patch.object(mod,'run',return_value=health), redirect_stdout(StringIO()) as report:
             assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==1
@@ -181,7 +185,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert [c.args[1][-1] for c in compose.call_args_list]==['honcho-api','honcho-deriver']
             assert all(c.args[1][:-1]==['up','-d','--pull','never','--no-build','--no-deps','--force-recreate'] for c in compose.call_args_list)
         # Retry with only the deriver stale: preserve the already-current API.
-        live.return_value={'honcho-api':('1'*64,target),'honcho-deriver':('f'*64,old)}
+        live.return_value={'honcho-api':('1'*64,target,'ALIGNED'),'honcho-deriver':('f'*64,old,'MISMATCH')}
         with patch.object(mod,'honcho_compose',side_effect=replace_owned) as compose, patch.object(mod,'run',return_value=health):
             assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==10
             assert [c.args[1][-1] for c in compose.call_args_list]==['honcho-deriver']

@@ -634,6 +634,9 @@ verify() {
           echo 'Health scope: Honcho server/configuration checks; profile activation and memory I/O are not established by these audits.'
           jq -r '(.honchoProfiles // [])[] | "Honcho profile \(.name): \(.status); activation=\(.activation)"' <<<"$confirmed_audit"
         fi
+        if [[ "$(jq -r '.verificationPending // false' <<<"$confirmed_audit")" == true ]]; then
+          echo 'Service health passed; some deployment/profile evidence remains unverified. See ./manage.sh audit and repair --plan; no automatic image replacement is authorized by missing evidence.' >&2
+        fi
         # Do not print private task descriptions from the separate status command.
         status --health-only
         return 0
@@ -641,7 +644,11 @@ verify() {
       NEEDS_REPAIR)
         python3 ./state-audit.py --stack .
         echo
-        echo 'The stack has a confirmed repair condition. Rerun the Windows installer and choose Resume / repair.' >&2
+        if [[ "$(jq -r '.serviceHealth // "UNKNOWN"' <<<"$first_audit")" == HEALTHY && "$(jq -r '.deployment.status // "UNKNOWN"' <<<"$first_audit")" == MISMATCH ]]; then
+          echo 'Services are healthy, but owned deployment image drift remains. Inspect ./manage.sh repair --plan; establish provenance and a verified backup before replacement. Resume / repair alone may preserve this condition.' >&2
+        else
+          echo 'The stack has a confirmed repair condition. Rerun the Windows installer and choose Resume / repair.' >&2
+        fi
         return 2
         ;;
       STOPPED)

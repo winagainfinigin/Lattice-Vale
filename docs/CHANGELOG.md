@@ -1,5 +1,11 @@
 # Changelog
 
+## 14.7.2 corrective source overlay — platform-aware Docker image identity
+
+- Fix the confirmed Docker containerd-store false deployment mismatch: the running Synapse PostgreSQL 16.16 container and local `postgres:16-alpine` tag expose different top-level IDs but the same linux/amd64 manifest. Compare the actual container manifest against a bounded, explicit-platform inspection of the immutable local image ID. Legacy classic-store identity comparisons retain exact image-ID behavior; missing or conflicting modern evidence is unverified, not permission to replace an image.
+- Use the shared comparison in deployment audits, Option 1 availability checks, Hermes recorded deployment observations, and scoped Honcho/QMD/Valkey/SearXNG convergence checks. Preserve exact registry digest, build-receipt, ownership and transaction/race guards. `manage.sh verify` distinguishes healthy service runtime with real image drift from runtime repair, and reports incomplete verification separately. No forced stateful replacement, image pull, resource-policy change or schema change is introduced by this correction.
+- Include the shared helper in bundled audit, private root update-check staging, normal stack staging, backup inventory and regression coverage. This is an overwrite source overlay; an already-published release tag and its assets must remain immutable. Live Windows/WSL/Docker validation of these modified bytes remains required.
+
 ## 14.7.2 corrective candidate — final verification reporting and QC provenance
 
 - Propagate recorded managed-deployment alignment into Windows completion reporting; mismatched and unverified deployments are no longer reported as unqualified completion.

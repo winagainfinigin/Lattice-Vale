@@ -17,6 +17,15 @@ import subprocess
 import sys
 from urllib.request import Request, urlopen
 
+import runpy
+
+_identity_source = Path(__file__).resolve().with_name("latticevale_image_identity.py")
+if not _identity_source.exists() and Path(__file__).resolve().parent.name == "linux":
+    _identity_source = Path(__file__).resolve().parents[1] / "stack/latticevale_image_identity.py"
+if os.geteuid() == 0 and (_identity_source.is_symlink() or _identity_source.stat().st_uid != 0):
+    raise PermissionError("untrusted elevated image identity helper")
+compare_container_image = runpy.run_path(str(_identity_source))["compare_container_image"]
+
 PACKAGES = (
     "ca-certificates", "curl", "git", "gnupg", "jq", "openssl", "procps",
     "python3", "python3-yaml", "sudo", "tzdata", "uidmap",
@@ -171,27 +180,26 @@ def hermes_effective_channel(stack: Path) -> str:
 
 def hermes_container_drift(stack: Path, local_id: str) -> str:
     """Compare an exact owned container with the local tag, not with its mutable name."""
-    fields = [
-        "{{json .Image}}", "{{json .Config.Image}}",
-        '{{json (index .Config.Labels "com.docker.compose.project")}}',
-        '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}',
-        '{{json (index .Config.Labels "com.docker.compose.service")}}',
-    ]
-    proc = command(["docker", "container", "inspect", "hermes-agent", "--format", "\n".join(fields)], 20)
+    proc = command(["docker", "container", "inspect", "hermes-agent"], 20)
     if proc.returncode:
-        # Missing containers are handled by ordinary resume/repair, not by forcing
-        # a network refresh. Other daemon failures are unknown.
         return "absent" if re.search(r"(?im)\bno such (?:container|object):\s*hermes-agent\s*$", proc.stderr) else "unknown"
-    values = [json.loads(line) for line in proc.stdout.splitlines()]
-    if len(values) != len(fields):
+    rows = json.loads(proc.stdout)
+    if not isinstance(rows, list) or len(rows) != 1:
         return "unknown"
-    image_id, ref, project, workdir, service = values
-    if (project != "hermesstack" or service != "hermes" or not isinstance(workdir, str)
+    row = rows[0]; cfg = row.get("Config") or {}; labels = cfg.get("Labels") or {}
+    image_id, ref = row.get("Image"), cfg.get("Image")
+    project, workdir, service = (labels.get("com.docker.compose." + key) for key in ("project", "project.working_dir", "service"))
+    if (row.get("Name") != "/hermes-agent" or project != "hermesstack" or service != "hermes" or not isinstance(workdir, str)
             or not workdir or Path(workdir).resolve() != stack.resolve()
             or not official_hermes_ref(ref) or not isinstance(image_id, str)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)):
         return "unknown"
-    return "current" if image_id == local_id else "stale"
+    return image_drift(row, local_id)
+
+
+def image_drift(row, local_id):
+    relation, _ = compare_container_image(row, local_id, lambda argv: command(argv, 10))
+    return {"ALIGNED": "current", "MISMATCH": "stale", "UNVERIFIED": "unknown"}[relation]
 
 
 def search_image_drift(stack: Path, service: str, ref: str, local_id: str) -> str:
@@ -209,7 +217,7 @@ def search_image_drift(stack: Path, service: str, ref: str, local_id: str) -> st
             Path(labels["com.docker.compose.project.working_dir"]).resolve() != stack.resolve() or
             not re.fullmatch(r"sha256:[0-9a-f]{64}", str(row.get("Image")))):
         return "unknown"
-    return "current" if row["Image"] == local_id else "stale"
+    return image_drift(row, local_id)
 
 
 def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list[str], list[str]]:
@@ -330,8 +338,8 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
 def latest_honcho_stable_commit(output: str) -> str | None:
     """Select the same stable tag as managed-upstreams.py, using its peeled commit.
 
-    The checker runs via stdin before staging, so it cannot import the stack
-    reconciler. Keep the stable grammar and (version, tag) tie-break identical;
+    The checker runs from a private bundle-owned stage and does not import the
+    stack reconciler. Keep the stable grammar and (version, tag) tie-break identical;
     regression fixtures exercise both with the same Git ref inventory.
     """
     refs: dict[str, str] = {}

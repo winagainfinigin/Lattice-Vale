@@ -19,6 +19,13 @@ import time
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 
+import runpy
+
+_identity_source = Path(__file__).resolve().with_name("latticevale_image_identity.py")
+if os.geteuid() == 0 and (_identity_source.is_symlink() or _identity_source.stat().st_uid != 0):
+    raise PermissionError("untrusted elevated image identity helper")
+compare_container_image = runpy.run_path(str(_identity_source))["compare_container_image"]
+
 OFFICIAL_HONCHO_ORIGINS = {
     "https://github.com/plastic-labs/honcho.git",
     "https://github.com/plastic-labs/honcho",
@@ -350,17 +357,19 @@ def inspect_hermes_container(stack: Path, declared: object) -> dict[str, object]
     This is an observation, not proof of health, upstream source, or rollback safety.
     Never record arbitrary container labels, environment, or custom image names here.
     """
-    fields = ["{{json .Id}}", "{{json .Image}}", "{{json .State.Running}}",
-              '{{json (index .Config.Labels "com.docker.compose.project")}}',
-              '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}',
-              '{{json (index .Config.Labels "com.docker.compose.service")}}']
-    cmd = ["docker", "container", "inspect", "hermes-agent", "--format", "[" + ",".join(fields) + "]"]
+    cmd = ["docker", "container", "inspect", "hermes-agent"]
+    def observation():
+        rows = json.loads(run(cmd, timeout=20).stdout)
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise ValueError("ambiguous container observation")
+        row = rows[0]; labels = row["Config"]["Labels"]
+        return [row["Id"], row["Image"], row["State"]["Running"], labels.get("com.docker.compose.project"),
+                labels.get("com.docker.compose.project.working_dir"), labels.get("com.docker.compose.service"),
+                row.get("ImageManifestDescriptor")]
     unknown = {"available": False}
     try:
-        raw = json.loads(run(cmd, timeout=20).stdout)
-        if not isinstance(raw, list) or len(raw) != len(fields):
-            return unknown
-        container, image, running, project, directory, service = raw
+        raw = observation()
+        container, image, running, project, directory, service, descriptor = raw
         if (not isinstance(container, str) or not re.fullmatch(r"[0-9a-f]{64}", container)
                 or not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
                 or type(running) is not bool or project != "hermesstack" or service != "hermes"
@@ -371,7 +380,7 @@ def inspect_hermes_container(stack: Path, declared: object) -> dict[str, object]
         if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
             return unknown
         obj = data[0]
-        if obj.get("Id") != image or json.loads(run(cmd, timeout=20).stdout) != raw:
+        if obj.get("Id") != image or observation() != raw:
             return unknown
         config = obj.get("Config") or {}
         labels = config.get("Labels") or {} if isinstance(config, dict) else {}
@@ -381,11 +390,12 @@ def inspect_hermes_container(stack: Path, declared: object) -> dict[str, object]
         digest_values = sorted({m.group(1) for value in digests if isinstance(value, str)
                                 if (m := re.fullmatch(r"[A-Za-z0-9._:/-]+@(sha256:[0-9a-f]{64})", value))}) if isinstance(digests, list) else []
         declared_id = declared.get("imageId") if isinstance(declared, dict) else None
-        matches = image == declared_id if isinstance(declared_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", declared_id) else None
+        relation, _ = compare_container_image({"Image": image, "ImageManifestDescriptor": descriptor}, declared_id, lambda argv: run(argv, cwd=stack, timeout=10, check=False))
+        matches = {"ALIGNED": True, "MISMATCH": False, "UNVERIFIED": None}[relation]
         return {"available": True, "containerId": container, "imageId": image,
                 "running": running, "matchesDeclaredImage": matches,
                 "repoDigestValues": digest_values, "revisionLabel": revision}
-    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
         return unknown
 
 
@@ -507,11 +517,12 @@ def cmd_build_honcho(args: argparse.Namespace) -> int:
     return 2 if args.require_owned else 0
 
 
-def honcho_runtime_images(stack: Path, services=HONCHO_SERVICES) -> dict:
+def honcho_runtime_images(stack: Path, services=HONCHO_SERVICES, *, tag: str | None = None) -> dict:
     rows = json.loads(run(["docker", "container", "inspect", *("hermes-" + name for name in services)], cwd=stack, timeout=20).stdout)
     if not isinstance(rows, list) or len(rows) != len(services):
         raise ValueError("ambiguous Honcho container identity")
     out = {}
+    tag = tag if tag is not None else honcho_tag_image_id(stack)
     for row in rows:
         cfg = row["Config"]
         labels = cfg["Labels"]
@@ -523,7 +534,7 @@ def honcho_runtime_images(stack: Path, services=HONCHO_SERVICES) -> dict:
                 row.get("Name") != "/hermes-" + service or row["State"].get("Running") is not True or
                 not IMAGE_ID.fullmatch(row["Image"]) or not re.fullmatch(r"[0-9a-f]{64}", row["Id"])):
             raise ValueError("Honcho live ownership or identity unverified")
-        out[service] = (row["Id"], row["Image"])
+        out[service] = (row["Id"], row["Image"], compare_container_image(row, tag, lambda argv: run(argv, cwd=stack, timeout=10, check=False))[0])
     return out
 
 
@@ -534,12 +545,16 @@ def honcho_runtime_plan(stack: Path) -> tuple[int, str, dict | None]:
         if inputs is None:
             return 2, "managed source/build ownership unverified; preserving existing images", None
         tag = honcho_tag_image_id(stack)
-        rows = honcho_runtime_images(stack)
+        rows = honcho_runtime_images(stack, tag=tag)
+        if honcho_tag_image_id(stack) != tag:
+            return 2, "local Honcho tag changed during observation", None
         path = honcho_build_receipt_path(stack)
         receipt = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
         expected = {"schema": 1, **inputs, "imageId": tag}
-        if all(image == tag for _, image in rows.values()):
-            return 0, "running Honcho image IDs match local tag" + (" and managed build receipt" if receipt == expected else " (build provenance not established)"), None
+        if any(value[2] == "UNVERIFIED" for value in rows.values()):
+            return 2, "platform image identity unavailable; preserving existing images", None
+        if all(value[2] == "ALIGNED" for value in rows.values()):
+            return 0, "running Honcho image identity matches local tag" + (" and managed build receipt" if receipt == expected else " (build provenance not established)"), None
         if receipt == expected:
             return 10, "verified current managed build differs from owned running containers", {"inputs": inputs, "tag": tag, "rows": rows}
         return 11, "legacy image mismatch: clean managed checkout verified, but neither existing image has verified build provenance", None
@@ -590,10 +605,12 @@ def cmd_honcho_runtime(args: argparse.Namespace) -> int:
         for service in HONCHO_SERVICES:
             stage = service + " identity verification"
             verify_inputs()
-            if honcho_runtime_images(stack) != expected_rows:
+            if honcho_runtime_images(stack, tag=plan["tag"]) != expected_rows:
                 raise ReplacementError("owned container identity changed before scoped action")
-            old_id, old_image = expected_rows[service]
-            if old_image != plan["tag"]:
+            old_id, old_image, relation = expected_rows[service]
+            if relation != "ALIGNED":
+                if relation != "MISMATCH":
+                    raise ReplacementError("platform image identity unavailable")
                 stage = service + " forced recreation"
                 # Compose may retain a container even when the mutable tag has
                 # changed. Force recreation only for the verified stale service.
@@ -601,9 +618,9 @@ def cmd_honcho_runtime(args: argparse.Namespace) -> int:
                 stage = service + " resource recovery"
                 reconcile_honcho_replacement_resources(stack)
                 stage = service + " replacement identity verification"
-                rows = honcho_runtime_images(stack)
-                new_id, new_image = rows[service]
-                if new_id == old_id or new_image != plan["tag"]:
+                rows = honcho_runtime_images(stack, tag=plan["tag"])
+                new_id, new_image, relation = rows[service]
+                if new_id == old_id or relation != "ALIGNED":
                     raise ReplacementError("Compose did not replace the stale container with the intended image")
                 expected_rows[service] = rows[service]
                 if rows != expected_rows:
@@ -614,8 +631,8 @@ def cmd_honcho_runtime(args: argparse.Namespace) -> int:
                 stage = "Honcho API health verification"
                 deadline = time.monotonic() + 90
                 while time.monotonic() < deadline:
-                    api = honcho_runtime_images(stack, ("honcho-api",))["honcho-api"]
-                    if api != expected_rows[service] or api[1] != plan["tag"]:
+                    api = honcho_runtime_images(stack, ("honcho-api",), tag=plan["tag"])["honcho-api"]
+                    if api != expected_rows[service] or api[2] != "ALIGNED":
                         raise ReplacementError("Honcho API identity changed during health verification")
                     health = run(["docker", "container", "inspect", api[0], "--format", "{{.State.Health.Status}}"], cwd=stack, timeout=10).stdout.strip()
                     if health == "healthy":
@@ -627,7 +644,7 @@ def cmd_honcho_runtime(args: argparse.Namespace) -> int:
         verify_inputs()
         rc, reason, _ = honcho_runtime_plan(stack)
         print("Managed Honcho runtime after scoped replacement: " + reason, flush=True)
-        if rc != 0 or honcho_runtime_images(stack) != expected_rows:
+        if rc != 0 or honcho_runtime_images(stack, tag=plan["tag"]) != expected_rows:
             raise ReplacementError("final containers do not match the verified replacement plan")
         return 10
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -737,7 +754,10 @@ def cmd_search_images(args: argparse.Namespace) -> int:
                 phase = "replacement identity"
                 if not local or not old:
                     raise ValueError("expected infrastructure not started")
-                if old["Image"] == local[0]:
+                relation, _ = compare_container_image(old, local[0], lambda argv: run(argv, cwd=stack, timeout=10, check=False))
+                if relation == "UNVERIFIED":
+                    raise ValueError("platform image identity unavailable")
+                if relation == "ALIGNED":
                     print(f"Scoped search image {key}: runtime image current; no recreation", flush=True)
                     continue
                 fresh = scoped_search_container(stack, service, ref)
@@ -747,7 +767,7 @@ def cmd_search_images(args: argparse.Namespace) -> int:
                 phase = "scoped replacement"
                 honcho_compose(stack, ["up", "-d", "--pull", "never", "--no-build", "--no-deps", "--force-recreate", service], 240)
                 new = scoped_search_container(stack, service, ref)
-                if not new or new["Id"] == old["Id"] or new["Image"] != local[0] or new["State"].get("Running") is not True:
+                if not new or new["Id"] == old["Id"] or compare_container_image(new, local[0], lambda argv: run(argv, cwd=stack, timeout=10, check=False))[0] != "ALIGNED" or new["State"].get("Running") is not True:
                     raise ValueError("replacement identity did not converge")
                 print(f"Scoped search image {key}: runtime replacement identity verified", flush=True)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
@@ -898,8 +918,9 @@ def cmd_build_qmd(args: argparse.Namespace) -> int:
     return 2 if args.require_owned else 0
 
 
-def qmd_runtime_rows(stack: Path) -> dict:
+def qmd_runtime_rows(stack: Path, *, tag: str | None = None) -> dict:
     rows = {}
+    tag = tag if tag is not None else qmd_tag_image_id(stack)
     for service in QMD_SERVICES:
         row = scoped_search_container(stack, service, QMD_IMAGE)
         if not row or row["State"].get("Running") is not True:
@@ -916,7 +937,7 @@ def qmd_runtime_rows(stack: Path) -> dict:
             script = mounts.get("/usr/local/bin/qmd-index-cycle", {})
             if script.get("Type") != "bind" or Path(script.get("Source", "")).resolve() != stack / "qmd-index-cycle.sh" or script.get("RW") is not False:
                 raise ValueError("QMD indexer script mount differs")
-        rows[service] = (row["Id"], row["Image"])
+        rows[service] = (row["Id"], row["Image"], compare_container_image(row, tag, lambda argv: run(argv, cwd=stack, timeout=10, check=False))[0])
     return rows
 
 
@@ -925,10 +946,14 @@ def qmd_runtime_plan(stack: Path) -> tuple[int, dict | None]:
         inputs = managed_qmd_build_inputs(stack)
         if inputs is None:
             return 2, None
-        tag = qmd_tag_image_id(stack); rows = qmd_runtime_rows(stack)
+        tag = qmd_tag_image_id(stack); rows = qmd_runtime_rows(stack, tag=tag)
+        if qmd_tag_image_id(stack) != tag:
+            return 2, None
         path = qmd_receipt_path(stack)
         receipt = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-        if all(value[1] == tag for value in rows.values()):
+        if any(value[2] == "UNVERIFIED" for value in rows.values()):
+            return 2, None
+        if all(value[2] == "ALIGNED" for value in rows.values()):
             return 0, None
         if not valid_qmd_receipt(receipt, inputs, tag):
             return 11, None
@@ -940,7 +965,7 @@ def qmd_runtime_plan(stack: Path) -> tuple[int, dict | None]:
 def cmd_qmd_runtime(args: argparse.Namespace) -> int:
     stack = Path(args.stack).resolve()
     rc, plan = qmd_runtime_plan(stack)
-    print("Managed QMD runtime: " + {0:"both image IDs align (runtime indexing and build provenance separate)",2:"ownership or observations unavailable; preserved",11:"legacy mismatch without verified build receipt; review required",10:"receipt-backed local build differs from owned runtime"}[rc])
+    print("Managed QMD runtime: " + {0:"both image identities align (runtime indexing and build provenance separate)",2:"ownership or observations unavailable; preserved",11:"legacy mismatch without verified build receipt; review required",10:"receipt-backed local build differs from owned runtime"}[rc])
     if rc != 10 or not args.apply:
         return rc
     if qmd_runtime_plan(stack) != (10, plan):
@@ -955,15 +980,17 @@ def cmd_qmd_runtime(args: argparse.Namespace) -> int:
         # dependency or move index files. Recheck unchanged services and tag.
         for service in QMD_SERVICES:
             verify_receipt()
-            if managed_qmd_build_inputs(stack) != plan["inputs"] or qmd_tag_image_id(stack) != plan["tag"] or qmd_runtime_rows(stack) != expected:
+            if managed_qmd_build_inputs(stack) != plan["inputs"] or qmd_tag_image_id(stack) != plan["tag"] or qmd_runtime_rows(stack, tag=plan["tag"]) != expected:
                 raise ValueError("QMD replacement observations changed")
-            old_id, old_image = expected[service]
-            if old_image != plan["tag"]:
+            old_id, old_image, relation = expected[service]
+            if relation != "ALIGNED":
+                if relation != "MISMATCH":
+                    raise ValueError("platform image identity unavailable")
                 honcho_compose(stack,["up","-d","--pull","never","--no-build","--no-deps","--force-recreate",service],240)
                 reconcile_honcho_replacement_resources(stack)
-                observed = qmd_runtime_rows(stack)
-                new_id, new_image = observed[service]
-                if new_id == old_id or new_image != plan["tag"]:
+                observed = qmd_runtime_rows(stack, tag=plan["tag"])
+                new_id, new_image, relation = observed[service]
+                if new_id == old_id or relation != "ALIGNED":
                     raise ValueError("QMD replacement identity failed")
                 expected[service] = observed[service]
                 if observed != expected:
@@ -978,7 +1005,7 @@ def cmd_qmd_runtime(args: argparse.Namespace) -> int:
                 else:
                     raise ValueError("QMD server readiness failed")
         verify_receipt()
-        if qmd_runtime_plan(stack)[0] != 0 or qmd_runtime_rows(stack) != expected:
+        if qmd_runtime_plan(stack)[0] != 0 or qmd_runtime_rows(stack, tag=plan["tag"]) != expected:
             raise ValueError("QMD final alignment failed")
         print("Managed QMD runtime: receipt-backed image convergence verified; indexing completion remains separate")
         return 10
@@ -1081,9 +1108,12 @@ def deployment_inventory(stack: Path, opts: dict, *, budget: float = 25) -> dict
                         type(obj["State"]["Running"]) is not bool):
                     row["reason"] = "container ownership or effective image selection unavailable"
                     continue
-                row.update(status="ALIGNED" if obj["Image"] == local else "MISMATCH",
+                status, evidence = compare_container_image(obj, local, observe)
+                row.update(status=status, identityEvidence=evidence,
                            localImageId=local, containerImageId=obj["Image"], containerId=obj["Id"],
                            running=obj["State"]["Running"])
+                if status == "UNVERIFIED":
+                    row["reason"] = evidence
             except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
                 row["reason"] = "bounded image observation unavailable"
         states = {r["status"] for r in result["services"].values()}
@@ -1103,7 +1133,9 @@ def cmd_deployment(args: argparse.Namespace) -> int:
     else:
         print("Managed deployment alignment: " + report["status"] + " (local identities; registry currency and provenance separate)")
         for name, item in report["services"].items():
-            if item["status"] != "ALIGNED":
+            if item["status"] == "ALIGNED" and item.get("localImageId") != item.get("containerImageId"):
+                print(name + ": ALIGNED (equivalent platform manifest; top-level IDs differ)")
+            elif item["status"] != "ALIGNED":
                 print(name + ": " + item["status"] + " " + str(item.get("reason", "")) +
                       (" local=" + item["localImageId"] + " container=" + item["containerImageId"] if item["status"] == "MISMATCH" else ""))
     return 10 if report["status"] == "MISMATCH" else 2 if report["status"] == "UNVERIFIED" else 0

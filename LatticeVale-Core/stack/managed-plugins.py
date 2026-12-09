@@ -766,7 +766,7 @@ def honcho_runtime_observation(stack):
             if helper.is_file() and not helper.is_symlink():
                 p = subprocess.run([sys.executable, "-B", str(helper), "honcho-runtime", "--stack", str(stack)], cwd=stack,
                                    capture_output=True, text=True, timeout=110, check=False)
-                if p.returncode == 0 and any(line == "Managed Honcho runtime: running Honcho image IDs match local tag and managed build receipt" for line in p.stdout.splitlines()):
+                if p.returncode == 0 and any(line in {"Managed Honcho runtime: running Honcho image identity matches local tag and managed build receipt", "Managed Honcho runtime: running Honcho image IDs match local tag and managed build receipt"} for line in p.stdout.splitlines()):
                     return "CURRENT - running image IDs match local tag and managed build receipt"
         return "CURRENT - running image IDs match local tag (source/build provenance not asserted by this probe)"
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
