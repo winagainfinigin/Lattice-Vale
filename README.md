@@ -4,29 +4,41 @@ LatticeVale services do not need to be running before launching the Windows inst
 
 ## What’s new in 14.7.2
 
-14.7.2 adds independent maintenance for the official catalog Honcho plugin used
-by installer-managed local Honcho profiles. Options 1 and 6 check approved catalog
-updates, apply confirmed eligible changes automatically without routine confirmation,
-preserve explicit user pins and upstream consent gates, and report deferred work.
-The 14.7.1 database, Webapp and resource-recovery corrections are inherited.
-No install-options or resource-policy schema migration is required.
-
-- Resource delegation and diagnostics: independent CPU/RAM idleness, bounded fair CPU
-  borrowing, cgroup-aware RAM safety, and `./manage.sh resources --explain` / `--json`.
-- Ollama GPU-verification: request-scoped keep-alive retains the model for offload proof.
-- Local-service defense in depth: authenticated DirectML clients and private QMD bridge
-  with model-download egress.
-- Option 1 repair: current source staging, exact Hermes s6 registration recovery,
-  verified replacement journals, metric-specific CPU/RAM donation checks, and preserved
-  user data, credentials and overrides. Subsequent canonical replacements during pending recovery use the inherited
-  14.7.1 recovery correction.
-- Release tooling: tag/version guard, manifest-built release archives, full tracked
-  Bash/Python syntax coverage, and fail-fast fixture prerequisite checks.
+- **Automatic managed plugin maintenance:** Options 1 and 6 independently check the official catalog Honcho plugin for managed local Honcho profiles and apply confirmed eligible updates. User pins and mandatory upstream consent remain protected.
+- **Targeted search-service updates:** Option 1 can update only Valkey/SearXNG when those are the sole confirmed image updates. Other update classes retain the compatibility-bounded refresh path.
+- **Operational visibility:** timestamped Windows installer phase logs, named Linux operation records, and timed audit probes. These logs are structured diagnostics, not full console transcripts.
 
 See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md),
 [release identity](docs/RELEASE.md), [resource policy](docs/RESOURCE-POLICY.md) and
 [security](docs/SECURITY.md). **Windows/WSL/Docker/DirectML behavior is not live-qualified
 by this source candidate.** A changed-files ZIP is a source-tree overlay, never a live WSL patch.
+
+## Release history — major feature milestones
+
+Selected capabilities introduced or substantially expanded in each release, newest first. Routine fixes, maintenance-only releases, and superseded implementation details are omitted. See the [complete changelog](docs/CHANGELOG.md) for the full history.
+
+| Version | Status | Major feature improvements |
+| --- | --- | --- |
+| **v14.7.2** | Current source candidate | Automatic managed Honcho plugin updates, scoped Valkey/SearXNG image maintenance, structured installer diagnostics. |
+| v14.7.1 | Historical | Guarded migration to the upstream gateway-hosted Hermes Webapp; managed PostgreSQL collation maintenance. |
+| v14.7.0 | Historical | Reproducible manifest-built release archives, resource decision history (`resources --explain` / `--json`), opt-in live qualification and redacting audit tools. |
+| v14.6.6 | Release | Demand-driven CPU/RAM borrowing between containers within bounded budgets; automatic update-on-availability checks on every Option 1 run. |
+| v14.6.3 | Historical | Shared Hermes profile gateway with standalone opt-outs; pre-install backup and APT progress with per-run controls. |
+| v14.6.2 | Historical | Latest-supported stable upstream convergence, compatible database/cache major versions and recorded resolved component identities. |
+| v14.6.0 | Release | Canonical hardware/backend-aware architecture, unified adaptive resource budgeting (policy v13), and architecture diagnostics. |
+| v14.5.3 | Historical | Optional experimental DirectML local text inference with Ollama fallback and separate Ollama embeddings. |
+| **v14.5.2** | Release | v14.5.2 — cleanup / reclaim disk space maintenance release: isolated Option 7 for safe storage reclamation. |
+| **v14.5.1** | Release | Model- and profile-topology-aware resource admission, adaptive CPU/RAM ceilings, and startup-time hardware reassessment. |
+| v14.5.0 | Historical | Read-only repair planning and local/free-path auditing through `manage.sh`. |
+| v14.4.7 / v14.4.8 | Historical | Keyless public-page extraction (v14.4.7) and managed Local Browser/Chromium defaults (v14.4.8). |
+| v14.3.38 | Historical | Managed Kanban routing/context policy and skill-authoring/recovery guidance. |
+| v14.3.37 | Historical | Dedicated controlled software update/repair option (Option 6). |
+| v14.3.5 | Historical | Optional Windows-native Ollama backend via a scoped Windows-to-WSL relay. |
+| v14.2.0 | Historical | Explicit Ollama CPU/NVIDIA/AMD acceleration choices and adaptive per-service CPU/RAM limits. |
+| v14.0 | Historical | Independent Matrix identities and encrypted rooms for named profiles; selectable Obsidian vault and per-install Windows Start/Shutdown shortcuts. |
+| v13.16.6 | Historical | Automatic Kanban orchestration policy, configurable worker caps, Windows-local Obsidian/QMD integration and Matrix reaction approvals. |
+| v13.16.0 | Historical | Preservation-aware repair maintenance, storage reporting, bounded container logs and database maintenance. |
+| v13.13.0 / v13.15.0 | Historical | Persistent native Windows Tailscale relay (v13.13.0); standard private Matrix HTTPS and retained cross-signing recovery material (v13.15.0). |
 
 ## Current documentation and historical compatibility
 
@@ -41,7 +53,7 @@ Read-only diagnosis includes `./manage.sh repair --plan`; the secret-free
 For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.2 installer source release and choose **Resume / repair installation**.
 Changed-files ZIPs are **source-tree overlays**; never extract it directly into a live `~/hermes-stack`.
 Historical hotfix archives are **not a v14.7.2 installation requirement**.
-The v14.6.2 upstream-availability check runs **without an elapsed-day gate**;
+The v14.6.6 update-on-availability policy uses the v14.6.2 upstream resolver **without an elapsed-day gate**;
 a **bundle-version change by itself** does not trigger an unrelated managed software refresh.
 
 ## Historical v14.6.x release context
@@ -66,20 +78,6 @@ The previous resource policy **v9** tracked `HostConfig.Memory`,
 `HostConfig.NanoCpus`, and `OOMKilled=true`, with a 4608 MiB example and
 model-aware admission. These historical cases remain in regression coverage;
 policy v13 and the inherited 14.7.0 controller remain authoritative today.
-
-## Release history
-
-| Release | Status | Architectural milestone |
-| --- | --- | --- |
-| **v14.5.1** | Release | Resource policy v9; adaptive CPU/RAM/OOM checks |
-| **v14.5.2** | Release | v14.5.2 — cleanup / reclaim disk space maintenance release, Option 7 |
-| **v14.6.0** | Release | Canonical backend-aware resource policy v13 |
-| **v14.6.6** | Release | Dynamic CPU/RAM borrowing |
-| **v14.6.8** | Release | Verified CPU/RAM replacement recovery |
-| **v14.6.9** | Release | Pressure telemetry and historical RAM cap regression |
-| **v14.7.0** | Historical | Original release and subsequent corrections |
-| **v14.7.2** | Current source candidate | Managed plugin maintenance and preserved 14.7.1 corrections |
-| v14.7.1 | Historical | Consolidation and subsequent recovery/database/Webapp corrections |
 
 ## What LatticeVale manages
 
@@ -170,6 +168,8 @@ It:
 - refreshes the managed package/image/source layer only when its normal refresh conditions require it.
 
 A new LatticeVale bundle version alone does not automatically require a complete Docker image or source refresh.
+
+Structured installer phase logs are written under `%LOCALAPPDATA%/LatticeVale/logs/` and `~/hermes-stack/logs/installer-events.jsonl`. See [REPAIR.md](docs/REPAIR.md) for qualification boundaries.
 
 ### Storage requirements
 
@@ -273,7 +273,7 @@ Depending on the enabled services, it can apply:
 - protected managed-Ollama memory headroom within the aggregate WSL container budget, including RAM/context-derived provisional sizing and measured model-aware post-download sizing
 - RAM/CPU hardware profiles plus NVIDIA/AMD GPU topology metrics (count, minimum, maximum, aggregate VRAM)
 - per-GPU `OLLAMA_GPU_OVERHEAD` and same-vendor DirectML/Ollama VRAM coordination
-- bounded post-load `ollama ps` verification so Auto GPU fallback is re-budgeted as CPU and forced GPU modes fail closed when offload is not proven
+- Ollama GPU-verification using bounded post-load `ollama ps` evidence so Auto GPU fallback is re-budgeted as CPU and forced GPU modes fail closed when offload is not proven
 - controlled Ollama model residency
 - bounded Ollama parallelism
 - short Ollama model keep-alive behavior
@@ -396,10 +396,6 @@ powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\installer\Unin
 ```
 
 For an existing installation, the installer provides state-aware verification, Resume / repair, reconfiguration, advanced recovery, and managed-update options.
-
-### Corrective 14.7.2 maintenance overlay
-
-Option 1 is intended to work with an initially stopped or running stack. A confirmed Valkey/SearXNG-only image update is scoped to those services; other update classes and explicit Option 6 retain the existing compatibility-bounded policy. Structured installer phase logs are written under `%LOCALAPPDATA%/LatticeVale/logs/` and `~/hermes-stack/logs/installer-events.jsonl`. See `docs/REPAIR.md` for qualification boundaries.
 
 ---
 
