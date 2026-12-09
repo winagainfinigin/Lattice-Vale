@@ -397,6 +397,10 @@ powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\installer\Unin
 
 For an existing installation, the installer provides state-aware verification, Resume / repair, reconfiguration, advanced recovery, and managed-update options.
 
+### Corrective 14.7.2 maintenance overlay
+
+Option 1 is intended to work with an initially stopped or running stack. A confirmed Valkey/SearXNG-only image update is scoped to those services; other update classes and explicit Option 6 retain the existing compatibility-bounded policy. Structured installer phase logs are written under `%LOCALAPPDATA%/LatticeVale/logs/` and `~/hermes-stack/logs/installer-events.jsonl`. See `docs/REPAIR.md` for qualification boundaries.
+
 ---
 
 ## License
@@ -404,7 +408,3 @@ For an existing installation, the installer provides state-aware verification, R
 LatticeVale is licensed under the MIT License.
 
 See [LICENSE](LICENSE).
-
-### Corrective 14.7.2 maintenance overlay
-
-Option 1 is intended to work with an initially stopped or running stack. A confirmed Valkey/SearXNG-only image update is scoped to those services; other update classes and explicit Option 6 retain the existing compatibility-bounded policy. Structured installer phase logs are written under `%LOCALAPPDATA%/LatticeVale/logs/` and `~/hermes-stack/logs/installer-events.jsonl`. See `docs/REPAIR.md` for qualification boundaries.

@@ -196,6 +196,10 @@ post_resource_recovery = stage_reconcile_api[
     stage_reconcile_api.index("# A resource/Compose reconciliation can interrupt gateway responsiveness"):
     stage_reconcile_api.index("\nreturn 0\n}\n", stage_reconcile_api.index("# A resource/Compose reconciliation can interrupt gateway responsiveness"))
 ]
+# Execute the production phase logger as well, rather than bypassing a newly
+# introduced dependency. Mock only its persistent state writer in this harness.
+operation_start = cfg.index("record_operation() {")
+operation_fn = cfg[operation_start:cfg.index("\n}", operation_start) + 2]
 # The once-only retry must not occur if the API is healthy but the Dashboard is
 # down, or if the container API is healthy but its host publication is broken.
 for scenario, expect_success, restart_expected in (
@@ -212,6 +216,14 @@ for scenario, expect_success, restart_expected in (
         (temp / '.installer-gateway-multiplex-owned').touch()
         harness = r'''set -Eeuo pipefail
 call=0
+CURRENT_STAGE=reconcile
+CURRENT_OPERATION=resource-reconciliation
+OPERATION_STARTED=$SECONDS
+api_before_resource=verified
+state_mark() {
+  [[ "$#" == 3 && "$1" == reconcile && "$2" == running ]] || return 98
+  printf '%s\n' "$3" >> operation-trace
+}
 wait_hermes_gateway_surfaces() {
   call=$((call + 1))
   printf 'wait\n' >> trace
@@ -231,10 +243,16 @@ diagnose_hermes_api_readiness() { printf 'diagnose\n' >> trace; }
 opt_bool() { printf 'true\n'; }
 wait_matrix_adapter_runtime_configure() { printf 'matrix\n' >> trace; }
 wait_live_multiplex_gateway_configure() { printf 'multiplex\n' >> trace; }
-''' + post_resource_recovery + '\n'
+''' + operation_fn + '\nrun_post_resource_recovery() {\n' + post_resource_recovery + '\nreturn 0\n}\nrun_post_resource_recovery\n'
         env = dict(os.environ, SCENARIO=scenario)
         result = subprocess.run(['bash', '-c', harness], cwd=temp, env=env, capture_output=True, text=True, timeout=10)
-        assert (result.returncode == 0) == expect_success, (scenario, result.returncode, result.stderr)
+        # A missing helper or invalid top-level return must never masquerade as
+        # an expected operational failure. The real recovery path returns 1.
+        assert result.returncode == (0 if expect_success else 1), (scenario, result.returncode, result.stderr)
+        assert 'command not found' not in result.stderr and "can only `return" not in result.stderr, result.stderr
+        events = (temp / 'operation-trace').read_text(encoding='utf-8').splitlines()
+        assert len(events) == 1 and re.fullmatch(r'operation=final-gateway-readiness; previous=resource-reconciliation; elapsed=\d+s', events[0]), (scenario, events)
+        assert 'Installer operation: reconcile / final-gateway-readiness' in result.stdout, (scenario, result.stdout)
         calls = (temp / 'trace').read_text(encoding='utf-8').splitlines()
         assert ('restart' in calls) == restart_expected, (scenario, calls)
         assert calls.count('restart') <= 1, (scenario, calls)
