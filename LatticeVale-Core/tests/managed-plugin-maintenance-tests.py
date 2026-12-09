@@ -141,7 +141,36 @@ class WorkerTests(unittest.TestCase):
     def test_profile_specific_host(self):
         self.hc['hosts'] = {'hermes.assistant': {'enabled': True}}; self.save()
         self.assertEqual(worker.maintain(self.home, 'assistant', False)['status'], 'available')
-        self.assertEqual(worker.maintain(self.home, 'default', False)['status'], 'preserved')
+        self.assertEqual(worker.maintain(self.home, 'default', False)['status'], 'deferred')
+
+    def test_schema2_normalized_profile_host(self):
+        self.hc = {'hosts': {'hermes_assistant': {'schemaVersion': 2, 'enabled': True, 'baseUrl':'http://honcho-api:8000','peerName':'unchanged','aiPeer':'assistant','workspace':'custom-workspace'}}}
+        self.save()
+        before = (self.home/'honcho.json').read_bytes()
+        self.assertEqual(worker.maintain(self.home,'assistant',False)['status'],'available')
+        self.assertEqual((self.home/'honcho.json').read_bytes(),before)
+
+    def test_conflicting_aliases_defer(self):
+        self.hc['hosts']={'hermes.assistant':{'enabled':True},'hermes_assistant':{'enabled':True}}
+        self.save()
+        self.assertEqual(worker.maintain(self.home,'assistant',True)['status'],'deferred')
+        self.assertFalse(self.calls)
+
+    def test_schema2_does_not_inherit_root_endpoint(self):
+        self.hc['hosts']={'hermes_assistant':{'schemaVersion':2,'enabled':True}}
+        self.save()
+        self.assertEqual(worker.maintain(self.home,'assistant',True)['status'],'deferred')
+        self.assertFalse(self.calls)
+
+    def test_explicit_host_override_preserved(self):
+        (self.home/'.env').write_text('HERMES_HONCHO_HOST=custom-host\n')
+        self.assertEqual(worker.maintain(self.home,'default',True)['status'],'preserved')
+        self.assertFalse(self.calls)
+
+    def test_disabled_host_is_explicit_exclusion(self):
+        self.hc['hosts']['hermes']['enabled']=False; self.save()
+        result=worker.verify_existing_activation(self.home,'default')
+        self.assertEqual(result['status'],'preserved'); self.assertTrue(result['activation_excluded'])
 
     def test_stale_catalog_not_current(self):
         self.cache.write_text('{}')
@@ -428,6 +457,18 @@ class HostTests(unittest.TestCase):
             self.assertEqual(host.maintain_stack(self.root,'clear-activation'),2)
         self.assertEqual(host.read_pending(self.root), {'assistant'})
 
+    def test_preserved_without_exclusion_never_clears_pending(self):
+        host.write_pending(self.root,{'assistant'})
+        code,_=self.run_maintenance('clear-activation',[response('preserved')])
+        self.assertEqual(code,2); self.assertEqual(host.read_pending(self.root),{'assistant'})
+
+    def test_reassess_previously_cleared_profiles(self):
+        code,calls=self.run_maintenance('reassess-activation',[response('deferred'),response('current')])
+        self.assertEqual(code,2); self.assertEqual(host.read_pending(self.root),{'assistant'})
+        self.assertEqual([c.args[2] for c in calls],['assistant','default'])
+        code,_=self.run_maintenance('clear-activation',[dict(response('preserved'),activation_excluded=True)])
+        self.assertEqual(code,0); self.assertFalse(host.read_pending(self.root))
+
     def test_runtime_mismatch_does_not_change_plugin_scope(self):
         host.honcho_runtime_observation.return_value='UNVERIFIED - mismatch'
         code,calls=self.run_maintenance('apply',[response('available'),response('updated',True),response('current')])
@@ -488,15 +529,21 @@ class ActivationGenerationTests(unittest.TestCase):
             memory.find_provider_dir = Mock(return_value=target)
             provider = Mock(); provider.name = 'honcho'; provider.is_available.return_value = True
             memory.load_memory_provider = Mock(return_value=provider)
+            resolved = types.SimpleNamespace(host='hermes', enabled=True, base_url='http://honcho-api:8000', bound_config_path=lambda: home/'honcho.json')
+            client = types.SimpleNamespace(__file__=str(target/'client.py'), HonchoClientConfig=types.SimpleNamespace(from_global_config=lambda: resolved))
+            memory.import_provider_module = Mock(return_value=client)
             modules = {'hermes_cli.plugins_loader':loader, 'plugins.memory':memory}
             with patch.dict(sys.modules,modules), patch.object(worker,'gateway_dependency_generation',return_value=('current','generation verified')):
                 state, reason, restart = worker.verify_memory_provider(home, 'default', target)
                 self.assertEqual(state,'current'); self.assertIsNone(restart)
                 memory.load_memory_provider.assert_called_once_with('honcho',register_skills=False)
                 self.assertIn('memory I/O not tested',reason)
+                resolved.base_url='https://custom.example'
+                self.assertEqual(worker.verify_memory_provider(home,'default',target)[0],'deferred')
+                resolved.base_url='http://honcho-api:8000'
                 loader.missing_dependencies_in.return_value=['honcho-ai>=2.5.0,<3']
                 self.assertEqual(worker.verify_memory_provider(home,'default',target)[0],'deferred')
-                self.assertEqual(memory.load_memory_provider.call_count,1)
+                self.assertEqual(memory.load_memory_provider.call_count,2)
                 loader.missing_dependencies_in.return_value=[]
                 memory.find_provider_dir.return_value=home/'foreign'
                 self.assertEqual(worker.verify_memory_provider(home,'default',target)[0],'deferred')
@@ -508,6 +555,7 @@ class ActivationGenerationTests(unittest.TestCase):
                 self.assertEqual(worker.verify_memory_provider(home,'default',target)[0],'deferred')
             with patch.dict(sys.modules,modules), patch.object(worker,'gateway_dependency_generation',return_value=('stale','old generation','default','a'*64)):
                 memory.load_memory_provider.return_value=provider
+                resolved.host='hermes_assistant'
                 self.assertEqual(worker.verify_memory_provider(home,'assistant',target),('deferred','old generation',('default','a'*64)))
 
     def test_worker_selects_pm_generation_for_activation_and_update_not_check(self):

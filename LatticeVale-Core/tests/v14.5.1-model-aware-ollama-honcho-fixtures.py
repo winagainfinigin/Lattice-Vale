@@ -77,9 +77,23 @@ with tempfile.TemporaryDirectory(prefix='lv151-honcho-timeout-') as td:
     assert json.loads(hp.read_text())['timeout']==240
     assert not marker.exists()
 
-# Profile reconciliation merges existing config instead of discarding root/user fields.
-assert "try: cfg=json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}" in cfg
-assert "block.update({'enabled':True" in cfg
+# Existing profile files must be preserved byte-for-byte; absent profiles use
+# the upstream canonical host and retain the proven default memory identities.
+import shutil
+profile_code=cfg.split("<<'PY_HONCHO_PROFILE_CONFIG'",1)[1].split('\n',1)[1].split('\nPY_HONCHO_PROFILE_CONFIG',1)[0]
+with tempfile.TemporaryDirectory() as td:
+    td=Path(td); base=td/'data/hermes'; base.mkdir(parents=True)
+    (base/'honcho.json').write_text(json.dumps({'baseUrl':'http://honcho-api:8000','hosts':{'hermes':{'enabled':True,'peerName':'human','workspace':'shared'}}}))
+    for name in ('legacy','new'): (base/'profiles'/name).mkdir(parents=True)
+    legacy=base/'profiles/legacy/honcho.json'; original=b'{"hosts":{"hermes.legacy":{"enabled":true,"aiPeer":"old-peer"}},"custom":true}\n'; legacy.write_bytes(original)
+    (td/'.installer-managed-profiles').write_text('legacy\nnew\n')
+    shutil.copy2(ROOT/'stack/managed-plugins.py',td/'managed-plugins.py')
+    for _ in range(2):
+        result=subprocess.run([sys.executable,'-B','-','.installer-managed-profiles'],input=profile_code,cwd=td,text=True,capture_output=True,timeout=10)
+        assert result.returncode==0,result.stderr
+        assert legacy.read_bytes()==original
+        new=json.loads((base/'profiles/new/honcho.json').read_text())
+        assert new['hosts']['hermes_new']=={'enabled':True,'baseUrl':'http://honcho-api:8000','aiPeer':'new','peerName':'human','workspace':'shared'}
 
 # Pressure reporting must use a short delta and distinguish historical counters.
 for marker in ('show_memory_pressure_summary() {','sleep 2','dmax=$((now_max-','HISTORICAL no new max/OOM events in 2s','ACTIVE memory.max +','CRITICAL oom_kill +'):

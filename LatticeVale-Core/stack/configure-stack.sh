@@ -766,6 +766,10 @@ python3 -m json.tool install-options.json >/dev/null
 [[ -f compatibility.conf && ! -L compatibility.conf ]] || { echo 'Missing canonical compatibility.conf. Rerun the Windows installer.' >&2; exit 2; }
 [[ -f latticevale_arch.py && ! -L latticevale_arch.py ]] || { echo 'Missing canonical architecture library. Rerun the Windows installer.' >&2; exit 2; }
 python3 latticevale_arch.py validate-options install-options.json --compat compatibility.conf
+# A real directory FD provides an exact per-stack lock, shared by full configuration
+# and resource refresh. No user-controlled lock path is created or replaced.
+exec 9<.
+flock -n 9 || { echo 'Another LatticeVale configuration/resource refresh owns this stack; retry later.' >&2; exit 2; }
 
 opt_bool() { jq -r ".${1} // false" install-options.json; }
 opt_text() { jq -r ".${1} // empty" install-options.json; }
@@ -3061,6 +3065,37 @@ repair_storage_maintenance() {
   echo 'Automatic repair leaves engine-global Docker images and build cache untouched; only proven LatticeVale-owned disposable state is reclaimed.'
   prune_old_installer_config_backups
   cap_installer_event_log
+  python3 -B - <<'PY_ABANDONED_RESOURCE_TEMP' || echo 'Resource temporary-file cleanup deferred; authoritative state preserved.'
+from pathlib import Path
+import fcntl,json,os,re,stat,time
+root=Path('data/latticevale'); lock=root/'resource-burst.lock'; state=root/'resource-burst-state.json'
+if not root.is_dir() or root.resolve()!=root.absolute() or root.stat().st_uid!=os.getuid(): raise SystemExit(0)
+try: fd=os.open(lock,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+except OSError: raise SystemExit(0)
+with os.fdopen(fd,'rb') as held:
+    info=os.fstat(held.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_nlink!=1: raise SystemExit(0)
+    try: fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError: raise SystemExit(0)
+    try:
+        if state.is_symlink() or not state.is_file() or state.stat().st_uid!=os.getuid(): raise SystemExit(0)
+        record=json.loads(state.read_text())
+        if not isinstance(record,dict) or 'pending' not in record or record['pending'] is not None or record.get('rebindBudgetRecovery') is not None or not isinstance(record.get('services'),dict) or not record.get('policyFingerprint'): raise SystemExit(0)
+    except (OSError,ValueError): raise SystemExit(0)
+    count=0
+    for p in root.iterdir():
+        if not re.fullmatch(r'\.resource-burst-state\.json-[a-z0-9_]{8}',p.name): continue
+        try:
+            st=p.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1 or stat.S_IMODE(st.st_mode)!=0o600 or time.time()-st.st_mtime<86400 or st.st_mtime_ns>=state.stat().st_mtime_ns: continue
+            # State and writer use the same controller lock. Do not touch the lock,
+            # authoritative state or any recovery file; check identity again.
+            again=p.lstat()
+            if (again.st_dev,again.st_ino,again.st_mtime_ns)!=(st.st_dev,st.st_ino,st.st_mtime_ns): continue
+            p.unlink(); count+=1
+        except FileNotFoundError: continue
+    if count: print(f'Removed {count} abandoned resource-state temporary file(s); authoritative snapshot retained.')
+PY_ABANDONED_RESOURCE_TEMP
 
   local free_after
   free_after="$(root_free_bytes 2>/dev/null || echo 0)"
@@ -3130,6 +3165,7 @@ PY_OPTIONS_HASH
 )"
 CURRENT_STAGE="startup"
 CURRENT_OPERATION="startup"
+LV_INSTALLER_STATE_ACTIVE=false
 OPERATION_STARTED=$SECONDS
 
 record_operation() {
@@ -3211,15 +3247,22 @@ resume_adoption_allowed() {
 }
 
 state_init() {
-  python3 - "$STATE_FILE" "$INSTALLER_VERSION" "$OPTIONS_HASH" <<'PY_STATE_INIT'
+  python3 - "$STATE_FILE" "$INSTALLER_VERSION" "$OPTIONS_HASH" "$$" <<'PY_STATE_INIT'
 from pathlib import Path
+from latticevale_arch import atomic_write_json
 import json,sys,datetime
 p=Path(sys.argv[1]); ver=sys.argv[2]; h=sys.argv[3]
-try: d=json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}
-except Exception: d={}
+if p.is_symlink(): raise SystemExit('Unsafe installer state path')
+d=json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}
+if not isinstance(d,dict): raise SystemExit('Invalid installer state object')
 d.setdefault('schema',1); d['installerVersion']=ver; d.setdefault('stages',{}); d.setdefault('history',[])
-d['optionsHash']=h; d['status']='running'; d['lastStartedAt']=datetime.datetime.now(datetime.timezone.utc).isoformat(); d.setdefault('currentStage','startup')
-p.write_text(json.dumps(d,indent=2)+'\n',encoding='utf-8'); p.chmod(0o600)
+if d.get('status')=='running':
+    d['previousInterruptedRun']={k:d.get(k) for k in ('currentStage','lastStartedAt','activeRun')}
+import os
+pid=int(sys.argv[4]); stat=Path(f'/proc/{pid}/stat').read_text(); ticks=stat[stat.rfind(')')+2:].split()[19]
+d['activeRun']={'pid':pid,'startTicks':ticks,'bootId':Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
+d['optionsHash']=h; d['status']='running'; d['lastStartedAt']=datetime.datetime.now(datetime.timezone.utc).isoformat(); d['currentStage']='startup'
+atomic_write_json(p,d)
 PY_STATE_INIT
 }
 
@@ -3228,10 +3271,12 @@ state_mark() {
   revision="$(checkpoint_revision "$stage")"
   python3 - "$STATE_FILE" "$stage" "$status" "$detail" "$OPTIONS_HASH" "$revision" <<'PY_STATE_MARK'
 from pathlib import Path
+from latticevale_arch import atomic_write_json
 import json,sys,datetime
 p=Path(sys.argv[1]); stage,status,detail,h,revision=sys.argv[2:7]; now=datetime.datetime.now(datetime.timezone.utc).isoformat()
-try: d=json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}
-except Exception: d={}
+if p.is_symlink(): raise SystemExit('Unsafe installer state path')
+d=json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}
+if not isinstance(d,dict): raise SystemExit('Invalid installer state object')
 d.setdefault('schema',1); d.setdefault('stages',{}); d.setdefault('history',[]); d['optionsHash']=h; d['currentStage']=stage; d['status']='running' if status in ('running','pending') else d.get('status','running')
 e=d['stages'].setdefault(stage,{})
 e['status']=status; e['updatedAt']=now; e['optionsHash']=h; e['revision']=int(revision)
@@ -3239,9 +3284,9 @@ if detail: e['detail']=detail[:500]
 elif status in ('done','running'): e.pop('detail',None)
 if status=='running' and not detail.startswith('operation='): e['startedAt']=now
 if status=='done': e['completedAt']=now
-if status=='broken': d['status']='failed'; d['lastErrorStage']=stage; d['lastError']=detail[:500]
+if status=='broken': d.pop('activeRun',None); d['status']='failed'; d['lastErrorStage']=stage; d['lastError']=detail[:500]
 d['history']=(d['history']+[{'at':now,'stage':stage,'status':status,'revision':int(revision)}])[-100:]
-p.write_text(json.dumps(d,indent=2)+'\n',encoding='utf-8'); p.chmod(0o600)
+atomic_write_json(p,d)
 log=Path('logs/installer-events.jsonl'); log.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
 entry={'at':now,'stage':stage,'status':status,'revision':int(revision)}
 if detail: entry['detail']=detail[:500]
@@ -3303,10 +3348,11 @@ PY_STATE_LEGACY
 state_finish() {
   python3 - "$STATE_FILE" <<'PY_STATE_FINISH'
 from pathlib import Path
+from latticevale_arch import atomic_write_json
 import json,sys,datetime
 p=Path(sys.argv[1]); d=json.loads(p.read_text(encoding='utf-8')); now=datetime.datetime.now(datetime.timezone.utc).isoformat()
-d['status']='complete'; d['currentStage']=None; d['lastCompletedAt']=now; d.pop('lastError',None); d.pop('lastErrorStage',None)
-p.write_text(json.dumps(d,indent=2)+'\n',encoding='utf-8'); p.chmod(0o600)
+d.pop('activeRun',None); d['status']='complete'; d['currentStage']=None; d['lastCompletedAt']=now; d.pop('lastError',None); d.pop('lastErrorStage',None)
+atomic_write_json(p,d)
 log=Path('logs/installer-events.jsonl'); log.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
 with log.open('a',encoding='utf-8') as f: f.write(json.dumps({'at':now,'stage':'installer','status':'complete'},separators=(',',':'))+'\n')
 log.chmod(0o600)
@@ -3317,7 +3363,7 @@ on_error() {
   local rc="$1" line="$2" fn="$3"
   trap - ERR
   local detail="operation=${CURRENT_OPERATION:-unknown}; function=$fn; configure-stack.sh:$line; exit=$rc; elapsed=$((SECONDS-${OPERATION_STARTED:-SECONDS}))s"
-  state_mark "$CURRENT_STAGE" broken "$detail" || true
+  if [[ "${LV_INSTALLER_STATE_ACTIVE:-false}" == true ]]; then state_mark "$CURRENT_STAGE" broken "$detail" || true; fi
   echo "Configuration failed during stage '$CURRENT_STAGE': $detail. Rerun the installer and choose Resume / repair." >&2
   exit "$rc"
 }
@@ -3325,7 +3371,7 @@ trap 'on_error "$?" "$LINENO" "${FUNCNAME[0]:-main}"' ERR
 
 on_interrupt() {
   trap - INT TERM ERR
-  state_mark "$CURRENT_STAGE" broken 'installer interrupted by user/system signal' || true
+  if [[ "${LV_INSTALLER_STATE_ACTIVE:-false}" == true ]]; then state_mark "$CURRENT_STAGE" broken 'installer interrupted by user/system signal' || true; fi
   echo "Configuration interrupted during stage '$CURRENT_STAGE'. Completed data was preserved; rerun and choose Resume / repair." >&2
   exit 130
 }
@@ -3574,8 +3620,16 @@ verify_prepare_config() {
     python3 - <<'PY_HONCHO_ROUTE_CHECK' || return 1
 import json
 from pathlib import Path
-cfg=json.loads(Path('data/hermes/honcho.json').read_text(encoding='utf-8'))
-raise SystemExit(0 if cfg.get('baseUrl')=='http://honcho-api:8000' else 1)
+import runpy
+path=Path('data/hermes/honcho.json')
+if path.is_symlink(): raise SystemExit(1)
+cfg=json.loads(path.read_text(encoding='utf-8'))
+if not isinstance(cfg,dict): raise SystemExit(1)
+resolve=runpy.run_path('managed-plugins.py')['local_honcho_host']
+status,reason,_=resolve(cfg,'default')
+# Configuration ownership is a different question from infrastructure health.
+# Do not replay destructive infrastructure preparation for a user-owned host.
+if status!='eligible': print('Honcho default host: '+status+'; '+reason+'; local activation not asserted.')
 PY_HONCHO_ROUTE_CHECK
   fi
   [[ "$(opt_bool matrix)" != true || -s data/synapse/homeserver.yaml ]] || return 1
@@ -4497,7 +4551,20 @@ for name,p in paths:
     mcp=cfg.get('mcp_servers') or {}
     if ('qmd' in mcp) != bool(opts.get('qmd')): raise SystemExit(1)
     mem=cfg.get('memory') or {}
-    if bool(mem.get('provider')=='honcho') != bool(opts.get('honcho')): raise SystemExit(1)
+    if not isinstance(mem,dict): raise SystemExit(1)
+    if opts.get('honcho') and not mem.get('provider'): raise SystemExit(1)
+    if opts.get('honcho') and mem.get('provider')=='honcho':
+        hp=p.parent/'honcho.json'
+        if not hp.exists() and not hp.is_symlink(): raise SystemExit(1)
+        if hp.is_symlink(): print('Honcho profile configuration: linked file preserved; activation unverified')
+        else:
+            try:
+                import runpy
+                resolve=runpy.run_path('managed-plugins.py')['local_honcho_host']
+                status,reason,_=resolve(json.loads(hp.read_text(encoding='utf-8')),name)
+                if status!='eligible': print('Honcho profile '+name+': '+status+'; '+reason+'; activation not asserted')
+            except (OSError,ValueError,KeyError): print('Honcho profile '+name+': configuration unverified')
+    if not opts.get('honcho') and mem.get('provider')=='honcho': raise SystemExit(1)
     if ('dashboard_auth/basic' in enabled) != bool(opts.get('dashboard')): raise SystemExit(1)
 matrix_keys={'MATRIX_HOMESERVER','MATRIX_ACCESS_TOKEN','MATRIX_USER_ID','MATRIX_PASSWORD','MATRIX_ALLOWED_USERS','MATRIX_ALLOWED_ROOMS','MATRIX_E2EE_MODE','MATRIX_DEVICE_ID','MATRIX_RECOVERY_KEY','MATRIX_RECOVERY_KEY_OUTPUT_FILE','MATRIX_REACTIONS','MATRIX_APPROVAL_REQUIRE_SENDER'}
 if opts.get('matrix'):
@@ -4715,15 +4782,6 @@ verify_kanban_gateway() {
 
 verify_finalize() { [[ -s .install-info && -e .configured && -s "$STATE_FILE" ]]; }
 
-state_init
-if [[ "$(opt_bool resetCheckpoints)" == true ]]; then
-  python3 - "$STATE_FILE" <<'PY_RESET'
-from pathlib import Path
-import json,sys
-p=Path(sys.argv[1]); d=json.loads(p.read_text()); d['stages']={}; d['status']='running'; d['currentStage']='checkpoint-reset'; p.write_text(json.dumps(d,indent=2)+'\n'); p.chmod(0o600)
-PY_RESET
-fi
-
 # Cross-stage helpers must be defined at script load time. Resume / repair may
 # legitimately skip the prepare-config stage and continue at the later integrations stage.
 # Keeping these helpers global preserves the v14.5.2 repair invariant that any
@@ -4763,9 +4821,15 @@ apply_honcho_timeout_policy() {
 from pathlib import Path
 import json,sys
 path=Path(sys.argv[1]); marker=Path(sys.argv[2]); recommended=float(sys.argv[3])
+if path.is_symlink() or marker.is_symlink():
+    print('Honcho timeout update deferred: linked configuration/marker preserved.'); raise SystemExit(0)
 try: cfg=json.loads(path.read_text(encoding='utf-8'))
-except Exception as exc: raise SystemExit(f'Invalid Honcho JSON {path}: {exc}')
+except (OSError,ValueError):
+    print('Honcho timeout update deferred: configuration unavailable or invalid.'); raise SystemExit(0)
 if not isinstance(cfg,dict): raise SystemExit('Honcho config root must be an object')
+if any(isinstance(block,dict) and type(block.get('schemaVersion')) in (int,float) and block['schemaVersion']>=2 for block in (cfg.get('hosts') or {}).values()):
+    print('Honcho schema-2 settings preserved; legacy top-level timeout is not rewritten.')
+    raise SystemExit(0)
 current=cfg.get('timeout', cfg.get('requestTimeout'))
 previous=None
 try: previous=float(marker.read_text(encoding='utf-8').strip()) if marker.is_file() else None
@@ -5320,7 +5384,7 @@ Path('config/honcho/config.toml').write_text('\n'.join(sections), encoding='utf-
 PY_HONCHO_LOCAL
   chmod 0644 config/honcho/config.toml
 
-  if [[ ! -s data/hermes/honcho.json ]]; then
+  if [[ ! -e data/hermes/honcho.json && ! -L data/hermes/honcho.json ]]; then
     read -r -p "Honcho human peer name [${USER:-user}]: " honcho_peer
     honcho_peer="${honcho_peer:-${USER:-user}}"
     python3 - "$honcho_peer" <<'PY'
@@ -5372,7 +5436,7 @@ return 0
 
 qmd_tail_logs() {
   echo '--- QMD container diagnostics (last 120 lines) ---' >&2
-  docker inspect -f 'state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' hermes-qmd 2>/dev/null >&2 || true
+  docker inspect -f 'state={{.State.Status}} health={{with index .State "Health"}}{{.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' hermes-qmd 2>/dev/null >&2 || true
   docker logs --tail 120 hermes-qmd 2>&1 >&2 || true
   echo '--- end QMD diagnostics ---' >&2
 }
@@ -5439,7 +5503,7 @@ service_ready_for_local_repair() {
 local service="$1" cid state
 cid="$(timeout --foreground --kill-after=2s 8s docker compose ps -q --all "$service" 2>/dev/null | head -n1 || true)"
 [[ -n "$cid" ]] || return 1
-state="$(timeout --foreground --kill-after=2s 8s docker inspect -f '{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || true)"
+state="$(timeout --foreground --kill-after=2s 8s docker inspect -f '{{.State.Running}}|{{with index .State "Health"}}{{.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || true)"
 [[ "$state" == 'true|none' || "$state" == 'true|healthy' ]]
 }
 
@@ -6903,7 +6967,10 @@ for name,p in profiles:
         cfg['mcp_servers'].pop('qmd',None)
         if not cfg['mcp_servers']: cfg.pop('mcp_servers',None)
     if opts.get('honcho'):
-        cfg.setdefault('memory',{})['provider']='honcho'
+        # A routine repair must not replace an explicit provider choice.
+        memory=cfg.setdefault('memory',{})
+        if not memory.get('provider') or opts.get('installerMode') in ('fresh','change'):
+            memory['provider']='honcho'
     elif isinstance(cfg.get('memory'),dict) and cfg['memory'].get('provider')=='honcho':
         cfg['memory'].pop('provider',None)
         if not cfg['memory']: cfg.pop('memory',None)
@@ -7204,27 +7271,42 @@ for f in "${profile_envs[@]}"; do
 done
 
 if [[ "$(opt_bool honcho)" == true ]]; then
-  # Honcho uses a dedicated AI peer per profile while sharing the user's workspace.
-  peer="$(python3 -c 'import json; print(json.load(open("data/hermes/honcho.json"))["hosts"]["hermes"]["peerName"])')"
-  python3 - "$peer" .installer-managed-profiles <<'PY'
+  # Honcho 1.3.0 normalizes named profiles to hermes_<profile>, with legacy
+  # dotted keys accepted by upstream migration. Preserve existing host files
+  # byte-for-byte here; create only absent profile files with a proven local default.
+  python3 - .installer-managed-profiles <<'PY_HONCHO_PROFILE_CONFIG'
 from pathlib import Path
-import json,sys
-peer=sys.argv[1]; managed=Path(sys.argv[2])
-names=[x.strip() for x in managed.read_text().splitlines() if x.strip()] if managed.exists() else []
-for name in ['default']+[n for n in names if (Path('data/hermes/profiles')/n).is_dir()]:
-    host='hermes' if name=='default' else 'hermes.'+name
-    path=Path('data/hermes/honcho.json') if name=='default' else Path('data/hermes/profiles')/name/'honcho.json'
-    try: cfg=json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
-    except Exception: cfg={}
-    if not isinstance(cfg,dict): cfg={}
-    cfg['baseUrl']='http://honcho-api:8000'
-    hosts=cfg.get('hosts') if isinstance(cfg.get('hosts'),dict) else {}
-    block=hosts.get(host) if isinstance(hosts.get(host),dict) else {}
-    block.update({'enabled':True,'aiPeer':'hermes' if name=='default' else name,'peerName':peer,'workspace':'hermes'})
-    hosts[host]=block; cfg['hosts']=hosts
-    path.write_text(json.dumps(cfg,indent=2)+'\n')
-    path.chmod(0o600)
-PY
+import json,sys,runpy,os,re,tempfile
+contract=runpy.run_path('managed-plugins.py')
+resolve=contract['local_honcho_host']; host_key=contract['honcho_profile_key']
+managed=Path(sys.argv[1]); root=Path('data/hermes'); default=root/'honcho.json'
+if default.is_symlink() or not default.is_file(): raise SystemExit('Default Honcho configuration unavailable')
+cfg=json.loads(default.read_text(encoding='utf-8')); status,reason,key=resolve(cfg,'default')
+if status!='eligible':
+    print('Honcho profile generation deferred: default local host not established; existing profile settings preserved.')
+    raise SystemExit(0)
+block=cfg['hosts'][key]
+peer=block.get('peerName') or (cfg.get('peerName') if not (type(block.get('schemaVersion')) in (int,float) and block['schemaVersion']>=2) else None)
+for name in managed.read_text().splitlines() if managed.exists() else []:
+    home=root/'profiles'/name
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}',name) or name=='default' or home.resolve()!=home.absolute() or not home.is_dir(): continue
+    path=home/'honcho.json'
+    if path.exists() or path.is_symlink():
+        # Existing canonical, legacy, custom, disabled and ambiguous files are preserved.
+        continue
+    if not isinstance(peer,str) or not peer or name=='custom':
+        print('Honcho profile generation deferred: local peer identity not established.'); continue
+    host=host_key(name)
+    value={'baseUrl':'http://honcho-api:8000','hosts':{host:{'enabled':True,'baseUrl':'http://honcho-api:8000','aiPeer':name,'peerName':peer,'workspace':block.get('workspace') or cfg.get('workspace') or 'hermes'}}}
+    # Exclusive creation avoids overwriting a concurrently published upstream file.
+    fd,tmp=tempfile.mkstemp(prefix='.honcho-profile-',dir=home)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as out:
+            json.dump(value,out,indent=2); out.write('\n'); out.flush(); os.fsync(out.fileno())
+        try: os.link(tmp,path,follow_symlinks=False)
+        except FileExistsError: pass
+    finally: Path(tmp).unlink(missing_ok=True)
+PY_HONCHO_PROFILE_CONFIG
   apply_honcho_timeout_policy data/hermes/honcho.json || return 1
   while IFS= read -r honcho_profile; do
     [[ -n "$honcho_profile" && -s "data/hermes/profiles/$honcho_profile/honcho.json" ]] || continue
@@ -7720,19 +7802,22 @@ repair_managed_plugins() {
   local plugin_rc=0
   python3 -B ./managed-plugins.py apply --stack "$PWD" || plugin_rc=$?
   case "$plugin_rc" in
-    0) return 0 ;;
-    2)
-      echo 'WARNING: Some managed plugin maintenance is deferred or unverified. User holds, consent gates, and unrelated plugins are preserved; a later Resume / repair retries.' >&2
-      return 0 ;;
-    3)
+    0|2|3|4|5)
+      if [[ "$plugin_rc" -eq 2 || "$plugin_rc" -eq 5 ]]; then
+        echo 'WARNING: Some managed catalog/runtime checks are deferred; activation will be assessed independently.' >&2
+      fi
+      if [[ "$plugin_rc" -eq 4 || "$plugin_rc" -eq 5 ]]; then
+        verify_reconcile || return 1
+        verify_kanban_gateway || return 1
+      fi
       # First prove whether the serving process actually needs a new PM generation.
       # A memory-provider is not a generic plugin activation-summary entry. An
       # unavailable probe or failed provider load is not a reason to restart.
       local activation_rc=0 activation_report target
-      activation_report="$(python3 -B ./managed-plugins.py probe-activation --stack "$PWD")" || activation_rc=$?
+      activation_report="$(python3 -B ./managed-plugins.py reassess-activation --stack "$PWD")" || activation_rc=$?
       printf '%s\n' "$activation_report"
       if [[ "$activation_rc" -eq 0 ]]; then
-        echo 'Managed plugin provider readiness and serving dependency generation verified; no restart needed.'
+        echo 'Managed activation assessment complete; see per-profile verification/exclusion above. No restart needed.'
         return 0
       fi
       if [[ "$activation_rc" -ne 3 ]]; then
@@ -7763,15 +7848,8 @@ repair_managed_plugins() {
       elif [[ "$activation_rc" -ne 0 ]]; then
         return 1
       else
-        echo 'Managed gateway lifecycle and pending plugin activation verified; existing chat activation is not asserted.'
+        echo 'Managed gateway lifecycle and pending activation assessment complete; see per-profile results. Existing chat activation and memory I/O are not asserted.'
       fi
-      return 0 ;;
-    4|5)
-      # A successful upstream transaction already requested targeted activation;
-      # do not restart or recreate containers merely because a pin changed.
-      [[ "$plugin_rc" -ne 5 ]] || echo 'WARNING: Other managed plugin checks remain deferred.' >&2
-      verify_reconcile || return 1
-      verify_kanban_gateway || return 1
       return 0 ;;
     *) echo 'WARNING: Managed plugin maintenance did not return a recognized result.' >&2; return 0 ;;
   esac
@@ -7900,6 +7978,35 @@ if [[ "${1:-}" == --refresh-resource-policy ]]; then
   exit 0
 fi
 
+
+state_init
+LV_INSTALLER_STATE_ACTIVE=true
+# Some deliberate exit paths do not raise ERR. Preserve the checkpoint and mark
+# an unsuccessful exit only if this run still owns the active state marker.
+installer_exit_status() {
+  local rc="$1"
+  if [[ "${LV_INSTALLER_STATE_ACTIVE:-false}" == true && "$rc" -ne 0 ]]; then
+    python3 -B - "$STATE_FILE" "$$" "$rc" <<'PY_INSTALLER_EXIT' || true
+from pathlib import Path
+from latticevale_arch import atomic_write_json
+import json,sys,datetime
+p=Path(sys.argv[1]); d=json.loads(p.read_text()); active=d.get('activeRun')
+if d.get('status')=='running' and isinstance(active,dict) and active.get('pid')==int(sys.argv[2]):
+    d.pop('activeRun',None); d['status']='failed'; d['lastErrorStage']=d.get('currentStage'); d['lastError']='installer exited before completion (exit '+sys.argv[3]+')'; atomic_write_json(p,d)
+PY_INSTALLER_EXIT
+  fi
+}
+trap 'installer_exit_status "$?"' EXIT
+if [[ "$(opt_bool resetCheckpoints)" == true ]]; then
+  python3 - "$STATE_FILE" <<'PY_RESET'
+from pathlib import Path
+from latticevale_arch import atomic_write_json
+import json,sys
+p=Path(sys.argv[1]); d=json.loads(p.read_text()); d['stages']={}; d['status']='running'; d['currentStage']='checkpoint-reset'; atomic_write_json(p,d)
+PY_RESET
+fi
+
+
 # Canonical resumable sequence. Checkpoints are tied to managed choices and explicit
 # per-stage migration revisions, not the installer ZIP version. Legacy checkpoints are
 # migrated only after live verification, while explicit recovery flags force their stages.
@@ -7984,10 +8091,11 @@ if report_unresolved_container_oom; then
   echo 'WARNING: Runtime OOM evidence remains unresolved after repair. No running container was restarted merely to clear its OOM flag; review live memory pressure and the subsequent audit.' >&2
 fi
 state_finish
+LV_INSTALLER_STATE_ACTIVE=false
 
 echo
-if [[ -e data/latticevale/managed-plugin-activation-pending.json ]]; then
-  echo 'Recovery-aware configuration completed with managed-plugin activation verification pending; journal preserved.'
+if [[ -e data/latticevale/managed-plugin-activation-pending.json ]] || python3 -B -c 'import json; from pathlib import Path; p=Path("data/latticevale/managed-plugin-maintenance-status.json"); d=json.loads(p.read_text()) if p.is_file() else {}; raise SystemExit(0 if any(isinstance(v,dict) and v.get("status")=="deferred" for v in d.values()) else 1)' 2>/dev/null; then
+  echo 'Recovery-aware configuration completed with managed-plugin maintenance or activation deferred; see component diagnostics.'
 else
   echo 'Recovery-aware configuration complete.'
 fi

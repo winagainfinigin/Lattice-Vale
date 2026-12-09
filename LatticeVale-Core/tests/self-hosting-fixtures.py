@@ -58,7 +58,11 @@ assert 'data/honcho-db/pgdata/PG_VERSION' in configure
 assert 'honcho_db_populated' in configure and 'honcho_local_config' in configure
 assert 'Existing Honcho data predates or cannot prove the v12 local embedding configuration.' in configure
 assert 'mv data/honcho-db "backups/honcho-db-pre-local-$stamp"' in configure
-assert "cfg.get('baseUrl')=='http://honcho-api:8000'" in configure, 'Hermes self-hosted Honcho route verifier missing'
+assert "['local_honcho_host']" in configure, 'Shared self-hosted Honcho route verifier missing'
+import runpy
+resolve=runpy.run_path(str(ROOT/'stack/managed-plugins.py'))['local_honcho_host']
+assert resolve({'baseUrl':'http://honcho-api:8000','hosts':{'hermes':{'enabled':True}}},'default')[0]=='eligible'
+assert resolve({'baseUrl':'http://honcho-api:8000','hosts':{'hermes':{'enabled':True,'schemaVersion':2,'baseUrl':'https://external.invalid'}}},'default')[0]=='preserved'
 
 # Deliberate external exceptions remain documented rather than pretending they are self-hosted.
 assert 'Windows Tailscale' in readme and 'Ubuntu Pro' in readme and 'no longer offers or manages Ubuntu Pro for WSL' in readme

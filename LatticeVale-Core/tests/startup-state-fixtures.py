@@ -57,3 +57,27 @@ assert old['components']['hermes']['status']=='BROKEN',old
 assert old['components']['api']['status']=='BROKEN',old
 assert old['overall']=='NEEDS_REPAIR',old
 print('STARTUP STATE FIXTURES: PASS')
+
+# The resource-only path must exit before installer-state initialization.
+configure=(ROOT/'stack/configure-stack.sh').read_text()
+refresh=configure.index('if [[ "${1:-}" == --refresh-resource-policy ]]; then', configure.index('# Lightweight runtime refresh'))
+assert refresh < configure.index('\nstate_init\n', refresh)
+assert configure.index('flock -n 9') < refresh
+# Execute the actual cleanup payload on isolated local files; no controller is run.
+import fcntl,time
+payload=configure.split("<<'PY_ABANDONED_RESOURCE_TEMP'",1)[1].split('\n',1)[1].split('\nPY_ABANDONED_RESOURCE_TEMP',1)[0]
+with tempfile.TemporaryDirectory() as td:
+    base=Path(td); directory=base/'data/latticevale'; directory.mkdir(parents=True)
+    state=directory/'resource-burst-state.json'; lock=directory/'resource-burst.lock'; lock.touch()
+    stale=directory/'.resource-burst-state.json-abcdefgh'; recent=directory/'.resource-burst-state.json-bcdefghi'; linked=directory/'.resource-burst-state.json-cdefghij'
+    for candidate in (stale,recent):
+        candidate.write_text('{}'); candidate.chmod(0o600)
+    os.utime(stale,(time.time()-90000,time.time()-90000)); linked.symlink_to(recent)
+    state.write_text(json.dumps({'pending':None,'services':{},'policyFingerprint':'test'})); state.chmod(0o600)
+    with lock.open('rb') as held:
+        fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        subprocess.run(['python3','-B','-c',payload],cwd=base,check=True)
+        assert stale.exists()
+    subprocess.run(['python3','-B','-c',payload],cwd=base,check=True)
+    assert not stale.exists() and recent.exists() and linked.is_symlink() and state.exists() and lock.exists()
+print('Resource refresh checkpoint ordering and locked temporary-file cleanup: PASS')

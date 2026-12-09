@@ -244,7 +244,7 @@ check('directml.host:host-gateway' in compose_text,'DirectML gateway must use ex
 check('/etc/sysctl.d/99-latticevale-redis-valkey.conf' in bootstrap and 'vm.overcommit_memory = 1' in bootstrap and 'sysctl -w vm.overcommit_memory=1' in bootstrap,'Redis/Valkey overcommit prerequisite missing')
 check('$description.Length -le 240' in ps1,'profile description 240-char guard missing')
 check('dashboard_auth/basic' in configure,'Dashboard auth plugin configuration missing')
-check("host='hermes' if name=='default' else 'hermes.'+name" in configure,'Honcho profile host keys must use hermes.<profile>')
+check("host=host_key(name)" in configure and "PY_HONCHO_PROFILE_CONFIG" in configure,'Honcho profile generation must use the shared upstream-compatible host resolver')
 check('HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH' in configure,'hashed Dashboard password missing')
 check("if 'kanban' not in tools: tools.append('kanban')" in configure,'explicit Kanban toolset opt-in missing')
 check("kanban['dispatch_interval_seconds']=30" in configure and "kanban['auto_decompose_per_tick']=1" in configure,

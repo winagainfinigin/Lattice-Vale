@@ -845,6 +845,8 @@ def main() -> int:
         detail = f"WSL filesystem free={free_gib:.1f} GiB of {total_gib:.1f} GiB"
         if stack_gib is not None:
             detail += f"; Hermes stack={stack_gib:.1f} GiB"
+        else:
+            detail += f"; stack footprint unavailable/incomplete (du exit={rc}); filesystem free-space measurement remains valid"
         if free_gib < 5:
             detail += "; Resume / repair can reclaim only disposable cache and will preserve persistent application/user data"
         c["storage"] = {"status": storage_status, "detail": detail}
@@ -1671,6 +1673,81 @@ def main() -> int:
             detail = ("fully local Honcho + pgvector/Redis; text routed to " + text_route + "; embeddings routed to " + embedding_route) + ("; containers are still starting" if status == "STARTING" else ("; containers are stopped" if status == "STOPPED" else ""))
         c[key] = {"status": status, "detail": detail}
 
+    # Config-only per-profile check. Never invoke plugin code, activate PM, query
+    # the catalog, print identity values, or mutate a recovery journal in an audit.
+    report["honchoProfiles"] = []
+    if selected("honcho"):
+        import runpy
+        helper = Path(__file__).resolve().with_name("managed-plugins.py")
+        try:
+            resolver = runpy.run_path(str(helper))["local_honcho_host"]
+        except (OSError, ValueError, KeyError, ImportError):
+            resolver = None
+        marker = root / ".installer-managed-profiles"
+        names = ["default"]
+        if marker.is_file() and not marker.is_symlink():
+            names.extend(sorted({n for n in marker.read_text(encoding="utf-8", errors="replace").split()
+                                 if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}",n) and n!="default"}))
+        for name in names:
+            home = root / "data/hermes" if name == "default" else root / "data/hermes/profiles" / name
+            path = home / "honcho.json"
+            try:
+                if resolver is None or home.resolve() != home or path.is_symlink() or not path.is_file() or (home / "config.yaml").is_symlink():
+                    raise ValueError("config unavailable")
+                cfg = read_json(path, None)
+                status, reason, _ = resolver(cfg, name)
+                import yaml
+                profile_cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+                if not isinstance(profile_cfg,dict): raise ValueError("invalid profile configuration")
+                mem = profile_cfg.get("memory") or {}
+                plugins = profile_cfg.get("plugins") or {}
+                if not isinstance(mem,dict) or not isinstance(plugins,dict): raise ValueError("invalid provider configuration")
+                disabled = plugins.get("disabled") or []
+                if isinstance(disabled,str): disabled=[disabled]
+                if mem.get("provider") != "honcho" or (isinstance(disabled,list) and any(x in ("honcho","memory/honcho") for x in disabled)):
+                    status, reason = "preserved", "profile config selects another provider or disables Honcho"
+                # Config-only proof is distinct from actual provider selection/activation.
+                if "HERMES_HONCHO_HOST" in env_keys(home / ".env"):
+                    status, reason = "preserved", "explicit profile host override; effective selection not asserted"
+                journal_path = root / "data/latticevale/managed-plugin-activation-pending.json"
+                journal = read_json(journal_path, None) if journal_path.exists() else {}
+                activation = "NOT_TESTED"
+                if journal_path.is_symlink() or not isinstance(journal,dict) or (journal and not isinstance(journal.get("profiles"),list)):
+                    activation = "JOURNAL_UNVERIFIED"
+                elif name in journal.get("profiles",[]):
+                    activation = "PENDING"
+                report["honchoProfiles"].append({"name":name,"status":{"eligible":"CONFIGURED","preserved":"PRESERVED","deferred":"UNVERIFIED"}[status],
+                    "detail":reason,"activation":activation})
+            except Exception:
+                report["honchoProfiles"].append({"name":name,"status":"UNVERIFIED","detail":"profile configuration unavailable","activation":"NOT_TESTED"})
+        report["notes"].append("Honcho service health and profile host configuration do not establish serving dependency activation or memory reads/writes.")
+
+    maintenance = read_json(root / "data/latticevale/managed-plugin-maintenance-status.json", {})
+    report["managedPluginMaintenanceRecorded"] = {}
+    if isinstance(maintenance,dict):
+        for phase in ("catalogRuntime","activation"):
+            value = maintenance.get(phase)
+            if isinstance(value,dict) and value.get("status") in ("assessed","deferred"):
+                report["managedPluginMaintenanceRecorded"][phase] = value["status"]
+    # A retained backup marker plus a nonempty committed archive demonstrates a
+    # candidate, not present-day archive integrity or a verified restore.
+    backup_counts = {"fullCandidates":0,"configurationSnapshots":0,"unverified":0}
+    backup_root = root / "backups"
+    if backup_root.is_dir() and not backup_root.is_symlink():
+        try:
+            for entry in backup_root.iterdir():
+                if entry.is_symlink() or not entry.is_dir(): continue
+                if re.fullmatch(r"pre-update-\d{8}T\d{6}Z-\d+",entry.name):
+                    meta=entry/"BACKUP-INFO.txt"; archive=entry/"files.tar.gz"
+                    try:
+                        lines=meta.read_text(encoding="utf-8").splitlines() if meta.is_file() and not meta.is_symlink() and meta.stat().st_size<=65536 else []
+                        valid=bool(lines and lines[0]=="LatticeVale pre-update safety backup" and f"stack={root}" in lines and archive.is_file() and not archive.is_symlink() and archive.stat().st_size>0)
+                    except OSError: valid=False
+                    backup_counts["fullCandidates" if valid else "unverified"]+=1
+                elif re.match(r"pre-\d+\.",entry.name): backup_counts["configurationSnapshots"]+=1
+        except OSError: backup_counts["unverified"]+=1
+    report["backupInventory"] = backup_counts
+
     kanban_ok = False
     kanban_rc = None
     if selected("kanban") and hermes_running and not args.offline:
@@ -1824,6 +1901,22 @@ def main() -> int:
     else:
         report["overall"] = "HEALTHY"
     report["resumeFrom"] = (state.get("currentStage") or bad[0]) if bad else None
+    if state.get("status") == "running":
+        active = state.get("activeRun")
+        observed = "UNVERIFIED (legacy marker or inaccessible process)"
+        if isinstance(active,dict) and type(active.get("pid")) is int and active["pid"] > 1:
+            try:
+                boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+                if boot != active.get("bootId"):
+                    observed = "INTERRUPTED (different boot)"
+                else:
+                    stat = (Path("/proc") / str(active["pid"]) / "stat").read_text()
+                    observed = "ACTIVE" if stat[stat.rfind(")")+2:].split()[19] == active.get("startTicks") else "INTERRUPTED (PID reused)"
+            except FileNotFoundError:
+                observed = "INTERRUPTED (recorded process absent)"
+            except (OSError, ValueError, IndexError):
+                pass
+        report["installerExecution"] = observed
 
     if args.json:
         print(json.dumps(report, indent=2))
@@ -1834,12 +1927,14 @@ def main() -> int:
             item = c.get(name)
             if item:
                 print(f"{name:<20} {item['status']}")
-                if (name == "runtimePolicy" or item.get("status") in {"BROKEN", "PARTIAL", "OUTDATED", "UNKNOWN", "NOT_INSTALLED", "STARTING", "STOPPED"}) and item.get("detail"):
+                if (name in {"runtimePolicy", "storage"} or item.get("status") in {"BROKEN", "PARTIAL", "OUTDATED", "UNKNOWN", "NOT_INSTALLED", "STARTING", "STOPPED"}) and item.get("detail"):
                     print(f"  - {item['detail']}")
         for p in report["profiles"]:
             suffix = f" model={p.get('model')}" if p.get("model") else ""
             suffix += " matrix=enabled" if p.get("matrixEnabled") else " matrix=disabled"
             print(f"profile:{p['name']:<12} {p['status']}{suffix}")
+        for p in report.get("honchoProfiles", []):
+            print(f"honcho-profile:{p['name']} {p['status']} - {p['detail']}; activation={p['activation']}")
         for p in report.get("profileMatrix", []):
             print(f"matrix-profile:{p['name']:<5} {p['status']}")
             if p.get("detail"):
@@ -1859,6 +1954,15 @@ def main() -> int:
         floating = recorded_floating_image_digests(root)
         print("Floating image tags (recorded digests): " + ("; ".join(floating) if floating else "none recorded"))
         print("Hermes container image (recorded observation, not live): " + recorded_hermes_image_identity(root))
+        if report.get("managedPluginMaintenanceRecorded"):
+            print("Managed plugin maintenance (recorded, not live): " + ", ".join(k+"="+v for k,v in report["managedPluginMaintenanceRecorded"].items()))
+        counts=report.get("backupInventory",{})
+        if counts:
+            print(f"Backup inventory: full rollback candidates={counts['fullCandidates']}; configuration snapshots={counts['configurationSnapshots']}; unverified candidates={counts['unverified']}; restore not tested")
+        if report.get("installerExecution"):
+            print("Installer execution marker: " + report["installerExecution"] + "; separate from service health")
+        if report.get("honchoProfiles"):
+            print("Health scope: service/configuration checks; per-profile activation and memory I/O are not asserted by this audit.")
         print(f"Overall: {report['overall']}")
         if report.get("overall") == "STOPPED":
             print("The stack is configured but stopped; use ./manage.sh start or Resume / repair to start/reconcile it without treating stop state as corruption.")

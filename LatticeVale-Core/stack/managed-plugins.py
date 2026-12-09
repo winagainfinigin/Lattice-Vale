@@ -48,7 +48,73 @@ def selected_plugin_roles(options):
 # This code is executed in the exact owned container as its remapped Hermes user,
 # not in the host interpreter. Separate process/home per profile is important:
 # upstream provenance and activation are scoped by get_hermes_home().
-WORKER = r'''
+HONCHO_HOST_CONTRACT = r'''
+# Honcho plugin 1.3.0 b36280b3f83aa12b53b81b04dd66c95a4e7a2143:
+# client.py profile_host_key/_host_block; host_config.py legacy_settings/is_marked.
+# This is a conservative ownership check, not a replacement for upstream migration.
+def honcho_profile_key(profile):
+    if not profile or profile in {"default", "custom"}:
+        return "hermes"
+    sanitized = "".join(c if c.isalnum() or c in "_-" else "_" for c in profile).strip("_")
+    return "hermes_" + (sanitized or "profile")
+
+
+def local_honcho_host(config, profile):
+    """Return (classification, reason, existing key). Never mutate the config."""
+    if not isinstance(config, dict) or not isinstance(config.get("hosts"), dict):
+        return "deferred", "missing or invalid Honcho host configuration", None
+    hosts = config["hosts"]
+    if profile == "custom":
+        return "deferred", "reserved upstream profile identity requires review", None
+    key = honcho_profile_key(profile)
+    if profile == "default" and config.get("defaultHost") not in (None, "", key):
+        return "preserved", "explicit custom default Honcho host", None
+    keys = [key] if profile == "default" else [key, "hermes." + key[len("hermes_"):]]
+    present = [k for k in keys if k in hosts]
+    if len(present) != 1:
+        return "deferred", ("conflicting canonical and legacy Honcho host entries" if present else "expected Honcho host entry missing"), None
+    key = present[0]
+    block = hosts[key]
+    if not isinstance(block, dict) or not block:
+        return "deferred", "invalid Honcho host entry", key
+    if block.get("enabled") is False:
+        return "preserved", "explicitly disabled local Honcho host", key
+    version = block.get("schemaVersion")
+    marked = type(version) in (int, float) and version >= 2
+    # Schema 2 reads only the marked canonical block. A marked dotted block
+    # cannot be assumed to be the selected schema-2 block before migration.
+    if marked and key != honcho_profile_key(profile):
+        return "deferred", "marked legacy Honcho host requires upstream review", key
+    if block.get("oauth"):
+        return "preserved", "custom Honcho credential grant", key
+    endpoint = config.get("endpoint")
+    if not marked and block.get("baseUrl") and block.get("base_url") and block["baseUrl"] != block["base_url"]:
+        return "deferred", "conflicting legacy Honcho endpoint aliases", key
+    if marked:
+        url = block.get("baseUrl")
+    else:
+        url = (block.get("baseUrl") or block.get("base_url") or
+               (endpoint.get("baseUrl") if isinstance(endpoint, dict) else None) or
+               config.get("baseUrl") or config.get("base_url"))
+    # Only the exact installer-owned endpoint is in maintenance scope. Legacy
+    # plugin versions strip /v3; schema 2 does not inherit top-level connection fields.
+    accepted = {"http://honcho-api:8000", "http://honcho-api:8000/"}
+    if not marked:
+        accepted |= {"http://honcho-api:8000/v3", "http://honcho-api:8000/v3/"}
+    if not isinstance(url, str) or url not in accepted:
+        if not url:
+            return "deferred", "effective local Honcho endpoint not established", key
+        return "preserved", "custom Honcho endpoint", key
+    if not marked and block.get("enabled") is None and config.get("enabled") is False:
+        return "preserved", "explicitly disabled local Honcho host", key
+    if block.get("enabled") not in (None, True) or ("enabled" in block and block["enabled"] is not None and block["enabled"] is not True):
+        return "deferred", "Honcho host enablement is ambiguous", key
+    return "eligible", "local Honcho host configuration recognized", key
+'''
+# Both the host-side read-only audit and streamed worker use this exact contract.
+exec(HONCHO_HOST_CONTRACT)
+
+WORKER = HONCHO_HOST_CONTRACT + r'''
 import contextlib
 import inspect
 import hashlib
@@ -103,20 +169,24 @@ def decision(home, profile):
         _plugin_choice = None
     if _plugin_choice is not None:
         choice = _plugin_choice(home)
-        if choice.selected != "honcho" or {"honcho", "memory/honcho"} & set(choice.disabled):
-            return "preserved", "effective provider selection or disabled state differs", None
+        if {"honcho", "memory/honcho"} & set(choice.disabled):
+            return "preserved", "effective Honcho provider explicitly disabled", None
+        if choice.selected != "honcho":
+            return "preserved", "effective provider selection differs", None
     hc = mapping(home / "honcho.json", json.loads)
-    # Never claim a cloud/custom Honcho just because its plugin name matches.
-    host = "hermes" if profile == "default" else "hermes." + profile
-    hosts = hc.get("hosts") or {}
-    if hc.get("baseUrl") != "http://honcho-api:8000" or not isinstance(hosts, dict):
-        return "preserved", "custom Honcho endpoint or host configuration", None
-    block = hosts.get(host)
-    if not isinstance(block, dict) or block.get("enabled") is not True:
-        return "preserved", "local Honcho host not enabled", None
-    # A profile-local endpoint override takes precedence over the shared value.
-    if any(block.get(k) not in (None, "", "http://honcho-api:8000") for k in ("baseUrl", "base_url")):
-        return "preserved", "custom profile Honcho endpoint", None
+    # Respect explicit profile host overrides rather than guessing their ownership.
+    # Do not import a user plugin just to resolve its name before provenance is proven.
+    envfile = home / ".env"
+    if envfile.is_symlink():
+        return "deferred", "unsafe profile environment", None
+    if envfile.is_file() and any(re.match(r"^\s*(?:export\s+)?HERMES_HONCHO_HOST\s*=", line)
+                               for line in envfile.read_text(encoding="utf-8-sig").splitlines()):
+        return "preserved", "explicit custom Honcho host override", None
+    if os.environ.get("HERMES_HONCHO_HOST", "").strip():
+        return "preserved", "explicit custom Honcho host override", None
+    status, reason, _ = local_honcho_host(hc, profile)
+    if status != "eligible":
+        return status, reason, None
     directory = home / "plugins"
     target = directory / "honcho"
     if directory.is_symlink() or target.is_symlink():
@@ -411,21 +481,21 @@ def gateway_dependency_generation(home, profile):
         return "unknown", "named dependency environment is not installer-owned"
     root = Path("/opt/data")
     serving = home
-    identity = identify_gateway(home, timeout=5.0)
-    if profile != "default" and (not isinstance(identity, dict) or identity.get("hermes_home") != str(home)):
+    if profile != "default":
         import hermes_yaml as yaml
         config = mapping(home / "config.yaml", yaml.safe_load)
         gateway = config.get("gateway") or {}
         if not isinstance(gateway, dict):
             return "unknown", "profile gateway topology unavailable"
         standalone = gateway.get("standalone")
-        if standalone is True or str(standalone).strip().lower() in ("true", "yes", "on", "1"):
-            return "unknown", "standalone gateway control identity unavailable"
-        serving = root
-        identity = identify_gateway(root, timeout=5.0)
-        if (not isinstance(identity, dict) or type(identity.get("pid")) is not int or
-                not shared_roster_matches(root, profile, identity["pid"])):
-            return "unknown", "profile is not verified in the shared gateway roster"
+        if not (standalone is True or str(standalone).strip().lower() in ("true", "yes", "on", "1")):
+            serving = root
+    # A profile-scoped control reply can still refer to the shared PID. For a
+    # non-standalone profile verify the actual default s6 slot and roster.
+    identity = identify_gateway(serving, timeout=5.0)
+    if serving != home and (not isinstance(identity, dict) or type(identity.get("pid")) is not int or
+                            not shared_roster_matches(root, profile, identity["pid"])):
+        return "unknown", "profile is not verified in the shared gateway roster"
     if not isinstance(identity, dict) or identity.get("hermes_home") != str(serving):
         return "unknown", "serving gateway control identity unavailable"
     pid = identity.get("pid")
@@ -493,6 +563,20 @@ def verify_memory_provider(home, profile, target):
         return "deferred", "managed memory provider failed to load in selected environment", False
     if not provider.is_available():
         return "deferred", "managed memory provider loaded but is not configured/available", False
+    # Upstream's client resolves scoped overrides and schema-2 effective fields.
+    # is_available() alone accepts cloud/custom endpoints, so prove the actual
+    # route and profile home before asserting local provider readiness.
+    try:
+        from plugins.memory import import_provider_module
+        client = import_provider_module("honcho", "client")
+        if Path(client.__file__).resolve().parent != target.resolve():
+            return "deferred", "effective Honcho client source differs", False
+        cfg = client.HonchoClientConfig.from_global_config()
+        if (cfg.host != honcho_profile_key(profile) or Path(cfg.bound_config_path()).resolve() != (home / "honcho.json").resolve() or
+                cfg.enabled is not True or cfg.base_url not in {"http://honcho-api:8000", "http://honcho-api:8000/"}):
+            return "deferred", "effective scoped Honcho host or endpoint differs", False
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
+        return "deferred", "effective scoped Honcho client configuration unavailable", False
     generation = gateway_dependency_generation(home, profile)
     state, reason = generation[:2]
     if state == "current":
@@ -506,7 +590,17 @@ def verify_existing_activation(home, profile):
         raise Deferred("Hermes profile home does not match the requested home")
     status, reason, owned = decision(home, profile)
     if status == "preserved":
-        return {"status": status, "reason": reason, "changed": False}
+        excluded = reason in {
+            "another memory provider selected", "explicitly disabled",
+            "effective Honcho provider explicitly disabled", "effective provider selection differs",
+            "explicitly disabled local Honcho host", "explicit custom default Honcho host",
+            "explicit custom Honcho host override", "custom Honcho endpoint",
+            "custom Honcho credential grant", "custom catalog source", "explicit user --ref hold",
+            "Honcho resolves outside the managed catalog directory; preserve existing provider",
+            "not an authoritative official catalog install", "linked or shared plugin directory",
+        }
+        return {"status": status if excluded else "deferred", "reason": reason,
+                "changed": False, "activation_excluded": excluded}
     if owned is None:
         return {"status": "deferred", "reason": "installed managed plugin cannot be verified", "changed": False}
     from agent.runtime_scope import bind_profile_scope
@@ -776,6 +870,27 @@ def write_pending(stack, pending, restarts=None):
         Path(tmp).unlink(missing_ok=True)
 
 
+def record_maintenance_status(stack, phase, result):
+    """Publish only bounded status labels, never provider config or task content."""
+    parent = activation_path(stack).parent
+    path = parent / "managed-plugin-maintenance-status.json"
+    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid != stack.stat().st_uid)):
+        raise ValueError("unsafe managed plugin status path")
+    data = {}
+    if path.exists():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("invalid managed plugin status")
+    data[phase] = {"status": result, "observedAt": int(time.time())}
+    fd, name = tempfile.mkstemp(prefix=path.name + ".", dir=parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            json.dump(data,f); f.write("\n"); f.flush(); os.fsync(f.fileno())
+        os.replace(name,path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
 def plugin_update_verdict(available, unknown):
     """Match linux/check-managed-updates.py: confirmed work wins over unknowns.
 
@@ -786,18 +901,23 @@ def plugin_update_verdict(available, unknown):
 
 def maintain_stack(stack, mode, *, review_required=False):
     stack, opts = safe_stack(stack)
-    if mode in {"clear-activation", "probe-activation"}:
+    if mode in {"clear-activation", "probe-activation", "reassess-activation"}:
         # The shell already verified the gateway lifecycle, but a healthy gateway
         # is not proof that its plugin loaded. Require upstream activation evidence
         # for each still-selected, owned profile before removing its journal row.
         pending, restarts = read_activation_journal(stack)
-        if not pending:
+        if not pending and mode != "reassess-activation":
             return 0
         if opts.get("honcho") is not True:
             # The user explicitly removed this component; never reactivate it.
             write_pending(stack, set())
             return 0
         roster = dict(profiles(stack))
+        if mode == "reassess-activation":
+            # Record all selected profiles before probing, including previously
+            # cleared journals. A crash cannot turn absence into verification.
+            pending.update(roster)
+            write_pending(stack, pending, restarts)
         cid = container(stack)
         deadline = time.monotonic() + 240
         restart_targets = {}
@@ -811,19 +931,21 @@ def maintain_stack(stack, mode, *, review_required=False):
                 target = result.get("restart_target")
                 generation = result.get("restart_generation")
                 if (result.get("restart_required") is True and isinstance(target, str) and target in {"default", name}
-                        and isinstance(generation, str) and CID.fullmatch(generation) and mode == "probe-activation"):
+                        and isinstance(generation, str) and CID.fullmatch(generation) and mode in {"probe-activation", "reassess-activation"}):
                     if restarts.get(target) == generation:
                         print(f"Managed gateway {target}: generation restart already requested; preserving journal for review", flush=True)
                     elif target not in restart_targets or restart_targets[target] == generation:
                         restart_targets[target] = generation
                     else:
                         raise ValueError("conflicting dependency generation evidence")
-                if result["status"] in {"current", "preserved"}:
+                if result["status"] == "current" or (result["status"] == "preserved" and result.get("activation_excluded") is True):
+                    if result["status"] == "preserved":
+                        print(f"Managed plugin {name}/honcho: explicitly outside managed activation scope; readiness not asserted", flush=True)
                     pending.remove(name)
                     write_pending(stack, pending)
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
                 print(f"Managed plugin {name}/honcho activation: UNVERIFIED - ownership or probe unavailable", flush=True)
-        if pending and restart_targets and mode == "probe-activation":
+        if pending and restart_targets and mode in {"probe-activation", "reassess-activation"}:
             # Record before handing off: an interrupted restart must not cause
             # an unbounded restart loop. A new generation may be tried once.
             restarts.update(restart_targets)
@@ -839,6 +961,8 @@ def maintain_stack(stack, mode, *, review_required=False):
         print("Managed plugin maintenance: no independently maintained selected catalog plugin")
         if mode == "check":
             print(UPDATE_STATUS + "none", flush=True)
+        if mode == "apply":
+            record_maintenance_status(stack, "catalogRuntime", "assessed")
         return 3 if mode == "apply" and read_pending(stack) else 0
     runtime_observation = honcho_runtime_observation(stack)
     print("Managed Honcho runtime: " + runtime_observation, flush=True)
@@ -898,6 +1022,8 @@ def maintain_stack(stack, mode, *, review_required=False):
             unknown = True
     if mode == "check":
         print(UPDATE_STATUS + plugin_update_verdict(available, unknown), flush=True)
+    else:
+        record_maintenance_status(stack, "catalogRuntime", "deferred" if deferred else "assessed")
     if pending:
         print("Managed plugin activation: pending or interrupted; verify committed dependency generation and provider readiness before clearing journal", flush=True)
         return 3
@@ -908,7 +1034,7 @@ def maintain_stack(stack, mode, *, review_required=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("check", "apply", "clear-activation", "probe-activation"))
+    parser.add_argument("mode", choices=("check", "apply", "clear-activation", "probe-activation", "reassess-activation"))
     parser.add_argument("--stack", required=True)
     parser.add_argument("--review-required", action="store_true",
                         help="explicit operator review of updates refused by upstream; never used by automatic repair")
@@ -919,8 +1045,19 @@ def main():
         print("Managed plugin maintenance: UNVERIFIED - apply must run as stack owner")
         return 2
     try:
-        return maintain_stack(Path(args.stack), args.mode, review_required=args.review_required)
+        stack = Path(args.stack)
+        rc = maintain_stack(stack, args.mode, review_required=args.review_required)
+        if args.mode in {"reassess-activation", "probe-activation", "clear-activation"}:
+            owned, _ = safe_stack(stack)
+            record_maintenance_status(owned, "activation", "assessed" if rc == 0 else "deferred")
+        return rc
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        if args.mode != "check":
+            try:
+                owned, _ = safe_stack(Path(args.stack))
+                record_maintenance_status(owned, "catalogRuntime" if args.mode == "apply" else "activation", "deferred")
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         print("Managed plugin maintenance: UNVERIFIED - stack, roster or running Hermes unavailable; normal repair can retry")
         if args.mode == "check":
             print(UPDATE_STATUS + "unknown", flush=True)

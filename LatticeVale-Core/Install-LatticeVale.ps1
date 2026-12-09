@@ -2372,6 +2372,11 @@ function New-LatticeValeDesktopShortcut(
     $argumentLine = (($shortcutArgs | ForEach-Object { ConvertTo-WindowsProcessArgument ([string]$_) }) -join ' ')
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($ShortcutPath)
+    if ((Test-Path -LiteralPath $ShortcutPath -PathType Leaf) -and
+        $shortcut.TargetPath -ieq $powershellExe -and $shortcut.Arguments -ceq $argumentLine -and
+        $shortcut.WorkingDirectory -ieq [string]$Paths.Directory -and $shortcut.Description -ceq $Description) {
+        return $true
+    }
     $shortcut.TargetPath = $powershellExe
     $shortcut.Arguments = $argumentLine
     $shortcut.WorkingDirectory = [string]$Paths.Directory
@@ -2396,7 +2401,10 @@ function Install-LatticeValeDesktopShortcuts(
         if (-not (Test-Path -LiteralPath $helperSource -PathType Leaf)) {
             throw "Shortcut launcher source is missing from the installer bundle: $helperSource"
         }
-        Copy-Item -LiteralPath $helperSource -Destination $paths.Helper -Force
+        if (-not (Test-Path -LiteralPath $paths.Helper -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $helperSource -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $paths.Helper -Algorithm SHA256).Hash) {
+            Copy-Item -LiteralPath $helperSource -Destination $paths.Helper -Force
+        }
 
         $nativeOllamaConfig = [ordered]@{
             enabled = $false
@@ -2424,7 +2432,9 @@ function Install-LatticeValeDesktopShortcuts(
             logPath = [string]$paths.Log
             nativeOllama = $nativeOllamaConfig
         }
-        $config | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $paths.Config -Encoding UTF8
+        $desiredConfig = $config | ConvertTo-Json -Depth 4
+        $priorConfig = if (Test-Path -LiteralPath $paths.Config -PathType Leaf) { [IO.File]::ReadAllText($paths.Config).TrimEnd([char[]]"`r`n") } else { '' }
+        if ($priorConfig -cne $desiredConfig) { $desiredConfig | Set-Content -LiteralPath $paths.Config -Encoding UTF8 }
 
         $startOk = New-LatticeValeDesktopShortcut $paths.StartShortcut 'Start' $paths "Start the selected LatticeVale services in $Name as $User"
         $shutdownOk = New-LatticeValeDesktopShortcut $paths.ShutdownShortcut 'Shutdown' $paths "Stop the selected LatticeVale services without terminating the WSL distro"
@@ -2519,8 +2529,13 @@ function Get-LatticeValeDesktopShortcutState([string]$Name, [string]$User, [stri
         if ($startOwned -and $shutdownOwned -and $configPresent -and $helperPresent -and $runtime.Valid) {
             return [pscustomobject]@{ Status='CONFIGURED'; Detail="Desktop Start/Shutdown shortcuts are configured for $Name / $User; $($runtime.Detail)."; Paths=$paths }
         }
-        $detail = if (-not $runtime.Valid) { " Shortcut runtime repair required: $($runtime.Detail)." } else { '' }
-        return [pscustomobject]@{ Status='PARTIAL'; Detail=('Desktop shortcuts were selected but one or more installer-owned shortcut files/configuration are missing or not verifiable.' + $detail); Paths=$paths }
+        $failedPredicates = @()
+        if (-not $startOwned) { $failedPredicates += 'Start shortcut missing or ownership target/arguments differ' }
+        if (-not $shutdownOwned) { $failedPredicates += 'Shutdown shortcut missing or ownership target/arguments differ' }
+        if (-not $configPresent) { $failedPredicates += 'configuration file missing' }
+        if (-not $helperPresent) { $failedPredicates += 'helper file missing' }
+        if (-not $runtime.Valid) { $failedPredicates += $runtime.Detail }
+        return [pscustomobject]@{ Status='PARTIAL'; Detail=('Desktop shortcut checks failed: ' + ($failedPredicates -join '; ')); Paths=$paths }
     }
     if ($startOwned -or $shutdownOwned -or $configPresent) {
         return [pscustomobject]@{ Status='PARTIAL'; Detail='Desktop shortcuts are disabled but installer-owned shortcut state remains for reconciliation.'; Paths=$paths }
@@ -3610,10 +3625,13 @@ function Set-InstallerWindowsState([string]$Name, [string]$User, [string]$LinuxH
         $payloadBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
         $code = @'
 from pathlib import Path
-import base64, datetime, json, os, sys, tempfile
+import base64, datetime, json, os, sys, tempfile, fcntl
 
 p = Path(sys.argv[1])
 try:
+    lock = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if p.is_symlink(): raise ValueError('Unsafe installer state path')
     payload = json.loads(base64.b64decode(sys.argv[2], validate=True).decode('utf-8'))
     if not isinstance(payload, dict):
         raise ValueError('Windows integration snapshot must be an object')
@@ -7510,7 +7528,7 @@ function Show-WindowsRecoveryAudit([string]$Name, [string]$User, [object]$Option
         if ($tsInfo.ContainsKey($mapping.BridgeMeta)) { [void][int]::TryParse($tsInfo[$mapping.BridgeMeta], [ref]$bridgePort) }
         $portState = Get-WindowsTailscaleServePortState $tsExe $tracked $bridgePort
         if ($portState.Known -and $portState.InUse -and ($portState.MatchesExpected -or $portState.MatchesExpectedAllRoutes -or $portState.MatchesExpectedRoot)) {
-            Write-Info "Tailscale $($mapping.Label): LOCAL PASS (HTTPS $tracked -> Windows bridge $bridgePort); second-device status is reported separately"
+            Write-Info "Tailscale $($mapping.Label): ROUTE CONFIGURED (HTTPS $tracked -> Windows bridge $bridgePort); backend HTTPS and remote-device connectivity not tested by this mapping check"
         } elseif ($portState.Known) {
             Write-Info "Tailscale $($mapping.Label): BROKEN/PARTIAL (HTTPS $tracked does not match the expected backend)"
         } else {
@@ -9250,6 +9268,7 @@ if (-not (Read-ChoiceExplicit 'Proceed with installation?' 'Confirms the selecte
 $skipPreInstallBackup = $false
 if ($repairMaintenance) {
     $skipPreInstallBackup = Read-ChoiceExplicit 'Skip the pre-install safety backup for this run?' 'A verified managed-stack backup is normally created before this repair/reconciliation changes installer-managed files. Choose YES only if you accept proceeding without a fresh rollback point. This choice applies to this run only.' 'The verified pre-install safety backup will run.' $false $false
+    if ($skipPreInstallBackup) { Write-Warning 'No fresh full rollback backup will be created. Configuration-only snapshots are not full recovery backups; existing archive integrity has not been established for this run.' }
 }
 $refreshPrerequisitesOnly = $false
 $scopedSearchImages = 'none'
@@ -9306,23 +9325,28 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
     # Catalog plugins are an independent maintenance scope. An available plugin
     # update alone must not set forceManagedUpdate or refreshPrerequisitesOnly.
     $pluginCheckFile = Join-Path $PSScriptRoot 'stack\managed-plugins.py'
-    Write-Step 'Checking LatticeVale-managed Hermes plugins independently'
-    $pluginCheck = Invoke-NativeProcessCapture 'wsl.exe' @('-d', $DistroName, '-u', 'root', '--', 'python3', '-', 'check', '--stack', $stackLinuxPath) 300 $pluginCheckFile
-    foreach ($line in @(([string]$pluginCheck.StdOut) -split "`n")) {
-        if ($line -match '^Managed (plugin |Honcho runtime:)') { Write-Info $line.Trim() }
-    }
-    $pluginVerdict = 'unknown'
-    $pluginMatch = [regex]::Match([string]$pluginCheck.StdOut, '(?m)^LATTICEVALE_MANAGED_PLUGIN_UPDATE_STATUS=(available|none|unknown)\s*$')
-    if ($pluginMatch.Success) { $pluginVerdict = $pluginMatch.Groups[1].Value }
-    if ($pluginVerdict -eq 'available') {
-        Write-Info 'Confirmed managed catalog changes will be rechecked and applied automatically when eligible. No routine confirmation or unrelated package/image refresh.'
-    } elseif ($pluginVerdict -eq 'none') {
-        Write-Info 'No managed catalog updates detected; ordinary repair rechecks live state without updating current plugins.'
+    $pluginRuntime = Invoke-WslDirectCapture $DistroName 'root' 'env' @('-u','DOCKER_CONTEXT','-u','DOCKER_TLS','-u','DOCKER_TLS_VERIFY','-u','DOCKER_CERT_PATH','-u','DOCKER_API_VERSION','DOCKER_HOST=unix:///var/run/docker.sock','docker','container','inspect','--format','{{.State.Running}}','hermes-agent') 15
+    if ($pluginRuntime.Success -and $pluginRuntime.StdOut.Trim() -ieq 'false') {
+        Write-Info 'Managed plugin/runtime availability check deferred: Hermes is stopped. Linux repair starts required services and reassesses plugins independently.'
     } else {
-        Write-Warning 'Managed catalog update availability is unverified; ordinary repair will recheck before changing plugins.'
-    }
-    if (-not $pluginCheck.Success) {
-        Write-Warning 'Independent managed plugin/runtime checks have unresolved observations (see the specific diagnostics above). Linux repair rechecks applicable components; no unrelated package/image refresh is forced.'
+        Write-Step 'Checking LatticeVale-managed Hermes plugins independently'
+        $pluginCheck = Invoke-NativeProcessCapture 'wsl.exe' @('-d', $DistroName, '-u', 'root', '--', 'python3', '-', 'check', '--stack', $stackLinuxPath) 300 $pluginCheckFile
+        foreach ($line in @(([string]$pluginCheck.StdOut) -split "`n")) {
+            if ($line -match '^Managed (plugin |Honcho runtime:)') { Write-Info $line.Trim() }
+        }
+        $pluginVerdict = 'unknown'
+        $pluginMatch = [regex]::Match([string]$pluginCheck.StdOut, '(?m)^LATTICEVALE_MANAGED_PLUGIN_UPDATE_STATUS=(available|none|unknown)\s*$')
+        if ($pluginMatch.Success) { $pluginVerdict = $pluginMatch.Groups[1].Value }
+        if ($pluginVerdict -eq 'available') {
+            Write-Info 'Confirmed managed catalog changes will be rechecked and applied automatically when eligible. No routine confirmation or unrelated package/image refresh.'
+        } elseif ($pluginVerdict -eq 'none') {
+            Write-Info 'No managed catalog updates detected; ordinary repair rechecks live state without updating current plugins.'
+        } else {
+            Write-Warning 'Managed catalog update availability is unverified; ordinary repair will recheck before changing plugins.'
+        }
+        if (-not $pluginCheck.Success) {
+            Write-Warning 'Independent managed plugin/runtime checks have unresolved observations (see the specific diagnostics above). Linux repair rechecks applicable components; no unrelated package/image refresh is forced.'
+        }
     }
 }
 $skipUbuntuAptRefresh = $false
@@ -9339,13 +9363,13 @@ compat="$stack/compatibility.conf"
 if [[ ! -f "$compat" || -L "$compat" ]]; then
   need=true
 else
-  # shellcheck disable=SC1090
-  . "$compat"
+  # Read the exact numeric policy value as data; never source installed user-owned shell code as root.
+  revision="$(sed -n 's/^MANAGED_REPAIR_REFRESH_REVISION=\([0-9][0-9]*\)$/\1/p' "$compat")"
+  [[ "$revision" =~ ^[0-9]+$ ]] || need=true
   # The 30-day gate is retired in 14.6.6. APT candidate changes are checked
   # independently during Option 1's read-only availability phase. Here only an
   # interrupted incompatible root-package phase or missing prerequisites requires
   # another APT-index refresh prompt.
-  revision="${MANAGED_REPAIR_REFRESH_REVISION:-1}"
   pending="$stack/.repair-package-refresh-pending"
   if [[ -f "$pending" ]]; then
     pending_revision="$(sed -n 's/^POLICY_REVISION=//p' "$pending" 2>/dev/null | head -n1 || true)"
@@ -9369,12 +9393,14 @@ if [[ "$local_ai" == true && "$directml" == true ]]; then
 fi
 printf '%s\n' "$need"
 '@
-    $localOllama = ($hermesLocalAI -or $honcho) -and $localTextBackend -eq 'ollama'
+    $localAIRequested = ($hermesLocalAI -or $honcho)
+    $localOllama = $localAIRequested -and $ollamaBackend -eq 'managed'
     $localDirectML = ($hermesLocalAI -or $honcho) -and $localTextBackend -eq 'directml'
     $accelProbe = if ($localOllama) { [string]$ollamaAcceleration } else { 'cpu' }
-    $aptProbe = Invoke-WslDirectCapture $DistroName 'root' 'bash' @('-lc',$aptRefreshProbeScript,'latticevale-apt-refresh-probe',$stackLinuxPath,([string]$localOllama).ToLowerInvariant(),$accelProbe,([string]$localDirectML).ToLowerInvariant()) 30
+    $aptProbe = Invoke-WslDirectCapture $DistroName 'root' 'bash' @('-lc',$aptRefreshProbeScript,'latticevale-apt-refresh-probe',$stackLinuxPath,([string]$localAIRequested).ToLowerInvariant(),$accelProbe,([string]$localDirectML).ToLowerInvariant()) 30
     if ($aptProbe.Success -and $aptProbe.StdOut.Trim() -match '^(?i:true|false)$') {
         $aptRefreshNeeded = ($aptProbe.StdOut.Trim() -ieq 'true')
+        if ($aptRefreshNeeded) { Write-Info 'APT prerequisite preflight indicates missing packages or a pending incompatible package phase; refresh may be needed.' }
     } else {
         # Fail closed: if the read-only preflight cannot prove no refresh is due, offer the choice.
         $aptRefreshNeeded = $true
@@ -10127,13 +10153,29 @@ Set-InstallerWindowsState $DistroName $linuxUser $linuxHome @{
 
 $stackUnc = Convert-LinuxPathToWslUnc $DistroName $stackLinuxPath
 $legacyStackUnc = Convert-LinuxPathToWslUnc $DistroName $stackLinuxPath -Legacy
-$activationCheck = Invoke-WslDirectCapture $DistroName $linuxUser 'test' @('-e', "$stackLinuxPath/data/latticevale/managed-plugin-activation-pending.json") 15
-if ($activationCheck.Success) {
-    Write-Warning 'Installation/configuration completed with managed-plugin activation verification pending. See the Linux installer events; existing data was preserved.'
-    Write-InstallerPhaseLog 'Completed with pending managed-plugin activation journal'
-} elseif ($activationCheck.ExitCode -ne 1 -or $activationCheck.TimedOut) {
-    Write-Warning 'Installation/configuration completed, but the managed-plugin journal check was unavailable.'
-    Write-InstallerPhaseLog 'Completed; managed-plugin journal check unavailable'
+$activationStatusProbe = @'
+from pathlib import Path
+import json,sys
+root=Path(sys.argv[1]); journal=root/'managed-plugin-activation-pending.json'; status=root/'managed-plugin-maintenance-status.json'
+if journal.is_symlink() or status.is_symlink(): raise SystemExit(2)
+if journal.exists(): print('deferred'); raise SystemExit(0)
+if not status.is_file(): print('unverified'); raise SystemExit(0)
+try:
+    value=json.loads(status.read_text(encoding='utf-8'))
+    phases=[value.get(k,{}).get('status') for k in ('catalogRuntime','activation')]
+except (OSError,ValueError,TypeError,AttributeError): raise SystemExit(2)
+print('deferred' if 'deferred' in phases else ('assessed' if phases==['assessed','assessed'] else 'unverified'))
+'@
+$activationCheck = Invoke-WslDirectCapture $DistroName $linuxUser 'python3' @('-B','-c',$activationStatusProbe,"$stackLinuxPath/data/latticevale") 15
+if (-not $honcho -and $activationCheck.Success -and $activationCheck.StdOut.Trim() -ne 'deferred') {
+    Write-Host "`nInstallation/configuration complete." -ForegroundColor Green
+    Write-InstallerPhaseLog 'Installer reached final completion; Honcho not selected'
+} elseif ($activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'deferred') {
+    Write-Warning 'Installation/configuration completed with managed-plugin maintenance or activation deferred. See the Linux installer events; existing data was preserved.'
+    Write-InstallerPhaseLog 'Completed with deferred managed-plugin maintenance'
+} elseif (-not $activationCheck.Success -or $activationCheck.StdOut.Trim() -ne 'assessed') {
+    Write-Warning 'Installation/configuration completed; managed-plugin assessment was not established by the final status check.'
+    Write-InstallerPhaseLog 'Completed; managed-plugin assessment unavailable'
 } else {
     Write-Host "`nInstallation/configuration complete." -ForegroundColor Green
     Write-InstallerPhaseLog 'Installer reached final completion; see component diagnostics for verification coverage'

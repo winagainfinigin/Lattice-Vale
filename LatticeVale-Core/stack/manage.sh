@@ -470,7 +470,7 @@ selected_service_names() {
 
 container_is_starting() {
   local name="$1" raw running health started now epoch age
-  raw="$(docker inspect -f '{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.State.StartedAt}}' "$name" 2>/dev/null || true)"
+  raw="$(docker inspect -f '{{.State.Running}}|{{with index .State "Health"}}{{.Status}}{{else}}none{{end}}|{{.State.StartedAt}}' "$name" 2>/dev/null || true)"
   [[ -n "$raw" ]] || return 1
   IFS='|' read -r running health started <<<"$raw"
   [[ "$running" == true ]] || return 1
@@ -595,7 +595,7 @@ status() {
   show_memory_pressure_summary
   echo
   docker exec -u hermes hermes-agent hermes profile list || true
-  if [[ "$(opt_bool kanban)" == true ]]; then echo; docker exec -u hermes hermes-agent hermes kanban list || true; fi
+  if [[ "$(opt_bool kanban)" == true && "${1:-}" != --health-only ]]; then echo; docker exec -u hermes hermes-agent hermes kanban list || true; fi
 }
 
 verify() {
@@ -630,7 +630,12 @@ verify() {
         else
           echo 'LatticeVale verification: HEALTHY (confirmed twice)'
         fi
-        status
+        if [[ "$(jq -r '(.honchoProfiles // []) | length' <<<"$confirmed_audit")" != 0 ]]; then
+          echo 'Health scope: Honcho server/configuration checks; profile activation and memory I/O are not established by these audits.'
+          jq -r '(.honchoProfiles // [])[] | "Honcho profile \(.name): \(.status); activation=\(.activation)"' <<<"$confirmed_audit"
+        fi
+        # Do not print private task descriptions from the separate status command.
+        status --health-only
         return 0
         ;;
       NEEDS_REPAIR)

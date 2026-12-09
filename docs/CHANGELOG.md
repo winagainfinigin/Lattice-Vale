@@ -1,5 +1,13 @@
 # Changelog
 
+## 14.7.2 same-version runtime verification corrective overlay
+
+- Honcho plugin 1.3.0 uses canonical underscore profile keys and schema-2 host-local configuration. Legacy dotted keys remain readable; ambiguous or custom settings are not rewritten. Existing peers and workspace identities are preserved. Maintenance reassesses each managed profile, distinguishes explicit exclusions from unresolved activation, and records deferred catalog/runtime checks independently. Configuration and fresh-provider readiness are not proof of memory I/O.
+- The resource-only refresh exits before installer state initialization. Configuration state is atomically published with execution identity and a per-stack directory lock; state history and prior interrupted-run evidence are retained. This does not serialize every external Windows/bootstrap operation.
+- Stopped-runtime preflight is deferred, APT selection matches managed backend prerequisites more closely, valid shortcuts are preserved, and Serve mapping observations no longer claim connectivity. Audit output distinguishes unavailable storage measurements, profile configuration, activation, recorded maintenance and backup candidates. Normal repair may remove only old controller temporary files older than authoritative state while holding the existing controller lock and with no pending transaction. The resource controller is unchanged.
+- Baseline `df4815147c4b74f7d8436842045f83677a314621`. No live Windows/WSL qualification is claimed. No speculative deletion of Tailscale routes or removal of distinct readiness checks is included.
+
+
 ## 14.7.2 corrective overlay: stopped-stack readiness and scoped search-image maintenance
 
 - Option 1 recognizes a confirmed Valkey/SearXNG image-only update independently from the legacy full managed refresh. It rechecks the official selected image and owned Compose container, pulls only the named service when the registry digest differs, and explicitly recreates only a stale owned container. A retained stale container is an error; a current one is left alone. An interrupted pull is rediscovered from the running container image identity. A mixed or other update class still uses the existing compatibility-bounded refresh; this overlay does not generalize every upstream update class. Explicit Option 6 and unfinished full refreshes retain their existing contract.
