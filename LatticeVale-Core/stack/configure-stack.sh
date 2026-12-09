@@ -2997,19 +2997,28 @@ root_free_bytes() {
 }
 
 show_repair_storage_report() {
-  local free_bytes stack_kib
+  local free_bytes stack_kib stack_output stack_rc=0 paths_output paths_rc=0
   local -a report_paths=(data backups workspace vendor)
   free_bytes="$(root_free_bytes 2>/dev/null || echo 0)"
-  # Never let an informational repair report walk an external DrvFs/Obsidian mount.
-  # `du -x` stays on the WSL root filesystem even if an interrupted legacy bind mount
-  # is still active below the stack. Keep diagnostics tightly bounded so repair does
-  # not appear hung on large databases/backups.
-  stack_kib="$(timeout --foreground --kill-after=2s 8s du -skx . 2>/dev/null | awk '{print $1}' || true)"
+  # Preserve du's own exit code rather than the status of awk/sort/head.
+  # Never walk external DrvFs/Obsidian mounts or print permission-error paths.
+  stack_output="$(timeout --foreground --kill-after=2s 8s du -skx . 2>/dev/null)" || stack_rc=$?
+  stack_kib="$(printf '%s\n' "$stack_output" | awk '$2 == "." {print $1}')"
   echo "WSL root free space: $(bytes_human "${free_bytes:-0}")"
-  if [[ "$stack_kib" =~ ^[0-9]+$ ]]; then echo "LatticeVale stack footprint on WSL filesystem (external mounts excluded): $(bytes_human "$((stack_kib*1024))")"; fi
+  if [[ "$stack_kib" =~ ^[0-9]+$ && ${#stack_kib} -le 15 ]]; then
+    if [[ "$stack_rc" -eq 0 ]]; then
+      echo "LatticeVale stack footprint on WSL filesystem (external mounts excluded): $(bytes_human "$((stack_kib*1024))")"
+    else
+      echo "LatticeVale stack footprint unavailable/incomplete (du exit=$stack_rc); partial measured footprint: $(bytes_human "$((stack_kib*1024))") (not total)"
+    fi
+  else
+    echo "LatticeVale stack footprint unavailable (du exit=$stack_rc); no valid total measured."
+  fi
   echo 'Largest persistent LatticeVale paths on the WSL filesystem (informational; none are deleted by repair):'
   [[ "$(opt_bool obsidian)" == true ]] || report_paths+=(vault)
-  timeout --foreground --kill-after=2s 10s du -shx -- "${report_paths[@]}" 2>/dev/null | sort -hr | head -n 12 || true
+  paths_output="$(timeout --foreground --kill-after=2s 10s du -shx -- "${report_paths[@]}" 2>/dev/null)" || paths_rc=$?
+  if [[ "$paths_rc" -ne 0 ]]; then echo "WARNING: Per-path sizes are incomplete (du exit=$paths_rc); displayed figures may be partial."; fi
+  printf '%s\n' "$paths_output" | sort -hr | head -n 12 || true
   echo 'Docker storage summary:'
   timeout --foreground --kill-after=2s 10s docker system df 2>/dev/null || true
 }

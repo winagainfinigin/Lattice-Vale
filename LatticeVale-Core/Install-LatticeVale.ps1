@@ -10178,7 +10178,49 @@ except (OSError,ValueError,TypeError,AttributeError): raise SystemExit(2)
 print('deferred' if 'deferred' in phases else ('assessed' if phases==['assessed','assessed'] else 'unverified'))
 '@
 $activationCheck = Invoke-WslDirectCapture $DistroName $linuxUser 'python3' @('-B','-c',$activationStatusProbe,"$stackLinuxPath/data/latticevale") 15
-if (-not $honcho -and $activationCheck.Success -and $activationCheck.StdOut.Trim() -ne 'deferred') {
+# The Linux record describes deployment alignment at the end of reconciliation.
+# It is not a certificate of live functional verification or registry currency.
+$deploymentStatusProbe = @'
+from pathlib import Path
+import json, sys, datetime
+p = Path(sys.argv[1]) / 'managed-upstreams.json'
+try:
+    if p.resolve() != p or not p.is_file() or p.stat().st_size > 1048576:
+        raise ValueError('record unavailable')
+    d = json.loads(p.read_text(encoding='utf-8'))
+    stamp = datetime.datetime.fromisoformat(d['resolvedAt'].replace('Z', '+00:00'))
+    age = (datetime.datetime.now(datetime.timezone.utc) - stamp).total_seconds()
+    if d.get('schema') != 1 or d.get('installerVersion') != sys.argv[2] or not -60 <= age <= 7200:
+        raise ValueError('record identity unavailable')
+    status = d['deploymentObservation']['status']
+    print(status if status in ('ALIGNED', 'PRESERVED', 'MISMATCH', 'UNVERIFIED') else 'UNVERIFIED')
+except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    print('UNVERIFIED')
+'@
+$deploymentCheck = Invoke-WslDirectCapture $DistroName $linuxUser 'python3' @('-B','-c',$deploymentStatusProbe,"$stackLinuxPath/data/latticevale",$bundleVersion) 15
+$deploymentFinalStatus = 'UNVERIFIED'
+if ($deploymentCheck.Success -and $deploymentCheck.StdOut.Trim() -in @('ALIGNED','PRESERVED','MISMATCH','UNVERIFIED')) {
+    $deploymentFinalStatus = $deploymentCheck.StdOut.Trim()
+}
+if ($deploymentFinalStatus -eq 'MISMATCH') {
+    Write-Warning 'Installation/configuration completed with managed deployment mismatch outstanding. Review the detailed audit before replacing any service.'
+    Write-InstallerPhaseLog 'Completed with deployment mismatch outstanding'
+} elseif ($deploymentFinalStatus -eq 'UNVERIFIED') {
+    Write-Warning 'Installation/configuration completed with deployment verification pending. The final managed deployment record was unavailable or inconclusive.'
+    Write-InstallerPhaseLog 'Completed with deployment verification pending'
+} elseif ($deploymentFinalStatus -eq 'PRESERVED') {
+    Write-Info 'Managed deployment assessment preserved custom or out-of-scope selections; full managed convergence is not asserted.'
+}
+if ($deploymentFinalStatus -in @('MISMATCH','UNVERIFIED')) {
+    if ($activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'deferred') {
+        Write-Warning 'Managed-plugin maintenance or activation is also deferred.'
+    } elseif ($honcho -and (-not $activationCheck.Success -or $activationCheck.StdOut.Trim() -ne 'assessed')) {
+        Write-Warning 'Managed-plugin assessment was also not established.'
+    }
+} elseif ($deploymentFinalStatus -eq 'PRESERVED' -and $activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'assessed') {
+    Write-Info 'Installation/configuration completed; custom deployment selections preserved.'
+    Write-InstallerPhaseLog 'Completed with custom deployment selections preserved'
+} elseif (-not $honcho -and $activationCheck.Success -and $activationCheck.StdOut.Trim() -ne 'deferred') {
     Write-Host "`nInstallation/configuration complete." -ForegroundColor Green
     Write-InstallerPhaseLog 'Installer reached final completion; Honcho not selected'
 } elseif ($activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'deferred') {

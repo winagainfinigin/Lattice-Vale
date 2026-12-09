@@ -1,5 +1,12 @@
 # Changelog
 
+## 14.7.2 corrective candidate — final verification reporting and QC provenance
+
+- Propagate recorded managed-deployment alignment into Windows completion reporting; mismatched and unverified deployments are no longer reported as unqualified completion.
+- Preserve `du` exit status in repair storage reports; qualify incomplete stack and per-path measurements.
+- Distinguish independent dependency probe results from Docker health, and expose sanitized historical per-profile Honcho activation records separately from live checks.
+- Add a manifest-based saved QC source-identity comparison and an explicit final qualification checklist. Stateful Synapse image replacement, relay lifecycle improvements, network ownership validation and end-to-end functional qualification remain outstanding. No version/schema or resource-policy changes.
+
 ## 14.7.2 same-version corrective overlay — deployed image and maintenance verification
 
 - Managed runtime audits now compare effective Compose selection and owned container image IDs with local image IDs separately from registry availability. A mismatch is not proof of which image is newer. Custom selections are preserved; unknown evidence is reported separately. The repair planner surfaces deployment and activation findings instead of equating endpoint readiness with full convergence.

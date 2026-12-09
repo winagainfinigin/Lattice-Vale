@@ -76,6 +76,57 @@ def read_json(path: Path, default: Any) -> Any:
         return default
 
 
+def dependency_readiness(service: str, argv: list[str], probe, observed_health: str = "unknown") -> dict:
+    """Classify an independent local dependency probe without exposing its output.
+
+    Docker's own health check is separate evidence; disagreement is not a broken
+    dependency diagnosis. The caller supplies only fixed service/command values.
+    """
+    rc, output = probe(["docker", "exec", "hermes-" + service, *argv], timeout=8)
+    if rc == 0 and (argv[0] == "pg_isready" or output.strip() == "PONG"):
+        status, detail = "READY", "independent readiness probe passed"
+    else:
+        status = "UNVERIFIED"
+        if rc == 124:
+            detail = "bounded independent probe timed out"
+        elif rc == 127:
+            detail = "independent probe executable or transport unavailable"
+        elif rc == 0:
+            detail = "independent probe returned unexpected response"
+        else:
+            detail = "independent probe returned nonzero; cause not established"
+    health = observed_health if observed_health in {"healthy", "unhealthy", "starting"} else "unknown"
+    return {"status": status, "exit": rc, "detail": detail, "dockerHealth": health,
+            "disagreesWithDockerHealth": (status == "UNVERIFIED" and health == "healthy")}
+
+
+def recorded_profile_activation(maintenance: dict, name: str, now: int) -> dict | None:
+    """Return only allowlisted historical observation fields, never provider data."""
+    if not isinstance(maintenance, dict):
+        return None
+    activation = maintenance.get("activation")
+    if not isinstance(activation, dict) or activation.get("status") not in {"assessed", "deferred"}:
+        return None
+    profiles = activation.get("profiles")
+    if not isinstance(profiles, dict):
+        return None
+    row = profiles.get(name)
+    if not isinstance(row, dict) or row.get("status") not in {"current", "excluded", "deferred"}:
+        return None
+    stamp = row.get("observedAt")
+    if type(stamp) is not int or not 0 < stamp <= now:
+        return None
+    result = {"status": row["status"], "observedAt": stamp,
+              "scope": "historical fresh-agent activation/exclusion; not live memory I/O"}
+    cid = row.get("containerId")
+    if isinstance(cid, str) and re.fullmatch(r"[0-9a-f]{64}", cid):
+        result["containerId"] = cid
+    revision = row.get("pluginRevision")
+    if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision):
+        result["pluginRevision"] = revision
+    return result
+
+
 def qmd_index_observation(root: Path, *, now: int | None = None) -> dict:
     """Recorded indexer progress, not a semantic-query or live-process proof."""
     now = int(time.time()) if now is None else now
@@ -1777,6 +1828,10 @@ def main() -> int:
             value = maintenance.get(phase)
             if isinstance(value,dict) and value.get("status") in ("assessed","deferred"):
                 report["managedPluginMaintenanceRecorded"][phase] = value["status"]
+        for item in report["honchoProfiles"]:
+            recorded = recorded_profile_activation(maintenance, item["name"], int(time.time()))
+            if recorded is not None:
+                item["recordedActivation"] = recorded
     # A retained backup marker plus a nonempty committed archive demonstrates a
     # candidate, not present-day archive integrity or a verified restore.
     backup_counts = {"fullCandidates":0,"configurationSnapshots":0,"unverified":0, "collationCandidates":0, "matrixLimitCandidates":0, "webappMigrationCandidates":0, "otherDirectories":0}
@@ -1963,8 +2018,10 @@ def main() -> int:
         if selected("searxng"): probes.append(("searxng-valkey",["valkey-cli","PING"]))
         for service, argv in probes:
             if runtime("hermes-"+service).get("running"):
-                rc, output = run(["docker","exec","hermes-"+service,*argv], timeout=8)
-                report["workerReadiness"][service] = {"status":"READY" if rc == 0 and (argv[0] == "pg_isready" or output.strip() == "PONG") else "UNVERIFIED", "exit":rc}
+                health_rc, health = run(["docker", "inspect", "--format", "{{if .State.Health}}{{.State.Health.Status}}{{end}}", "hermes-"+service], timeout=8)
+                report["workerReadiness"][service] = dependency_readiness(service, argv, run, health if health_rc == 0 else "unknown")
+            else:
+                report["workerReadiness"][service] = {"status": "NOT_RUNNING", "detail": "independent probe not run"}
         if selected("honcho"):
             deriver = runtime("hermes-honcho-deriver")
             report["workerReadiness"]["honcho-deriver"] = {"status":"PROCESS_RUNNING" if deriver.get("running") else "NOT_RUNNING", "queueExecution":"NOT_TESTED"}
@@ -2065,7 +2122,11 @@ def main() -> int:
         if report.get("installerExecution"):
             print("Installer execution marker: " + report["installerExecution"] + "; separate from service health")
         if report.get("honchoProfiles"):
-            print("Health scope: service/configuration checks; per-profile activation and memory I/O are not asserted by this audit.")
+            print("Health scope: service/configuration checks; live per-profile activation and memory I/O are not asserted by this audit.")
+            for item in report["honchoProfiles"]:
+                recorded = item.get("recordedActivation")
+                if recorded:
+                    print("  Recorded Honcho activation " + item["name"] + ": " + recorded["status"] + " (historical; not live memory I/O)")
         print("Service health: " + report["serviceHealth"] + "; managed deployment alignment: " + report["deployment"]["status"])
         for name, item in report["deployment"].get("services", {}).items():
             if item.get("status") == "MISMATCH":

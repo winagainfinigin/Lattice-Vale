@@ -94,3 +94,33 @@ print('STATE AUDIT FIXTURES: PASS')
 print('- actual state overrides a lying complete checkpoint')
 print('- interrupted Matrix stage is reported as the resume point')
 print('- all twelve resumable stages preserve their recorded interruption point')
+
+# 14.7.2 release qualification: exercise the actual audit functions without
+# importing runtime Docker code or performing any application mutation.
+import ast, re
+from unittest.mock import Mock
+_tree = ast.parse(AUDIT.read_text(encoding="utf-8"))
+_names = {"dependency_readiness", "recorded_profile_activation"}
+_nodes = [n for n in _tree.body if isinstance(n, ast.FunctionDef) and n.name in _names]
+assert {n.name for n in _nodes} == _names
+_ns = {"re": re}
+exec(compile(ast.Module(body=_nodes, type_ignores=[]), str(AUDIT), "exec"), _ns)
+_probe = _ns["dependency_readiness"]
+for service, argv, reply in [("synapse-db", ["pg_isready", "-U", "synapse", "-d", "synapse"], "accepting connections"), ("honcho-redis", ["redis-cli", "PING"], "PONG"), ("searxng-valkey", ["valkey-cli", "PING"], "PONG")]:
+    m = Mock(return_value=(0, reply))
+    assert _probe(service, argv, m, "healthy")["status"] == "READY"
+    m.assert_called_once_with(["docker", "exec", "hermes-" + service, *argv], timeout=8)
+    for rc, out in [(1, "private error"), (124, ""), (127, "")]:
+        result = _probe(service, argv, Mock(return_value=(rc, out)), "healthy")
+        assert result["status"] == "UNVERIFIED" and result["disagreesWithDockerHealth"]
+        assert "private error" not in json.dumps(result)
+assert _probe("honcho-redis", ["redis-cli", "PING"], Mock(return_value=(0, "unexpected")), "healthy")["status"] == "UNVERIFIED"
+_record = _ns["recorded_profile_activation"]
+_observation = {"activation": {"status": "assessed", "profiles": {"default": {"status": "current", "observedAt": 100, "containerId": "a"*64, "pluginRevision": "b"*40, "secret": "never-print"}}}}
+_r = _record(_observation, "default", 101)
+assert _r["status"] == "current" and "secret" not in _r and "historical" in _r["scope"]
+assert _record(_observation, "default", 99) is None
+assert _record(_observation, "missing", 101) is None
+assert _record({}, "default", 101) is None
+assert _record({"activation": {"status":"assessed", "profiles":{"default":{"status":"invalid", "observedAt":100}}}}, "default", 101) is None
+print("PASS bounded dependency diagnostics and historical profile activation classification")

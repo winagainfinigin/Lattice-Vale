@@ -1,5 +1,7 @@
 ## v14.7.2 release candidate
 
+> **14.7.2 corrective candidate:** See [final qualification checklist](RELEASE-14.7.2-QUALIFICATION.md). This is not a qualified public release.
+
 Apply this changed-files-only overlay to exact 14.7.1 main commit `45152f09d1e9a772c043eecbc20f86eb416a4b36`. The 14.7.1 Actions package (archive SHA-256 `4a65c05db307d31c053832f92d6e25526eb9b3c9d12b0cc6eaeb4865f7e13f00`) supplies the manifest-scoped baseline. Verify the current source manifest before running Option 1. Never move an existing tag; publish 14.7.2 only after qualification. The options and runtime policy schemas remain 24 and 13. See [CHANGELOG.md](CHANGELOG.md) and [PATCH-NOTES.md](PATCH-NOTES.md).
 
 > **v14.7.2 current release:** source candidate; the 154-fixture suite includes managed-plugin behavior tests through the repair-maintenance fixture. Windows PowerShell and live qualification remain separate gates.

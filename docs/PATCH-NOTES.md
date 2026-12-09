@@ -1,3 +1,7 @@
+## 14.7.2 corrective candidate — final verification reporting and QC provenance
+
+See [final qualification checklist](RELEASE-14.7.2-QUALIFICATION.md).
+
 ## 14.7.2 same-version corrective hotfix — conditional unattended maintenance and scoped replacement
 
 ## 14.7.2 same-version corrective overlay — deployed image and maintenance verification
