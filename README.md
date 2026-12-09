@@ -13,34 +13,34 @@ See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md),
 [security](docs/SECURITY.md). **Windows/WSL/Docker/DirectML behavior is not live-qualified
 by this source candidate.** A changed-files ZIP is a source-tree overlay, never a live WSL patch.
 
-## Release history — major feature milestones
+## Release history — major features and their introduction
 
-Selected capabilities introduced or substantially expanded in each release, newest first. Routine fixes, maintenance-only releases, and superseded implementation details are omitted. See the [complete changelog](docs/CHANGELOG.md) for the full history.
+Selected milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.2; later releases may change their implementation, defaults, or prerequisites. Routine fixes and maintenance-only releases are omitted. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
 
-| Version | Status | Major feature improvements |
-| --- | --- | --- |
-| **v14.7.2** | Current source candidate | Automatic managed Honcho plugin updates, scoped Valkey/SearXNG image maintenance, structured installer diagnostics. |
-| v14.7.1 | Historical | Guarded migration to the upstream gateway-hosted Hermes Webapp; managed PostgreSQL collation maintenance. |
-| v14.7.0 | Historical | Reproducible manifest-built release archives, resource decision history (`resources --explain` / `--json`), opt-in live qualification and redacting audit tools. |
-| v14.6.6 | Release | Demand-driven CPU/RAM borrowing between containers within bounded budgets; automatic update-on-availability checks on every Option 1 run. |
-| v14.6.3 | Historical | Shared Hermes profile gateway with standalone opt-outs; pre-install backup and APT progress with per-run controls. |
-| v14.6.2 | Historical | Latest-supported stable upstream convergence, compatible database/cache major versions and recorded resolved component identities. |
-| v14.6.0 | Release | Canonical hardware/backend-aware architecture, unified adaptive resource budgeting (policy v13), and architecture diagnostics. |
-| v14.5.3 | Historical | Optional experimental DirectML local text inference with Ollama fallback and separate Ollama embeddings. |
-| **v14.5.2** | Release | v14.5.2 — cleanup / reclaim disk space maintenance release: isolated Option 7 for safe storage reclamation. |
-| **v14.5.1** | Release | Model- and profile-topology-aware resource admission, adaptive CPU/RAM ceilings, and startup-time hardware reassessment. |
-| v14.5.0 | Historical | Read-only repair planning and local/free-path auditing through `manage.sh`. |
-| v14.4.7 / v14.4.8 | Historical | Keyless public-page extraction (v14.4.7) and managed Local Browser/Chromium defaults (v14.4.8). |
-| v14.3.38 | Historical | Managed Kanban routing/context policy and skill-authoring/recovery guidance. |
-| v14.3.37 | Historical | Dedicated controlled software update/repair option (Option 6). |
-| v14.3.5 | Historical | Optional Windows-native Ollama backend via a scoped Windows-to-WSL relay. |
-| v14.2.0 | Historical | Explicit Ollama CPU/NVIDIA/AMD acceleration choices and adaptive per-service CPU/RAM limits. |
-| v14.0 | Historical | Independent Matrix identities and encrypted rooms for named profiles; selectable Obsidian vault and per-install Windows Start/Shutdown shortcuts. |
-| v13.16.6 | Historical | Automatic Kanban orchestration policy, configurable worker caps, Windows-local Obsidian/QMD integration and Matrix reaction approvals. |
-| v13.16.0 | Historical | Preservation-aware repair maintenance, storage reporting, bounded container logs and database maintenance. |
-| v13.13.0 / v13.15.0 | Historical | Persistent native Windows Tailscale relay (v13.13.0); standard private Matrix HTTPS and retained cross-signing recovery material (v13.15.0). |
+| Introduced or expanded in | Major feature improvement |
+| --- | --- |
+| **v14.7.2** | Automatic managed Honcho plugin updates, scoped Valkey/SearXNG image maintenance, structured installer diagnostics. |
+| v14.7.1 | Guarded migration to the upstream gateway-hosted Hermes Webapp; managed PostgreSQL collation maintenance. |
+| v14.7.0 | Reproducible manifest-built release archives, resource decision history (`resources --explain` / `--json`), opt-in live qualification and redacting audit tools. |
+| v14.6.6 | Demand-driven CPU/RAM borrowing between containers within bounded budgets; automatic update-on-availability checks on every Option 1 run. |
+| v14.6.3 | Shared Hermes profile gateway with standalone opt-outs; pre-install backup and APT progress with per-run controls. |
+| v14.6.2 | Latest-supported stable upstream convergence, compatible database/cache major versions and recorded resolved component identities. |
+| v14.6.0 | Canonical hardware/backend-aware architecture, unified adaptive resource budgeting (policy v13), and architecture diagnostics. |
+| v14.5.3 | Optional experimental DirectML local text inference with Ollama fallback and separate Ollama embeddings. |
+| **v14.5.2** | v14.5.2 — cleanup / reclaim disk space maintenance release: isolated Option 7 for safe storage reclamation. |
+| **v14.5.1** | Model- and profile-topology-aware resource admission, adaptive CPU/RAM ceilings, and startup-time hardware reassessment. |
+| v14.5.0 | Read-only repair planning and local/free-path auditing through `manage.sh`. |
+| v14.4.7 / v14.4.8 | Keyless public-page extraction (v14.4.7) and managed Local Browser/Chromium defaults (v14.4.8). |
+| v14.3.38 | Managed Kanban routing/context policy and skill-authoring/recovery guidance. |
+| v14.3.37 | Dedicated controlled software update/repair option (Option 6). |
+| v14.3.5 | Optional Windows-native Ollama backend via a scoped Windows-to-WSL relay. |
+| v14.2.0 | Explicit Ollama CPU/NVIDIA/AMD acceleration choices and adaptive per-service CPU/RAM limits. |
+| v14.0 | Independent Matrix identities and encrypted rooms for named profiles; selectable Obsidian vault and per-install Windows Start/Shutdown shortcuts. |
+| v13.16.6 | Automatic Kanban orchestration policy, configurable worker caps, Windows-local Obsidian/QMD integration and Matrix reaction approvals. |
+| v13.16.0 | Preservation-aware repair maintenance, storage reporting, bounded container logs and database maintenance. |
+| v13.15.0 / v13.13.0 | Standard private Matrix HTTPS and retained cross-signing recovery material (v13.15.0); persistent native Windows Tailscale relay (v13.13.0). |
 
-## Current documentation and historical compatibility
+## Current documentation and upgrade compatibility
 
 See [QUICKSTART.md](docs/QUICKSTART.md), [REPAIR.md](docs/REPAIR.md),
 [GPU-BACKENDS.md](docs/GPU-BACKENDS.md), [DIAGNOSTICS.md](docs/DIAGNOSTICS.md),
@@ -56,7 +56,7 @@ Historical hotfix archives are **not a v14.7.2 installation requirement**.
 The v14.6.6 update-on-availability policy uses the v14.6.2 upstream resolver **without an elapsed-day gate**;
 a **bundle-version change by itself** does not trigger an unrelated managed software refresh.
 
-## Historical v14.6.x release context
+## Historical v14.6.x release context — inherited capabilities
 
 The v14.6.2 bootstrap staging correction, v14.6.6 CPU/RAM demand scheduler,
 v14.6.7/8 transaction/rebind protections and v14.6.9 memory-pressure safeguards
@@ -72,12 +72,13 @@ $LinuxUser = Read-Host "Enter the Linux user selected for LatticeVale"
 wsl -d $Distro -u $LinuxUser -- bash -lc './manage.sh status'
 ```
 
-### v14.5.1 — adaptive CPU/RAM/OOM reliability patch (historical)
+### v14.5.1 — adaptive CPU/RAM/OOM reliability patch (policy evolution)
 
-The previous resource policy **v9** tracked `HostConfig.Memory`,
-`HostConfig.NanoCpus`, and `OOMKilled=true`, with a 4608 MiB example and
-model-aware admission. These historical cases remain in regression coverage;
-policy v13 and the inherited 14.7.0 controller remain authoritative today.
+The earlier resource policy **v9** introduced model-aware admission and tracked
+`HostConfig.Memory`, `HostConfig.NanoCpus`, and `OOMKilled=true` (including
+a 4608 MiB regression case). The earlier policy has evolved into policy v13
+and the inherited 14.7.0 controller, which are authoritative today. The
+underlying adaptive resource capability remains part of LatticeVale.
 
 ## What LatticeVale manages
 
