@@ -127,3 +127,7 @@ Do **not** automatically exclude the Element install folder, disable scanner
 protection, or restore quarantined files without independently verifying them.
 Until the detection is resolved, the browser-based Matrix client at
 `https://app.element.io/` avoids depending on a disputed local Windows binary.
+
+### Managed plugin dependency or capability approval
+
+The message `The update declares new Python dependencies (...)` means Hermes refused an unattended catalog update before publishing the new plugin. It does not identify an outdated Honcho server. The corrective 14.7.2 hotfix recognizes this refusal and opens the native Hermes review prompts in the interactive installer. Accept or decline the actual dependency and capability list; no approval is assumed. `DEFERRED` means the update/activation is not verified, not that the dependency was installed. A `pending` journal is not proof of a changed plugin; after an uncertain transaction it is kept until the gateway and plugin-level activation are verified. A local Honcho image/tag mismatch without a build receipt is independently unverified and is not automatically reconciled.

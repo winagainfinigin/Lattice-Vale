@@ -7608,12 +7608,14 @@ stage_webapp_migration() {
 }
 
 repair_managed_plugins() {
-  repair_maintenance_enabled || return 0
   case "$(opt_text installerMode)" in
-    resume|update) ;;
+    fresh) ;;
+    resume|update) repair_maintenance_enabled || return 0 ;;
+    change|reconfigure|advanced) repair_maintenance_enabled || return 0 ;;
     *) return 0 ;;
   esac
-  [[ "$(opt_bool honcho)" == true ]] || return 0
+  # The helper inventories every selected plugin role and only performs remote
+  # catalog transactions for independently released, proven managed plugins.
   local plugin_rc=0
   python3 -B ./managed-plugins.py apply --stack "$PWD" || plugin_rc=$?
   case "$plugin_rc" in
@@ -7626,8 +7628,15 @@ repair_managed_plugins() {
       stage_kanban_gateway || return 1
       verify_reconcile || return 1
       verify_kanban_gateway || return 1
-      python3 -B ./managed-plugins.py clear-activation --stack "$PWD" || return 1
-      echo 'Managed gateway lifecycle verified; review any deferred plugin messages above. Existing chat activation is not asserted.'
+      local activation_rc=0
+      python3 -B ./managed-plugins.py clear-activation --stack "$PWD" || activation_rc=$?
+      if [[ "$activation_rc" -eq 2 ]]; then
+        echo 'WARNING: Gateway lifecycle verified, but managed plugin activation remains unverified; retained activation journal for review.' >&2
+      elif [[ "$activation_rc" -ne 0 ]]; then
+        return 1
+      else
+        echo 'Managed gateway lifecycle and pending plugin activation verified; existing chat activation is not asserted.'
+      fi
       return 0 ;;
     4|5)
       # A successful upstream transaction already requested targeted activation;
@@ -7794,7 +7803,13 @@ run_stage integrations 'Apply and verify Hermes integrations' verify_integration
 run_stage reconcile 'Reconcile and health-check the complete Docker stack' verify_reconcile stage_reconcile
 run_stage kanban_gateway 'Initialize Kanban and reload the Hermes gateway' verify_kanban_gateway stage_kanban_gateway
 stage_webapp_migration
-run_uncheckpointed_repair_step repair_managed_plugins 'Check and maintain LatticeVale-managed Hermes plugins' repair_managed_plugins
+if [[ "$(opt_text installerMode)" == fresh ]]; then
+  echo
+  echo '==> Check and maintain LatticeVale-managed Hermes plugins'
+  repair_managed_plugins || exit 1
+else
+  run_uncheckpointed_repair_step repair_managed_plugins 'Check and maintain LatticeVale-managed Hermes plugins' repair_managed_plugins
+fi
 run_stage finalize 'Write final installer metadata' verify_finalize stage_finalize
 if ! verify_adaptive_runtime_policy; then
   CURRENT_STAGE=repair_runtime_policy

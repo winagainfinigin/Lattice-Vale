@@ -124,3 +124,7 @@ Run `python tests/run-regressions.py` from `LatticeVale-Core` with PyYAML and th
 ### Managed plugin maintenance
 
 `python LatticeVale-Core/tests/managed-plugin-maintenance-tests.py` runs mock worker and host transactions, also invoked by the repair-maintenance fixture. Test a stopped and running 14.7.1 stack, repeated Option 1, Option 6, arbitrary managed profiles, disabled and held plugins, unavailable catalog, expanded capability consent, interrupted updates, and post-update gateway and Honcho memory behavior on a disposable stack. The 154-program fixture count is unchanged.
+
+### Same-version 14.7.2 interactive plugin regression
+
+`python3 LatticeVale-Core/tests/managed-plugin-maintenance-tests.py` includes the exact Honcho dependency refusal, real-PTY argument inheritance (mocked Docker), upstream consent flags, profile isolation, user decline and missing/linked/custom/held states, redaction, all inventory option subsets, and journal retention until activation verification. These are isolated tests, not live dependency resolution. On a disposable Windows/WSL2 stack, exercise Options 1/6, clean and changed components, the `honcho-ai>=2.5.0,<3` approval and decline paths, interruption while the PM resolves dependencies, gateway recovery and a real Honcho memory read/write on each selected profile. Verify actual dependency versions in the serving gateway generation and that unrelated plugin pins and container IDs do not change.

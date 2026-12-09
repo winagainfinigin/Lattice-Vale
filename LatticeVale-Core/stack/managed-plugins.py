@@ -5,6 +5,7 @@ The host never imports or runs plugin code as root. The same helper is sent via
 stdin for preflight (before staging) and installed for the uncheckpointed repair
 pass. Use the upstream catalog transaction and unattended consent gate; do not
 turn on global auto-update, auto-approve, install arbitrary plugins or git pull.
+Review-required catalog transactions use upstream interactive consent on the installer PTY.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -22,6 +24,25 @@ PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 OFFICIAL_HERMES = {"nousresearch/hermes-agent:latest", "docker.io/nousresearch/hermes-agent:latest",
                    "index.docker.io/nousresearch/hermes-agent:latest"}
 RESULT = "LATTICEVALE_PLUGIN_RESULT="
+# Ownership inventory: these are the plugin surfaces actually selected/generated
+# by configure-stack.sh. Bundled code is maintained with the Hermes image;
+# generated code is maintained by stage_integrations, not the remote catalog.
+# QMD (MCP), Ollama and the Honcho server are services, not Hermes plugins.
+PLUGIN_ROLES = (
+    ("honcho", "honcho", "catalog"),
+    ("dashboard", "dashboard_auth/basic", "Hermes image / authenticated Webapp"),
+    ("matrix", "platforms/matrix", "Hermes image / Matrix gateway verification"),
+    ("searxng", "web/searxng", "Hermes image / search integration"),
+    ("searxng", "web/latticevale-web-extract", "LatticeVale generated / effective extractor selection"),
+    ("kanban", "latticevale-kanban-policy", "LatticeVale generated / Kanban verification"),
+    ("kanban", "Kanban gateway tools / desktop board", "Hermes image / Webapp bundle; UI preference remains user-owned"),
+    ("multiAgent", "Bots/Agents desktop", "Hermes Webapp bundle / user UI preference"),
+)
+
+
+def selected_plugin_roles(options):
+    return [(name, owner) for option, name, owner in PLUGIN_ROLES if options.get(option) is True]
+
 # This code is executed in the exact owned container as its remapped Hermes user,
 # not in the host interpreter. Separate process/home per profile is important:
 # upstream provenance and activation are scoped by get_hermes_home().
@@ -71,6 +92,16 @@ def decision(home, profile):
         raise Deferred("invalid disabled-plugin selection")
     if any(x in ("honcho", "memory/honcho") for x in disabled):
         return "preserved", "explicitly disabled", None
+    # Current Hermes layers managed settings and profile config. When its
+    # read-only provider-choice API exists, require the effective selection too.
+    try:
+        from hermes_cli.memory_provider_migration import _plugin_choice
+    except ImportError:
+        _plugin_choice = None
+    if _plugin_choice is not None:
+        choice = _plugin_choice(home)
+        if choice.selected != "honcho" or {"honcho", "memory/honcho"} & set(choice.disabled):
+            return "preserved", "effective provider selection or disabled state differs", None
     hc = mapping(home / "honcho.json", json.loads)
     # Never claim a cloud/custom Honcho just because its plugin name matches.
     host = "hermes" if profile == "default" else "hermes." + profile
@@ -87,11 +118,24 @@ def decision(home, profile):
     target = directory / "honcho"
     if directory.is_symlink() or target.is_symlink():
         return "preserved", "linked or shared plugin directory", None
-    if not target.is_dir():
-        # Hermes itself owns the bundled-to-catalog migration and permission grant.
-        # Do not silently install a missing plugin or replace a bundled version.
-        return "deferred", "no independent Honcho install; upstream migration or manual review required", None
     metadata = directory / ".install-metadata.json"
+    if not target.is_dir():
+        # Refuse orphaned provenance, non-directory targets, symlinks and a
+        # provider that already resolves from a bundled or alternate location.
+        if target.exists() or metadata.is_symlink():
+            return "deferred", "unsafe or conflicting Honcho plugin target", None
+        if metadata.exists():
+            rows = mapping(metadata, json.loads)
+            if "honcho" in rows or any(isinstance(row, dict) and isinstance(row.get("catalog"), dict)
+                                      and row["catalog"].get("name") == "honcho" for row in rows.values()):
+                return "deferred", "Honcho install provenance exists but its directory is missing; review required", None
+        try:
+            from hermes_cli.memory_provider_migration import provider_present
+        except ImportError:
+            return "deferred", "cannot distinguish bundled from missing Honcho on this Hermes release", None
+        if provider_present("honcho", home):
+            return "preserved", "Honcho resolves outside the managed catalog directory; preserve existing provider", None
+        return "missing", "selected local Honcho catalog plugin is absent", None
     if metadata.is_symlink() or not metadata.is_file():
         return "preserved", "no trusted install provenance", None
     rows = mapping(metadata, json.loads)
@@ -143,11 +187,126 @@ def catalog_entry(home):
     return entry
 
 
-def maintain(home, profile, apply):
+def refusal(result):
+    """Only surface allowlisted, bounded diagnostic fields; never raw upstream logs.
+
+    A dependency refusal is before publication in upstream plugins_transaction.
+    Other generic failures are uncertain, not proof that nothing changed.
+    """
+    if result.get("held"):
+        return {"status": "deferred", "reason": "user hold preserved", "changed": False, "no_change": True}
+    if result.get("consent_required"):
+        return {"status": "review", "reason": "capability review required", "changed": False, "no_change": True}
+    if result.get("scan_blocked"):
+        if result.get("scan_verdict") == "caution":
+            return {"status": "review", "reason": "security scan caution requires review", "changed": False, "no_change": True}
+        return {"status": "deferred", "reason": "security scan blocked or requires review", "changed": False, "no_change": True}
+    error = result.get("error")
+    if isinstance(error, str):
+        match = re.fullmatch(r"The update declares new Python dependencies \(([^\r\n]{1,512})\); run `hermes plugins update honcho` in a terminal to review them\.", error)
+        if match:
+            # Requirement names/operators only. Do not disclose direct URLs,
+            # credentials, shell fragments, or arbitrary upstream exception text.
+            deps = match.group(1)
+            label = deps if re.fullmatch(r"[A-Za-z0-9_.<>=!~,*+; ()\[\]-]{1,512}", deps) and ":" not in deps else "see upstream approval prompt"
+            return {"status": "review", "reason": "new Python dependencies: " + label, "changed": False, "no_change": True}
+        if error.startswith("Update declined:") and error.endswith("The installed plugin and active environment are unchanged."):
+            return {"status": "deferred", "reason": "dependency approval declined; installed plugin/environment unchanged", "changed": False, "no_change": True}
+    return {"status": "deferred", "reason": "upstream update failed or refused (publication state uncertain); review Hermes plugin diagnostics", "changed": False, "no_change": False}
+
+
+def interactive_update(target):
+    """Use the upstream named update transaction with real terminal consent and
+    its unattended hold check. No --force, --yes-deps or consent callback override.
+    Called under the same reentrant update lock after revalidating ownership.
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return {"ok": False, "review_unavailable": True}
+    from hermes_cli import plugins_cmd as pc
+    from hermes_cli.plugins_cmd_update import update_one
+    from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
+    from hermes_cli.plugins_activation import activate_plugin_now
+    from hermes_cli.plugins_auto_update import HeldWithRef
+    if not {"interactive", "force", "unattended"} <= set(inspect.signature(update_one).parameters):
+        return {"ok": False, "review_unavailable": True}
+    try:
+        changed = update_one("honcho", target, pc._console(), interactive=True, force=False, unattended=True)
+    except RepinConsentRequired:
+        return {"ok": False, "approval_declined": True}
+    except HeldWithRef:
+        return {"ok": False, "held": True}
+    except pc.PluginScanBlocked:
+        return {"ok": False, "scan_blocked": True}
+    except pc.PluginOperationError as exc:
+        return {"ok": False, "error": str(exc)}
+    # Mirror the supported CLI's activation path; do not reload an unrelated
+    # profile or load plugins into this short-lived CLI process unnecessarily.
+    active = activate_plugin_now("honcho", in_process=False) if changed else {}
+    return {"ok": True, "unchanged": not changed, **active}
+
+
+def recover_missing(home, profile, entry):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return {"status": "deferred", "reason": "no terminal for missing plugin installation approval", "changed": False, "no_change": True}
+    from hermes_cli import plugins_cmd as pc
+    from hermes_cli.memory_provider_migration import migrate_home
+    from hermes_cli.plugins_activation import activate_plugin_now
+    if not {"force", "enable", "ref", "allow_removed", "no_deps", "yes_deps"} <= set(inspect.signature(pc.cmd_install).parameters):
+        raise Deferred("Hermes has no compatible interactive catalog install")
+    print(f"Managed plugin {profile}/honcho: missing official catalog plugin {entry.sha}", flush=True)
+    try:
+        approved = input("Install this selected local Honcho plugin using Hermes' normal review prompts? [y/N]: ").strip().lower() in {"y", "yes"}
+    except EOFError:
+        approved = False
+    if not approved:
+        return {"status": "deferred", "reason": "missing plugin installation declined", "changed": False, "no_change": True}
+
+    def install(name):
+        # migrate_home holds the upstream installation lock and rechecks the
+        # effective provider selection. Verify our narrower LV ownership too.
+        status, _, owned = decision(home, profile)
+        if name != "honcho" or status != "missing" or owned is not None:
+            return {"ok": False, "error": "managed ownership changed; no installation attempted"}
+        if catalog_entry(home).sha != entry.sha:
+            return {"ok": False, "error": "catalog changed; review the new release next run"}
+        try:
+            pc.cmd_install(name, force=False, enable=None, ref=entry.sha,
+                           allow_removed=False, no_deps=False, yes_deps=False)
+        except SystemExit:
+            return {"ok": False, "error": "upstream installation failed or was declined"}
+        after = decision(home, profile)[2]
+        return {"ok": after is not None and entry.sha in after[1:]}
+
+    installed = migrate_home(home, install=install, wait=5.0)
+    after = decision(home, profile)[2]
+    if installed != "honcho" or after is None or entry.sha not in after[1:]:
+        return {"status": "deferred", "reason": "missing plugin installation did not verify; inspect upstream messages", "changed": False, "no_change": False}
+    active = activate_plugin_now("honcho", in_process=False)
+    if not activation_verified(active):
+        return {"status": "deferred", "reason": "catalog plugin installed; live activation unverified", "changed": True}
+    return {"status": "updated", "reason": "missing official catalog plugin installed and activation verified", "changed": True}
+
+
+def activation_verified(result):
+    if not isinstance(result, dict):
+        return False
+    activation = result.get("activation")
+    return (isinstance(activation, dict) and activation.get("name") == "honcho" and
+            not activation.get("load_error") and not activation.get("missing_dependencies") and
+            not result.get("backend_error") and not result.get("restart_required") and
+            result.get("gateway_reloaded") is True)
+
+
+def maintain(home, profile, apply, review=False):
     from hermes_constants import get_hermes_home
     if Path(get_hermes_home()) != home or home.is_symlink() or not home.is_dir():
         raise Deferred("Hermes profile home does not match the requested home")
     status, reason, owned = decision(home, profile)
+    if status == "missing":
+        entry = catalog_entry(home)
+        if review:
+            return recover_missing(home, profile, entry)
+        return {"status": "review" if apply else "available", "reason": "missing official catalog plugin requires installation approval", "changed": False, "no_change": True}
     if owned is None:
         return {"status": status, "reason": reason, "changed": False}
     target, rev, pin = owned
@@ -170,45 +329,70 @@ def maintain(home, profile, apply):
             raise Deferred("plugin ownership changed since check; retry later")
         # Explicit flags are intentionally false. Upstream performs scan,
         # compatibility checks, capability-delta consent and atomic publication.
-        result = dashboard_update_user_plugin("honcho", accept_capabilities=False, force=False, unattended=True)
+        result = (interactive_update(target) if review else
+                  dashboard_update_user_plugin("honcho", accept_capabilities=False, force=False, unattended=True))
         if not isinstance(result, dict):
             raise Deferred("unrecognized upstream update result")
         if result.get("ok") is not True:
-            why = ("capability review required" if result.get("consent_required") else
-                   "security scan blocked or requires review" if result.get("scan_blocked") else
-                   "user hold preserved" if result.get("held") else "upstream update refused or failed")
-            return {"status": "deferred", "reason": why, "changed": False}
+            if result.get("approval_declined") or result.get("review_unavailable"):
+                return {"status": "deferred", "reason": "upstream approval declined or terminal review unavailable", "changed": False, "no_change": True}
+            return refusal(result)
         status, reason, after = decision(home, profile)
         if after is None or entry.sha not in after[1:]:
             return {"status": "deferred", "reason": "published pin did not match verified catalog observation", "changed": True}
-        if result.get("sha") != entry.sha:
+        if not review and result.get("sha") != entry.sha:
             return {"status": "deferred", "reason": "catalog changed during update; recheck required", "changed": True}
         changed = result.get("unchanged") is not True
-        activation = result.get("activation")
         # The upstream update already requests a reload. Do not force a second
         # gateway restart here: report pending activation to the installer and
         # let its ordinary live gateway verification remain authoritative.
-        if changed and (not isinstance(activation, dict) or activation.get("name") != "honcho" or
-                        activation.get("load_error") or
-                        activation.get("missing_dependencies") or result.get("backend_error") or
-                        result.get("restart_required") or result.get("gateway_reloaded") is not True):
+        if changed and not activation_verified(result):
             return {"status": "deferred", "reason": "catalog pin updated; live activation not confirmed", "changed": True}
         return {"status": "updated" if changed else "current", "reason": "verified catalog pin", "changed": changed}
+
+
+def verify_existing_activation(home, profile):
+    from hermes_constants import get_hermes_home
+    if Path(get_hermes_home()) != home or home.is_symlink() or not home.is_dir():
+        raise Deferred("Hermes profile home does not match the requested home")
+    status, reason, owned = decision(home, profile)
+    if status == "preserved":
+        return {"status": status, "reason": reason, "changed": False}
+    if owned is None:
+        return {"status": "deferred", "reason": "installed managed plugin cannot be verified", "changed": False}
+    from hermes_cli.plugins_activation import activate_plugin_now
+    if activation_verified(activate_plugin_now("honcho", in_process=False)):
+        return {"status": "current", "reason": "installed pin and upstream gateway activation verified (catalog currency not asserted)", "changed": False}
+    return {"status": "deferred", "reason": "plugin activation or runtime dependencies still unverified after gateway recovery", "changed": False}
 
 
 def main():
     profile, mode = sys.argv[1:3]
     home = Path(os.environ["HERMES_HOME"])
+    review = mode == "review"
     try:
-        with contextlib.redirect_stdout(sys.stderr):
-            result = maintain(home, profile, mode == "apply")
+        if review:
+            result = maintain(home, profile, True, review=True)
+        else:
+            with contextlib.redirect_stdout(sys.stderr):
+                result = (verify_existing_activation(home, profile) if mode == "activate" else
+                          maintain(home, profile, mode == "apply"))
     except Deferred as exc:
         result = {"status": "deferred", "reason": str(exc), "changed": False}
     except Exception:
-        # Do not echo upstream exceptions, URLs, config, or raw plugin logs into
-        # installer output (they may contain credentials or user content).
-        result = {"status": "deferred", "reason": "plugin maintenance unavailable; inspect Hermes plugin UI", "changed": False}
+        # Unexpected exceptions may follow publication. Keep activation journal.
+        result = {"status": "deferred", "reason": "plugin maintenance unavailable; inspect Hermes plugin UI", "changed": False, "no_change": False}
     print("LATTICEVALE_PLUGIN_RESULT=" + json.dumps(result, separators=(",", ":")), flush=True)
+    if review:
+        # TTY is inherited so upstream prompts can be answered; exit status is
+        # the machine-readable channel (never parse terminal/Rich output).
+        if result["status"] == "updated":
+            raise SystemExit(10)
+        if result["status"] == "preserved":
+            raise SystemExit(13)
+        if result["status"] == "current" or result.get("no_change") is True:
+            raise SystemExit(11 if result["status"] != "current" else 0)
+        raise SystemExit(12)
 
 if __name__ == "__main__":
     main()
@@ -339,10 +523,40 @@ def worker(stack, cid, name, home, mode, seconds):
         raise ValueError("bounded Hermes plugin probe failed or timed out")
     result = json.loads(lines[0])
     if (not isinstance(result, dict) or result.get("status") not in
-            {"available", "current", "updated", "preserved", "deferred"} or
-            type(result.get("changed")) is not bool or not isinstance(result.get("reason"), str)):
+            {"available", "current", "updated", "preserved", "deferred", "review"} or
+            type(result.get("changed")) is not bool or not isinstance(result.get("reason"), str) or
+            ("no_change" in result and type(result["no_change"]) is not bool) or
+            (result.get("no_change") is True and result["changed"])):
         raise ValueError("unrecognized Hermes plugin response")
     return result
+
+
+def review_worker(stack, cid, name, home, seconds):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return {"status": "deferred", "reason": "no installer terminal for upstream approval", "changed": False, "no_change": True}
+    print(f"Managed plugin {name}/honcho: review upstream dependency/capability changes below. Approve only if you accept them.", flush=True)
+    env = os.environ.copy()
+    for key in ("DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"):
+        env.pop(key, None)
+    env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    # The existing WSL installer inherits the Windows console and bootstrap uses
+    # runuser --pty. Preserve both input and output through Docker; no piping y.
+    p = subprocess.run(["docker", "exec", "-it", "-u", "hermes", "-e", "HERMES_HOME=" + home, cid,
+                        "timeout", "--foreground", "--kill-after=5s", str(seconds)+"s",
+                        "python", "-B", "-c", WORKER, name, "review"], cwd=stack, env=env,
+                       timeout=seconds+15, check=False)
+    if p.returncode in (0, 10):
+        # Recheck the authoritative catalog pin in a separate worker. TTY output
+        # is not trusted as an update verdict and unrelated plugins are untouched.
+        observed = worker(stack, cid, name, home, "check", 45)
+        if observed["status"] == "current":
+            return {"status": "updated" if p.returncode == 10 else "current", "reason": "review completed; catalog pin verified", "changed": p.returncode == 10}
+        return {"status": "deferred", "reason": "review completed but published pin could not be verified", "changed": True}
+    if p.returncode == 13:
+        return {"status": "preserved", "reason": "plugin selection or ownership changed during review; preserved", "changed": False, "no_change": True}
+    if p.returncode == 11:
+        return {"status": "deferred", "reason": "upstream approval declined or review refused without publication", "changed": False, "no_change": True}
+    return {"status": "deferred", "reason": "interactive transaction interrupted or activation unverified", "changed": False, "no_change": False}
 
 
 def activation_path(stack):
@@ -387,14 +601,38 @@ def write_pending(stack, pending):
 def maintain_stack(stack, mode):
     stack, opts = safe_stack(stack)
     if mode == "clear-activation":
-        # Invoked only after the installer successfully reloads and verifies the
-        # managed gateway. Validate the journal instead of deleting arbitrary files.
-        read_pending(stack)
-        write_pending(stack, set())
-        return 0
+        # The shell already verified the gateway lifecycle, but a healthy gateway
+        # is not proof that its plugin loaded. Require upstream activation evidence
+        # for each still-selected, owned profile before removing its journal row.
+        pending = read_pending(stack)
+        if not pending:
+            return 0
+        if opts.get("honcho") is not True:
+            # The user explicitly removed this component; never reactivate it.
+            write_pending(stack, set())
+            return 0
+        roster = dict(profiles(stack))
+        cid = container(stack)
+        deadline = time.monotonic() + 240
+        for name in sorted(pending):
+            try:
+                remaining = int(deadline - time.monotonic()) - 15
+                if name not in roster or remaining < 10 or container(stack) != cid:
+                    raise ValueError("profile, container or verification deadline unavailable")
+                result = worker(stack, cid, name, roster[name], "activate", min(remaining, 45))
+                print(f"Managed plugin {name}/honcho activation: {result['status'].upper()} - {result['reason']}", flush=True)
+                if result["status"] in {"current", "preserved"}:
+                    pending.remove(name)
+                    write_pending(stack, pending)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                print(f"Managed plugin {name}/honcho activation: UNVERIFIED - ownership or probe unavailable", flush=True)
+        return 2 if pending else 0
+    for name, owner in selected_plugin_roles(opts):
+        if owner != "catalog":
+            print(f"Managed plugin inventory {name}: {owner} (not a separate catalog update)", flush=True)
     if opts.get("honcho") is not True:
-        print("Managed plugin maintenance: no independently maintained selected plugin")
-        return 0
+        print("Managed plugin maintenance: no independently maintained selected catalog plugin")
+        return 3 if mode == "apply" and read_pending(stack) else 0
     runtime_observation = honcho_runtime_observation(stack)
     print("Managed Honcho runtime: " + runtime_observation, flush=True)
     names = list(profiles(stack))
@@ -421,13 +659,20 @@ def maintain_stack(stack, mode):
                 pending.add(name)
                 write_pending(stack, pending)
                 r = worker(stack, cid, name, home, "apply", min(remaining, 240))
+                if r["status"] == "review":
+                    print(f"Managed plugin {name}/honcho: REVIEW - {r['reason']}", flush=True)
+                    remaining = int(deadline-time.monotonic())-65
+                    if remaining >= 15 and container(stack) == cid:
+                        r = review_worker(stack, cid, name, home, min(remaining, 300))
+                    else:
+                        r = {"status": "deferred", "reason": "review time budget exhausted or container changed", "changed": False, "no_change": True}
                 if not already_pending and (r["status"] in {"updated", "current", "preserved"} or
-                        (r["status"] == "deferred" and not r["changed"] and r["reason"] in
-                         {"capability review required", "security scan blocked or requires review", "user hold preserved"})):
+                        (r["status"] == "deferred" and not r["changed"] and (r.get("no_change") is True or r["reason"] in
+                         {"capability review required", "security scan blocked or requires review", "user hold preserved"}))):
                     pending.discard(name)
                     write_pending(stack, pending)
             print(f"Managed plugin {name}/honcho: {r['status'].upper()} - {r['reason']}", flush=True)
-            deferred |= r["status"] == "deferred"
+            deferred |= r["status"] in {"deferred", "review"}
             changed |= r["changed"]
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             print(f"Managed plugin {name}/honcho: UNVERIFIED - probe unavailable or ownership changed", flush=True)

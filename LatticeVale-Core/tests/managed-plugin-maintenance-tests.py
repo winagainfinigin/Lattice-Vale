@@ -70,7 +70,7 @@ class WorkerTests(unittest.TestCase):
         cli.plugin_catalog = catalog
         const = types.ModuleType('hermes_constants'); const.get_hermes_home = lambda: self.home
         manifest = types.ModuleType('hermes_cli.plugins_manifest'); manifest.requires_hermes_error = lambda _: None
-        auto = types.ModuleType('hermes_cli.plugins_auto_update'); auto.plugin_update_lock = lambda _: contextlib.nullcontext()
+        auto = types.ModuleType('hermes_cli.plugins_auto_update'); auto.plugin_update_lock = lambda _: contextlib.nullcontext(); auto.HeldWithRef = type('HeldWithRef', (Exception,), {})
         upd = types.ModuleType('hermes_cli.plugins_cmd_update'); upd.dashboard_update_user_plugin = update
         self.catalog, self.manifest, self.upd = catalog, manifest, upd
         self.modules = patch.dict(sys.modules, {'hermes_yaml': yaml, 'hermes_cli': cli, 'hermes_cli.plugin_catalog': catalog,
@@ -168,8 +168,101 @@ class WorkerTests(unittest.TestCase):
         for field in ('consent_required','scan_blocked','held'):
             self.result={'ok': False, field:True}; self.publish=False
             r=worker.maintain(self.home,'default',True)
-            self.assertEqual(r['status'],'deferred'); self.assertFalse(r['changed'])
+            self.assertEqual(r['status'], 'review' if field == 'consent_required' else 'deferred')
+            self.assertFalse(r['changed']); self.assertTrue(r['no_change'])
             self.assertEqual(self.record['revision'],OLD)
+
+    def test_exact_reported_dependency_refusal(self):
+        self.result = {'ok': False, 'error': 'The update declares new Python dependencies (honcho-ai>=2.5.0,<3); run `hermes plugins update honcho` in a terminal to review them.'}
+        self.publish = False
+        result = worker.maintain(self.home, 'default', True)
+        self.assertEqual(result['status'], 'review')
+        self.assertIn('honcho-ai>=2.5.0,<3', result['reason'])
+        self.assertTrue(result['no_change']); self.assertFalse(result['changed'])
+        self.assertEqual(self.record['revision'], OLD)
+
+    def test_raw_dependency_url_not_disclosed(self):
+        r = worker.refusal({'error': 'The update declares new Python dependencies (package @ https://secret.example/token); run `hermes plugins update honcho` in a terminal to review them.'})
+        self.assertEqual(r['status'], 'review')
+        self.assertNotIn('secret', r['reason'])
+        self.assertTrue(r['no_change'])
+
+    def test_unknown_error_is_uncertain_and_redacted(self):
+        r = worker.refusal({'error': 'failure with password=secret-value'})
+        self.assertEqual(r['status'], 'deferred')
+        self.assertFalse(r['no_change']); self.assertNotIn('secret', r['reason'])
+
+    def test_interactive_review_uses_upstream_consent_not_force(self):
+        calls = []
+        def update_one(name, target, console, *, interactive, force, unattended):
+            calls.append((name, target, interactive, force, unattended))
+            self.record['revision'] = NEW
+            self.record['catalog'].update(sha=NEW, pin=NEW); self.save()
+            return True
+        self.upd.update_one = update_one
+        pc = types.ModuleType('hermes_cli.plugins_cmd'); pc._console = lambda: object()
+        pc.PluginScanBlocked = type('PluginScanBlocked', (Exception,), {})
+        pc.PluginOperationError = type('PluginOperationError', (Exception,), {})
+        catalog = types.ModuleType('hermes_cli.plugins_cmd_catalog'); catalog.RepinConsentRequired = type('RepinConsentRequired', (Exception,), {})
+        activation = types.ModuleType('hermes_cli.plugins_activation')
+        activation.activate_plugin_now = lambda name, *, in_process: {'gateway_reloaded': True, 'activation': {'name': name}}
+        with patch.dict(sys.modules, {'hermes_cli.plugins_cmd': pc, 'hermes_cli.plugins_cmd_catalog': catalog, 'hermes_cli.plugins_activation': activation}), patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=True):
+            result = worker.maintain(self.home, 'default', True, review=True)
+        self.assertEqual(result['status'], 'updated'); self.assertTrue(result['changed'])
+        self.assertEqual(calls, [('honcho', self.target, True, False, True)])
+
+    def test_review_without_terminal_refuses(self):
+        with patch.object(sys.stdin, 'isatty', return_value=False):
+            r = worker.maintain(self.home, 'default', True, review=True)
+        self.assertEqual(r['status'], 'deferred'); self.assertTrue(r['no_change'])
+        self.assertEqual(self.record['revision'], OLD)
+        self.assertFalse(self.calls)
+
+    def test_effective_disabled_override(self):
+        migration = types.ModuleType('hermes_cli.memory_provider_migration')
+        migration._plugin_choice = lambda home: types.SimpleNamespace(selected='honcho', disabled={'honcho'})
+        with patch.dict(sys.modules, {'hermes_cli.memory_provider_migration': migration}):
+            r = worker.maintain(self.home, 'default', True)
+        self.assertEqual(r['status'], 'preserved'); self.assertFalse(self.calls)
+
+    def test_missing_without_orphaned_provenance_requires_review(self):
+        self.target.rmdir(); self.metadata.unlink()
+        migration = types.ModuleType('hermes_cli.memory_provider_migration')
+        migration._plugin_choice = lambda home: types.SimpleNamespace(selected='honcho', disabled=set())
+        migration.provider_present = lambda name, home: False
+        with patch.dict(sys.modules, {'hermes_cli.memory_provider_migration': migration}):
+            self.assertEqual(worker.maintain(self.home, 'default', False)['status'], 'available')
+            r = worker.maintain(self.home, 'default', True)
+            self.assertEqual(r['status'], 'review'); self.assertTrue(r['no_change'])
+        self.assertFalse(self.calls)
+
+    def test_bundled_or_alternate_provider_not_adopted(self):
+        self.target.rmdir(); self.metadata.unlink()
+        migration = types.ModuleType('hermes_cli.memory_provider_migration')
+        migration._plugin_choice = lambda home: types.SimpleNamespace(selected='honcho', disabled=set())
+        migration.provider_present = lambda name, home: True
+        with patch.dict(sys.modules, {'hermes_cli.memory_provider_migration': migration}):
+            self.assertEqual(worker.maintain(self.home, 'default', True)['status'], 'preserved')
+        self.assertFalse(self.calls)
+
+    def test_missing_install_uses_upstream_transaction_with_explicit_approval(self):
+        self.target.rmdir(); self.metadata.unlink()
+        migration = types.ModuleType('hermes_cli.memory_provider_migration')
+        migration._plugin_choice = lambda home: types.SimpleNamespace(selected='honcho', disabled=set())
+        migration.provider_present = lambda name, home: self.target.is_dir()
+        migration.migrate_home = lambda home, *, install, wait: 'honcho' if install('honcho')['ok'] else None
+        pc = types.ModuleType('hermes_cli.plugins_cmd')
+        calls = []
+        def install(name, *, force, enable, ref, allow_removed, no_deps, yes_deps):
+            calls.append((name, force, enable, ref, allow_removed, no_deps, yes_deps))
+            self.target.mkdir(); self.record['revision'] = NEW
+            self.record['catalog'].update(sha=NEW, pin=NEW); self.save()
+        pc.cmd_install = install
+        activation = types.ModuleType('hermes_cli.plugins_activation')
+        activation.activate_plugin_now = lambda name, *, in_process: {'gateway_reloaded': True, 'activation': {'name': name}}
+        with patch.dict(sys.modules, {'hermes_cli.memory_provider_migration': migration, 'hermes_cli.plugins_cmd': pc, 'hermes_cli.plugins_activation': activation}), patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=True), patch('builtins.input', return_value='y'):
+            r = worker.maintain(self.home, 'default', True, review=True)
+        self.assertEqual(r['status'], 'updated'); self.assertEqual(calls, [('honcho', False, None, NEW, False, False, False)])
 
     def test_unknown_transaction_signature(self):
         self.upd.dashboard_update_user_plugin = lambda name: None
@@ -227,12 +320,62 @@ class HostTests(unittest.TestCase):
         self.assertEqual(code,3); self.assertEqual(host.read_pending(self.root),{'default'})
         code,_=self.run_maintenance('apply',[response('current'),response('current')])
         self.assertEqual(code,3)
-        self.assertEqual(host.maintain_stack(self.root,'clear-activation'),0)
+        with patch.object(host, 'worker', return_value=response('current')) as probe:
+            self.assertEqual(host.maintain_stack(self.root,'clear-activation'),0)
+        self.assertEqual(probe.call_args.args[4], 'activate')
         self.assertFalse(host.read_pending(self.root))
 
     def test_consent_refusal_does_not_schedule_restart(self):
         code,_=self.run_maintenance('apply',[response('available'),response('deferred',reason='capability review required'),response('current')])
         self.assertEqual(code,2); self.assertFalse(host.read_pending(self.root))
+
+    def test_dependency_review_two_profiles_success(self):
+        available = response('available')
+        review = dict(response('review', reason='new Python dependencies: honcho-ai>=2.5.0,<3'), no_change=True)
+        with patch.object(host, 'review_worker', return_value=response('updated', True)) as review_call:
+            code, calls = self.run_maintenance('apply', [available, review, available, review])
+        self.assertEqual(code, 4); self.assertFalse(host.read_pending(self.root))
+        self.assertEqual([c.args[2] for c in review_call.call_args_list], ['default','assistant'])
+        self.assertEqual([c.args[4] for c in calls], ['check','apply','check','apply'])
+
+    def test_dependency_review_declined_does_not_reconverge(self):
+        review = dict(response('review', reason='dependency review'), no_change=True)
+        decline = dict(response('deferred', reason='declined'), no_change=True)
+        with patch.object(host, 'review_worker', return_value=decline):
+            code, _ = self.run_maintenance('apply', [response('available'), review, response('current')])
+        self.assertEqual(code, 2); self.assertFalse(host.read_pending(self.root))
+
+    def test_review_interruption_retains_journal(self):
+        review = dict(response('review', reason='dependency review'), no_change=True)
+        with patch.object(host, 'review_worker', side_effect=subprocess.TimeoutExpired('docker', 10)):
+            code, _ = self.run_maintenance('apply', [response('available'), review, response('current')])
+        self.assertEqual(code, 3); self.assertEqual(host.read_pending(self.root), {'default'})
+
+    def test_real_review_command_inherits_tty_and_rechecks_pin(self):
+        with patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=True), patch.object(host.subprocess, 'run', return_value=subprocess.CompletedProcess([], 10)) as proc, patch.object(host, 'worker', return_value=response('current')) as check:
+            result = host.review_worker(self.root, self.container, 'assistant', '/opt/data/profiles/assistant', 90)
+        self.assertEqual(result['status'], 'updated'); self.assertTrue(result['changed'])
+        command = proc.call_args.args[0]
+        self.assertEqual(command[:4], ['docker','exec','-it','-u'])
+        self.assertIn('HERMES_HOME=/opt/data/profiles/assistant', command)
+        self.assertIn('-c', command); self.assertNotIn('input', proc.call_args.kwargs)
+        self.assertNotIn('capture_output', proc.call_args.kwargs)
+        self.assertEqual(check.call_args.args[4], 'check')
+
+    def test_no_terminal_refuses_without_starting_docker(self):
+        with patch.object(sys.stdin, 'isatty', return_value=False), patch.object(host.subprocess, 'run') as proc:
+            result = host.review_worker(self.root, self.container, 'default', '/opt/data', 90)
+        self.assertEqual(result['status'], 'deferred'); self.assertTrue(result['no_change']); proc.assert_not_called()
+
+    def test_inventory_all_component_subsets(self):
+        import itertools
+        keys = sorted({row[0] for row in host.PLUGIN_ROLES})
+        for values in itertools.product((False, True), repeat=len(keys)):
+            opts = dict(zip(keys, values))
+            expected = {(name, owner) for option, name, owner in host.PLUGIN_ROLES if opts[option]}
+            self.assertEqual(set(host.selected_plugin_roles(opts)), expected)
+        all_names = {name for name, _ in host.selected_plugin_roles(dict.fromkeys(keys, True))}
+        self.assertTrue({'honcho','dashboard_auth/basic','platforms/matrix','web/searxng','web/latticevale-web-extract','latticevale-kanban-policy'} <= all_names)
 
     def test_activation_failure_retains_journal(self):
         code,_=self.run_maintenance('apply',[response('available'),response('deferred',True),response('current')])
@@ -242,6 +385,12 @@ class HostTests(unittest.TestCase):
         host.safe_stack.return_value=(self.root,{'honcho':False})
         code,calls=self.run_maintenance('apply',[])
         self.assertEqual(code,0);self.assertEqual(calls,[])
+
+    def test_gateway_health_alone_does_not_clear_activation(self):
+        host.write_pending(self.root, {'default','assistant'})
+        with patch.object(host, 'worker', side_effect=[response('deferred'), response('current')]):
+            self.assertEqual(host.maintain_stack(self.root,'clear-activation'),2)
+        self.assertEqual(host.read_pending(self.root), {'assistant'})
 
     def test_runtime_mismatch_does_not_change_plugin_scope(self):
         host.honcho_runtime_observation.return_value='UNVERIFIED - mismatch'
