@@ -14,6 +14,14 @@ force_managed_update="${4:-false}"
 windows_hardware_b64="${5:-}"
 skip_ubuntu_apt_refresh="${6:-false}"
 refresh_prerequisites_only="${7:-false}"
+scoped_search_images="${8:-none}"
+case "$scoped_search_images" in
+  none|VALKEY_IMAGE|SEARXNG_IMAGE|SEARXNG_IMAGE,VALKEY_IMAGE|VALKEY_IMAGE,SEARXNG_IMAGE) ;;
+  *) echo 'Invalid scoped search image selection.' >&2; exit 2 ;;
+esac
+if [[ "$scoped_search_images" != none && ( "$force_managed_update" == true || "$refresh_prerequisites_only" == true ) ]]; then
+  echo 'Conflicting scoped and full managed update controls.' >&2; exit 2
+fi
 [[ "$refresh_prerequisites_only" == true || "$refresh_prerequisites_only" == false ]] || { echo 'Invalid prerequisite-only update flag.' >&2; exit 2; }
 [[ "$refresh_prerequisites_only" != true || "$force_managed_update" != true ]] || { echo 'Conflicting managed update flags.' >&2; exit 2; }
 [[ "$force_managed_update" == true || "$force_managed_update" == false ]] || { echo 'Invalid force-managed-update control flag.' >&2; exit 2; }
@@ -24,10 +32,19 @@ fi
 if [[ -z "$options_b64" ]]; then echo 'Installer options were not supplied.' >&2; exit 2; fi
 [[ "$installer_version" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo 'Installer version identifier is invalid.' >&2; exit 2; }
 
+apt_indexes_refreshed=false
 run_apt_update_with_progress() {
   local label="$1"; shift
   if [[ "$skip_ubuntu_apt_refresh" == true ]]; then
     echo "APT package-index refresh skipped for this run: $label"
+    return 0
+  fi
+  # The callers may add a repository between calls; only reuse the index
+  # for an unchanged source inventory. Never skip a failed refresh.
+  local sources_fingerprint
+  sources_fingerprint="$(find /etc/apt/sources.list /etc/apt/sources.list.d -maxdepth 1 -type f -exec sha256sum {} + 2>/dev/null | sort | sha256sum || true)"
+  if [[ "$apt_indexes_refreshed" == true && -n "$sources_fingerprint" && "$sources_fingerprint" == "${apt_sources_fingerprint:-}" ]]; then
+    echo "APT package indexes already refreshed for unchanged sources: $label"
     return 0
   fi
   echo "Refreshing Ubuntu package indexes: $label"
@@ -46,6 +63,12 @@ run_apt_update_with_progress() {
   wait "$pid" || rc=$?
   # Pad the completion line so carriage-return rendering fully overwrites the longer\n  # activity-indicator text in terminals/log captures instead of leaving a stale suffix.\n  printf '\rAPT index refresh [==========] complete (%s; %ss elapsed)%*s\n' "$label" "$((SECONDS - started))" 32 ''
   cat "$log"
+  if (( rc == 0 )) && ! grep -Eqi 'Failed to fetch|Some index files failed' "$log"; then
+    apt_indexes_refreshed=true
+    apt_sources_fingerprint="$sources_fingerprint"
+  else
+    apt_indexes_refreshed=false
+  fi
   rm -f -- "$log"
   if (( rc != 0 )); then return "$rc"; fi
 }
@@ -578,11 +601,13 @@ fi
 # In an invalid/uncertain old snapshot, defer to the staged controller's final
 # bounded reconciliation rather than calling the old unsafe restoration path.
 if [[ "$repair_run" == true && -f "$stack_dir/resource-burst-controller.py" && -f "$stack_dir/data/latticevale/resource-burst-state.json" ]]; then
-  if runuser -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" DOCKER_HOST=unix:///var/run/docker.sock \
+  if [[ "$(docker inspect -f '{{.State.Running}}' hermes-agent 2>/dev/null || true)" != true ]]; then
+    echo 'Pre-repair resource snapshot exists; live validation deferred while Hermes is stopped/unavailable. Saved allocation and recovery records are preserved for final reconciliation.'
+  elif runuser -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" DOCKER_HOST=unix:///var/run/docker.sock \
     python3 "$stack_dir/resource-burst-controller.py" --help 2>/dev/null | grep -q -- '--prepare-repair'; then
     runuser -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" DOCKER_HOST=unix:///var/run/docker.sock \
       python3 "$stack_dir/resource-burst-controller.py" --prepare-repair --stack "$stack_dir" || \
-      echo 'WARNING: Pre-repair resource snapshot could not be validated/restored; final reconciliation must verify live CPU/RAM.' >&2
+      echo 'WARNING: Saved pre-repair resource snapshot exists but live validation/recovery did not converge (see controller reason above). Final reconciliation will verify CPU/RAM; snapshot existence is not in question.' >&2
   elif runuser -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" DOCKER_HOST=unix:///var/run/docker.sock \
     python3 "$stack_dir/resource-burst-controller.py" --verify --stack "$stack_dir" >/dev/null 2>&1; then
     echo 'Existing pre-hotfix bounded resource leases verified; preserving allocations during upgrade.'
@@ -1099,7 +1124,15 @@ PY_WRITABLE
 
 verify_selected_user_writable
 
-runuser --pty -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" bash "$stack_dir/configure-stack.sh"
+if [[ "$repair_refresh_pending" == true ]]; then
+  # An interrupted explicit/full refresh must finish under its original contract.
+  scoped_search_images=none
+fi
+if [[ "$scoped_search_images" == none ]]; then
+  runuser --pty -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" bash "$stack_dir/configure-stack.sh"
+else
+  runuser --pty -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" LATTICEVALE_SCOPED_SEARCH_IMAGES="$scoped_search_images" bash "$stack_dir/configure-stack.sh"
+fi
 
 # Run the optional controller as the normal WSL user, never as root or inside
 # an application container. When unavailable, the static resource plan survives.

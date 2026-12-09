@@ -5,7 +5,8 @@ The host never imports or runs plugin code as root. The same helper is sent via
 stdin for preflight (before staging) and installed for the uncheckpointed repair
 pass. Use the upstream catalog transaction and unattended consent gate; do not
 turn on global auto-update, auto-approve, install arbitrary plugins or git pull.
-Review-required catalog transactions use upstream interactive consent on the installer PTY.
+Automatic maintenance never prompts. Explicit operator review remains available
+through a separate opt-in command using upstream interactive consent.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 OFFICIAL_HERMES = {"nousresearch/hermes-agent:latest", "docker.io/nousresearch/hermes-agent:latest",
                    "index.docker.io/nousresearch/hermes-agent:latest"}
 RESULT = "LATTICEVALE_PLUGIN_RESULT="
+UPDATE_STATUS = "LATTICEVALE_MANAGED_PLUGIN_UPDATE_STATUS="
 # Ownership inventory: these are the plugin surfaces actually selected/generated
 # by configure-stack.sh. Bundled code is maintained with the Hermes image;
 # generated code is maintained by stage_integrations, not the remote catalog.
@@ -255,12 +257,8 @@ def recover_missing(home, profile, entry):
     if not {"force", "enable", "ref", "allow_removed", "no_deps", "yes_deps"} <= set(inspect.signature(pc.cmd_install).parameters):
         raise Deferred("Hermes has no compatible interactive catalog install")
     print(f"Managed plugin {profile}/honcho: missing official catalog plugin {entry.sha}", flush=True)
-    try:
-        approved = input("Install this selected local Honcho plugin using Hermes' normal review prompts? [y/N]: ").strip().lower() in {"y", "yes"}
-    except EOFError:
-        approved = False
-    if not approved:
-        return {"status": "deferred", "reason": "missing plugin installation declined", "changed": False, "no_change": True}
+    # The explicit review command requests this operation; Hermes itself owns
+    # dependency/capability approval. No additional installer yes/no gate.
 
     def install(name):
         # migrate_home holds the upstream installation lock and rechecks the
@@ -370,6 +368,34 @@ def classify_generation_lease(generation, expected, observed):
     return "stale" if stale else "unknown"
 
 
+def shared_roster_matches(root, profile, pid):
+    # Same durable gateway state, exact PID and heartbeat/birth criteria as
+    # gateway-multiplex-verify.py. The control reply may be profile-scoped.
+    from datetime import datetime, timezone
+    try:
+        state = json.loads((root / "gateway_state.json").read_text(encoding="utf-8"))
+        served = state.get("served_profiles")
+        if (state.get("gateway_state") != "running" or int(state.get("pid")) != pid or
+                not isinstance(served, list) or any(not isinstance(n, str) for n in served) or profile not in served):
+            return False
+        heartbeat = datetime.fromisoformat(state["updated_at"].replace("Z", "+00:00"))
+        if heartbeat.tzinfo is None:
+            return False
+        age = (datetime.now(timezone.utc) - heartbeat).total_seconds()
+        if age < -30:
+            return False
+        if age > 120:
+            raw = (Path("/proc") / str(pid) / "stat").read_text(encoding="ascii")
+            ticks = int(raw[raw.rfind(")") + 1:].split()[19])
+            boot = next(int(x.split()[1]) for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime "))
+            birth = boot + ticks / os.sysconf("SC_CLK_TCK")
+            if birth > heartbeat.timestamp() + 2:
+                return False
+        return slot_matches_pid("default", pid)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, StopIteration, OverflowError, subprocess.SubprocessError):
+        return False
+
+
 def gateway_dependency_generation(home, profile):
     """Prove the serving gateway holds PM's committed dependency generation.
 
@@ -386,10 +412,19 @@ def gateway_dependency_generation(home, profile):
     root = Path("/opt/data")
     serving = home
     identity = identify_gateway(home, timeout=5.0)
-    if identity is None and profile != "default":
+    if profile != "default" and (not isinstance(identity, dict) or identity.get("hermes_home") != str(home)):
+        import hermes_yaml as yaml
+        config = mapping(home / "config.yaml", yaml.safe_load)
+        gateway = config.get("gateway") or {}
+        if not isinstance(gateway, dict):
+            return "unknown", "profile gateway topology unavailable"
+        standalone = gateway.get("standalone")
+        if standalone is True or str(standalone).strip().lower() in ("true", "yes", "on", "1"):
+            return "unknown", "standalone gateway control identity unavailable"
         serving = root
         identity = identify_gateway(root, timeout=5.0)
-        if not isinstance(identity, dict) or profile not in (identity.get("served_profiles") or []):
+        if (not isinstance(identity, dict) or type(identity.get("pid")) is not int or
+                not shared_roster_matches(root, profile, identity["pid"])):
             return "unknown", "profile is not verified in the shared gateway roster"
     if not isinstance(identity, dict) or identity.get("hermes_home") != str(serving):
         return "unknown", "serving gateway control identity unavailable"
@@ -423,7 +458,7 @@ def gateway_dependency_generation(home, profile):
                 observed.add(Path(value).parent)
         again = identify_gateway(serving, timeout=5.0)
         if (not isinstance(again, dict) or any(again.get(k) != identity.get(k) for k in ("pid", "start_time", "hermes_home")) or
-                (serving != home and profile not in (again.get("served_profiles") or []))):
+                (serving != home and not shared_roster_matches(root, profile, pid))):
             return "unknown", "serving gateway identity changed during verification"
         if not slot_matches_pid(slot, pid) or committed_venv(Path("/opt/hermes")) != selected:
             return "unknown", "supervised slot or committed generation changed during verification"
@@ -631,7 +666,14 @@ def honcho_runtime_observation(stack):
             ids.append(c["Image"])
         if any(i != tag for i in ids):
             return "UNVERIFIED - local tag and running image IDs differ; no automatic replacement from this observation alone; see scoped build receipt check"
-        return "CURRENT - running image IDs match local tag (source/build provenance not asserted)"
+        if os.geteuid() != 0:
+            helper = stack / "managed-upstreams.py"
+            if helper.is_file() and not helper.is_symlink():
+                p = subprocess.run([sys.executable, "-B", str(helper), "honcho-runtime", "--stack", str(stack)], cwd=stack,
+                                   capture_output=True, text=True, timeout=110, check=False)
+                if p.returncode == 0 and any(line == "Managed Honcho runtime: running Honcho image IDs match local tag and managed build receipt" for line in p.stdout.splitlines()):
+                    return "CURRENT - running image IDs match local tag and managed build receipt"
+        return "CURRENT - running image IDs match local tag (source/build provenance not asserted by this probe)"
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         return "UNVERIFIED - effective image or container ownership could not be established"
 
@@ -734,7 +776,15 @@ def write_pending(stack, pending, restarts=None):
         Path(tmp).unlink(missing_ok=True)
 
 
-def maintain_stack(stack, mode):
+def plugin_update_verdict(available, unknown):
+    """Match linux/check-managed-updates.py: confirmed work wins over unknowns.
+
+    This is a separate scope, never a request for a package/image refresh.
+    """
+    return "available" if available else ("unknown" if unknown else "none")
+
+
+def maintain_stack(stack, mode, *, review_required=False):
     stack, opts = safe_stack(stack)
     if mode in {"clear-activation", "probe-activation"}:
         # The shell already verified the gateway lifecycle, but a healthy gateway
@@ -787,6 +837,8 @@ def maintain_stack(stack, mode):
             print(f"Managed plugin inventory {name}: {owner} (not a separate catalog update)", flush=True)
     if opts.get("honcho") is not True:
         print("Managed plugin maintenance: no independently maintained selected catalog plugin")
+        if mode == "check":
+            print(UPDATE_STATUS + "none", flush=True)
         return 3 if mode == "apply" and read_pending(stack) else 0
     runtime_observation = honcho_runtime_observation(stack)
     print("Managed Honcho runtime: " + runtime_observation, flush=True)
@@ -794,6 +846,10 @@ def maintain_stack(stack, mode):
     cid = container(stack)
     pending = read_pending(stack) if mode == "apply" else set()
     deferred = runtime_observation.startswith("UNVERIFIED")
+    # Image provenance is an independent runtime observation, not a catalog
+    # availability verdict. An unknown profile does not block known updates.
+    available = False
+    unknown = False
     changed = False
     deadline = time.monotonic() + (240 if mode == "check" else 1200)
     for name, home in names:
@@ -804,6 +860,8 @@ def maintain_stack(stack, mode):
             if remaining < 10:
                 raise ValueError("plugin maintenance time budget exhausted")
             r = worker(stack, cid, name, home, "check", min(remaining, 45))
+            available |= r["status"] == "available"
+            unknown |= r["status"] in {"deferred", "review"}
             if mode == "apply" and r["status"] == "available":
                 remaining = int(deadline-time.monotonic())-15
                 if remaining < 10 or container(stack) != cid:
@@ -815,12 +873,17 @@ def maintain_stack(stack, mode):
                 write_pending(stack, pending)
                 r = worker(stack, cid, name, home, "apply", min(remaining, 240))
                 if r["status"] == "review":
-                    print(f"Managed plugin {name}/honcho: REVIEW - {r['reason']}", flush=True)
-                    remaining = int(deadline-time.monotonic())-65
-                    if remaining >= 15 and container(stack) == cid:
-                        r = review_worker(stack, cid, name, home, min(remaining, 300))
+                    if review_required:
+                        # Explicitly invoked operator review only. Normal repair
+                        # and forced refresh never enter the interactive lane.
+                        print(f"Managed plugin {name}/honcho: REVIEW - {r['reason']}", flush=True)
+                        remaining = int(deadline-time.monotonic())-65
+                        if remaining >= 15 and container(stack) == cid:
+                            r = review_worker(stack, cid, name, home, min(remaining, 300))
+                        else:
+                            r = {"status": "deferred", "reason": "review time budget exhausted or container changed", "changed": False, "no_change": True}
                     else:
-                        r = {"status": "deferred", "reason": "review time budget exhausted or container changed", "changed": False, "no_change": True}
+                        r = {**r, "status": "deferred", "reason": r["reason"] + "; upstream review required; automatic maintenance did not grant consent"}
                 if not already_pending and not r.get("activation_pending") and (r["status"] in {"updated", "current", "preserved"} or
                         (r["status"] == "deferred" and not r["changed"] and (r.get("no_change") is True or r["reason"] in
                          {"capability review required", "security scan blocked or requires review", "user hold preserved"}))):
@@ -832,6 +895,9 @@ def maintain_stack(stack, mode):
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             print(f"Managed plugin {name}/honcho: UNVERIFIED - probe unavailable or ownership changed", flush=True)
             deferred = True
+            unknown = True
+    if mode == "check":
+        print(UPDATE_STATUS + plugin_update_verdict(available, unknown), flush=True)
     if pending:
         print("Managed plugin activation: pending or interrupted; verify committed dependency generation and provider readiness before clearing journal", flush=True)
         return 3
@@ -844,14 +910,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("check", "apply", "clear-activation", "probe-activation"))
     parser.add_argument("--stack", required=True)
+    parser.add_argument("--review-required", action="store_true",
+                        help="explicit operator review of updates refused by upstream; never used by automatic repair")
     args = parser.parse_args()
+    if args.review_required and args.mode != "apply":
+        parser.error("--review-required requires apply mode")
     if args.mode != "check" and os.geteuid() == 0:
         print("Managed plugin maintenance: UNVERIFIED - apply must run as stack owner")
         return 2
     try:
-        return maintain_stack(Path(args.stack), args.mode)
+        return maintain_stack(Path(args.stack), args.mode, review_required=args.review_required)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         print("Managed plugin maintenance: UNVERIFIED - stack, roster or running Hermes unavailable; normal repair can retry")
+        if args.mode == "check":
+            print(UPDATE_STATUS + "unknown", flush=True)
         return 2
 
 

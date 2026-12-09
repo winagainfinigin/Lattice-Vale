@@ -3103,6 +3103,8 @@ run_uncheckpointed_repair_step() {
   local stage="$1" description="$2" action="$3"
   repair_maintenance_enabled || return 0
   CURRENT_STAGE="$stage"
+  CURRENT_OPERATION="$action"
+  OPERATION_STARTED=$SECONDS
   echo
   echo "==> $description"
   state_mark "$stage" running
@@ -3127,6 +3129,17 @@ print(hashlib.sha256(payload).hexdigest())
 PY_OPTIONS_HASH
 )"
 CURRENT_STAGE="startup"
+CURRENT_OPERATION="startup"
+OPERATION_STARTED=$SECONDS
+
+record_operation() {
+  local next="$1"
+  printf 'Installer operation: %s / %s (previous phase elapsed %ss)\n' "$CURRENT_STAGE" "$next" "$((SECONDS-OPERATION_STARTED))"
+  # Log only installer-authored phase labels, never BASH_COMMAND or shell tracing.
+  state_mark "$CURRENT_STAGE" running "operation=$next; previous=$CURRENT_OPERATION; elapsed=$((SECONDS-OPERATION_STARTED))s"
+  CURRENT_OPERATION="$next"
+  OPERATION_STARTED=$SECONDS
+}
 
 # Explicit per-stage migration epochs let future releases rerun only the stage whose
 # behavior truly changed instead of invalidating the whole installation.
@@ -3223,7 +3236,8 @@ d.setdefault('schema',1); d.setdefault('stages',{}); d.setdefault('history',[]);
 e=d['stages'].setdefault(stage,{})
 e['status']=status; e['updatedAt']=now; e['optionsHash']=h; e['revision']=int(revision)
 if detail: e['detail']=detail[:500]
-if status=='running': e['startedAt']=now
+elif status in ('done','running'): e.pop('detail',None)
+if status=='running' and not detail.startswith('operation='): e['startedAt']=now
 if status=='done': e['completedAt']=now
 if status=='broken': d['status']='failed'; d['lastErrorStage']=stage; d['lastError']=detail[:500]
 d['history']=(d['history']+[{'at':now,'stage':stage,'status':status,'revision':int(revision)}])[-100:]
@@ -3300,13 +3314,14 @@ PY_STATE_FINISH
 }
 
 on_error() {
-  local rc=$? line="${BASH_LINENO[0]:-${LINENO}}"
+  local rc="$1" line="$2" fn="$3"
   trap - ERR
-  state_mark "$CURRENT_STAGE" broken "command failed near line $line (exit $rc)" || true
-  echo "Configuration failed during stage '$CURRENT_STAGE' near line $line (exit $rc). Rerun the installer and choose Resume / repair." >&2
+  local detail="operation=${CURRENT_OPERATION:-unknown}; function=$fn; configure-stack.sh:$line; exit=$rc; elapsed=$((SECONDS-${OPERATION_STARTED:-SECONDS}))s"
+  state_mark "$CURRENT_STAGE" broken "$detail" || true
+  echo "Configuration failed during stage '$CURRENT_STAGE': $detail. Rerun the installer and choose Resume / repair." >&2
   exit "$rc"
 }
-trap on_error ERR
+trap 'on_error "$?" "$LINENO" "${FUNCNAME[0]:-main}"' ERR
 
 on_interrupt() {
   trap - INT TERM ERR
@@ -3319,6 +3334,8 @@ trap on_interrupt INT TERM
 run_stage() {
   local stage="$1" description="$2" verifier="$3" action="$4"
   CURRENT_STAGE="$stage"
+  CURRENT_OPERATION="$action"
+  OPERATION_STARTED=$SECONDS
   RUN_STAGE_MIGRATION_REQUIRED=false
 
   # Pre-stage verification is speculative: failure means the stage should run, not
@@ -3353,6 +3370,7 @@ run_stage() {
   echo "==> $description"
   state_mark "$stage" running
   "$action"
+  CURRENT_OPERATION="$verifier"
   if ! "$verifier"; then
     state_mark "$stage" broken 'post-stage verification failed'
     echo "Stage '$stage' finished commands but failed its live verification." >&2
@@ -5520,6 +5538,10 @@ if repair_maintenance_enabled && ! repair_package_refresh_pending && [[ "${RUN_S
     verify_infrastructure || { echo 'Infrastructure changed state after local recovery; refusing to report the stage healthy.' >&2; return 1; }
     return 0
   fi
+  if [[ "${LATTICEVALE_SCOPED_SEARCH_IMAGES:-none}" != none ]]; then
+    echo 'Scoped search-image repair: local infrastructure readiness did not converge. Refusing to broaden this confirmed update into unrelated pulls/builds; normal repair can retry preserved state.' >&2
+    return 1
+  fi
   echo 'Existing Docker/service infrastructure did not become healthy; continuing with bounded pull/build repair for the selected components.'
 fi
 
@@ -7220,6 +7242,20 @@ fi
 return 0
 }
 
+ensure_hermes_cli_started() {
+  if [[ "$(docker inspect -f '{{.State.Running}}' hermes-agent 2>/dev/null || true)" != true ]]; then
+    echo 'Starting required Hermes container from its existing local image before profile/runtime operations.'
+    timeout --foreground --kill-after=10s 180s docker compose up -d --pull never --no-build hermes || return 1
+  fi
+  local deadline=$((SECONDS+180))
+  while (( SECONDS < deadline )); do
+    if timeout --foreground --kill-after=3s 10s docker exec -u hermes hermes-agent hermes --version >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  echo 'Hermes CLI did not become ready within its bounded startup window.' >&2
+  return 1
+}
+
 stage_reconcile() {
 # Start/reconcile the complete selected stack after all Hermes profile and integration config is written.
 # Matrix-backed Hermes gateways are sensitive to a Docker DNS/Synapse startup race.
@@ -7227,16 +7263,19 @@ stage_reconcile() {
 # synapse:8008 endpoint is reachable from inside hermes-agent before recycling the
 # default gateway. This applies equally to fresh install and repair/update runs.
 if [[ "$(opt_bool matrix)" == true ]]; then
+  record_operation matrix-readiness
   ensure_matrix_online 60
 fi
+record_operation compose-up
 timeout --foreground --kill-after=10s 180s docker compose up -d --pull never --no-build --remove-orphans
 # Compose considers a container 'Running' before its healthcheck becomes healthy. Hotfix 1
 # could therefore finish Matrix reconciliation quickly and immediately fail verify_reconcile
 # while managed Ollama was still in its normal startup period. Wait for the selected managed
 # Ollama healthcheck here so repair/fresh install only verify after the backend has settled.
+record_operation ollama-health
 wait_managed_ollama_healthy 60
-for _ in $(seq 1 60); do timeout --foreground --kill-after=5s 15s docker exec -u hermes hermes-agent hermes --version >/dev/null 2>&1 && break; sleep 2; done
-timeout --foreground --kill-after=5s 15s docker exec -u hermes hermes-agent hermes --version >/dev/null
+record_operation hermes-cli-readiness
+ensure_hermes_cli_started
 # v14.6.1 hotfix: do not require the gateway-owned API/Dashboard surfaces here.
 # A stopped-stack repair can bring the container/CLI up before the default gateway has
 # completed its lifecycle reconciliation; gating HTTP here aborts before the exact
@@ -7244,6 +7283,7 @@ timeout --foreground --kill-after=5s 15s docker exec -u hermes hermes-agent herm
 # wait_hermes_gateway_surfaces barrier after the final gateway mutation is authoritative.
 
 # Recheck selected service health after final reconciliation.
+record_operation matrix-gateway-and-room
 if [[ "$(opt_bool matrix)" == true ]]; then
   wait_matrix_backend_from_hermes 60
   if wait_matrix_adapter_runtime_configure default data/hermes/gateway_state.json matrix 3; then
@@ -7295,12 +7335,23 @@ if [[ "$(opt_bool matrix)" == true ]]; then
     [[ "$reconcile_encryption_algorithm" == 'm.megolm.v1.aes-sha2' ]] || { echo 'Matrix room is no longer verified as end-to-end encrypted.' >&2; return 1; }
   fi
 fi
-[[ "$(opt_bool searxng)" == true ]] && wait_http SearXNG http://127.0.0.1:${SEARXNG_HOST_PORT}/ 60
-[[ "$(opt_bool qmd)" == true ]] && wait_qmd_health 90
-[[ "$(opt_bool honcho)" == true ]] && wait_http Honcho http://127.0.0.1:${HONCHO_HOST_PORT}/health 90
+record_operation selected-service-health
+if [[ "$(opt_bool searxng)" == true ]]; then
+  record_operation searxng-health
+  wait_http SearXNG http://127.0.0.1:${SEARXNG_HOST_PORT}/ 60 || return 1
+fi
+if [[ "$(opt_bool qmd)" == true ]]; then
+  record_operation qmd-health
+  wait_qmd_health 90 || return 1
+fi
+if [[ "$(opt_bool honcho)" == true ]]; then
+  record_operation honcho-health
+  wait_http Honcho http://127.0.0.1:${HONCHO_HOST_PORT}/health 90 || return 1
+fi
 # The default gateway restart above also restarts the gateway-owned API/Dashboard server.
 # Hotfix 2 waited for these surfaces before that restart, then verified them immediately
 # afterward. Put the readiness barrier after the final lifecycle mutation instead.
+record_operation gateway-api-dashboard-readiness
 wait_hermes_gateway_surfaces 'reconcile gateway restart' 60
 if [[ "$(opt_bool matrix)" == true ]]; then
   wait_matrix_backend_from_hermes 60
@@ -7309,6 +7360,7 @@ fi
 # standalone=true value that existed before provisioning is deliberately untouched;
 # Hermes migration respects that user choice. The profile ownership list bounds the
 # restoration to profiles LatticeVale manages.
+record_operation gateway-topology
 if [[ -s .installer-managed-profiles ]]; then
   if [[ -s .installer-temporary-standalone-profiles.json ]]; then
     python3 - data/hermes .installer-managed-profiles .installer-temporary-standalone-profiles.json <<'PY_RESTORE_TEMP_GATEWAYS'
@@ -7407,6 +7459,7 @@ fi
 # Observe the boundary immediately before resource reconciliation. The earlier
 # readiness barrier already succeeded, but topology changes can have occurred.
 # This is evidence only: never bypass a later readiness gate or infer causation.
+record_operation resource-reconciliation
 local api_before_resource=unavailable
 if hermes_api_health_ok; then api_before_resource=verified; fi
 # Compose can leave a previously-running container at its old HostConfig
@@ -7426,6 +7479,7 @@ verify_live_resource_policy_limits || {
 # A resource/Compose reconciliation can interrupt gateway responsiveness after
 # the earlier readiness barrier. Recheck the *actual* Hermes API after the last
 # mutation; do not treat an s6 PID, Matrix connectivity, or generic 2xx as proof.
+record_operation final-gateway-readiness
 if ! wait_hermes_gateway_surfaces 'post-resource reconciliation' 15 true; then
   echo "Hermes API diagnostics: host readiness immediately before resource reconciliation=${api_before_resource:-unknown}; final combined readiness failed (not proof of resource causation)." >&2
   if hermes_api_health_ok; then
@@ -7864,10 +7918,30 @@ fi
 run_stage prepare_config 'Prepare installer-owned configuration' verify_prepare_config stage_prepare_config
 run_uncheckpointed_repair_step repair_runtime_policy 'Reconcile adaptive runtime/RAM policy' repair_runtime_policy_reconcile
 run_uncheckpointed_repair_step repair_storage_maintenance 'Repair age/storage drift and reclaim LatticeVale-owned disposable cache' repair_storage_maintenance
+if [[ "${LATTICEVALE_SCOPED_SEARCH_IMAGES:-none}" != none ]]; then
+  CURRENT_STAGE=repair_search_images
+  record_operation scoped-search-image-pull
+  python3 -B ./managed-upstreams.py search-images --stack . --keys "$LATTICEVALE_SCOPED_SEARCH_IMAGES" --phase pull
+fi
 run_stage infrastructure 'Start and verify selected supporting infrastructure' verify_infrastructure stage_infrastructure
+if [[ "${LATTICEVALE_SCOPED_SEARCH_IMAGES:-none}" != none ]]; then
+  CURRENT_STAGE=repair_search_images
+  record_operation scoped-search-image-replacement
+  python3 -B ./managed-upstreams.py search-images --stack . --keys "$LATTICEVALE_SCOPED_SEARCH_IMAGES" --phase reconcile
+  # The ordinary resource reconciliation is authoritative after any container replacement.
+  state_mark reconcile pending 'scoped image maintenance requires final health and resource verification'
+  if [[ "$(opt_bool searxng)" == true ]]; then
+    wait_http SearXNG "http://127.0.0.1:${SEARXNG_HOST_PORT}/" 60
+  fi
+  state_mark repair_search_images done
+fi
 run_uncheckpointed_repair_step repair_database_maintenance 'Maintain aged installer-managed databases safely' repair_database_maintenance
 run_stage matrix_bootstrap 'Bootstrap and verify Matrix identity/room' verify_matrix stage_matrix_bootstrap
 run_stage provider_setup 'Configure and verify default Hermes provider/model' verify_provider stage_provider_setup
+# A healthy configuration checkpoint is not proof that a stopped container is running.
+CURRENT_STAGE=profiles
+CURRENT_OPERATION=required-hermes-cli-startup
+if repair_maintenance_enabled; then ensure_hermes_cli_started; fi
 run_stage profiles 'Create/repair and verify Hermes profiles' verify_profiles stage_profiles
 complete_repair_package_refresh
 run_stage matrix_profiles 'Provision and verify profile-specific Matrix identities/rooms' verify_matrix_profiles stage_matrix_profiles
@@ -7912,5 +7986,9 @@ fi
 state_finish
 
 echo
-echo 'Recovery-aware configuration complete.'
+if [[ -e data/latticevale/managed-plugin-activation-pending.json ]]; then
+  echo 'Recovery-aware configuration completed with managed-plugin activation verification pending; journal preserved.'
+else
+  echo 'Recovery-aware configuration complete.'
+fi
 echo 'Run ./manage.sh audit for the state-aware verification report.'

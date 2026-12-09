@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import shutil
 import sys
 import urllib.request
@@ -34,6 +35,7 @@ except Exception:
 
 STATES = {"NOT_INSTALLED", "PARTIAL", "CONFIGURED", "STOPPED", "STARTING", "RUNNING", "BROKEN", "OUTDATED", "DISABLED", "UNKNOWN"}
 STARTUP_GRACE_SECONDS = 300
+AUDIT_TIMINGS = False
 
 # The installer manages the rootful Engine in this distro. Auditing must never follow a
 # caller's remote Docker context and report/mutate state from a different daemon.
@@ -43,12 +45,28 @@ os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
 
 
 def run(cmd: list[str], cwd: Path | None = None, timeout: int = 8) -> tuple[int, str]:
+    started = time.monotonic()
+    rc = 127
+    label = Path(cmd[0]).name
+    if label == 'docker' and len(cmd) > 1 and cmd[1] in ('compose', 'exec', 'inspect', 'ps', 'info'):
+        label += ' ' + cmd[1]
+    if label.startswith('python') and len(cmd) > 1 and Path(cmd[1]).name == 'resource-burst-controller.py':
+        label = 'resource snapshot verifier'
+    if AUDIT_TIMINGS:
+        print(f'Audit probe starting: {label} (limit {timeout}s)', file=sys.stderr, flush=True)
     try:
         p = subprocess.run(cmd, cwd=str(cwd) if cwd else None, text=True, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, timeout=timeout, check=False)
-        return p.returncode, p.stdout.strip()
+        rc = p.returncode
+        return rc, p.stdout.strip()
+    except subprocess.TimeoutExpired:
+        rc = 124
+        return rc, ""
     except Exception:
-        return 127, ""
+        return rc, ""
+    finally:
+        if AUDIT_TIMINGS or rc == 124:
+            print(f'Audit probe finished: {label} exit={rc} elapsed={time.monotonic()-started:.2f}s', file=sys.stderr, flush=True)
 
 
 def read_json(path: Path, default: Any) -> Any:
@@ -592,6 +610,7 @@ def classify_runtime(enabled: bool, configured: bool, running: bool, state: dict
 
 
 def main() -> int:
+    global AUDIT_TIMINGS
     ap = argparse.ArgumentParser()
     ap.add_argument("--stack", default=".")
     ap.add_argument("--compat", default="", help="Optional bundled compatibility.conf used for read-only migration diagnostics")
@@ -599,7 +618,9 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--offline", action="store_true", help="Do not query Docker or HTTP endpoints")
     ap.add_argument("--strict", action="store_true", help="Exit nonzero if selected components are broken/partial")
+    ap.add_argument("--timings", action="store_true", help="Print bounded probe timing/status to stderr without command arguments or credentials")
     args = ap.parse_args()
+    AUDIT_TIMINGS = args.timings
 
     root = Path(args.stack).expanduser().resolve()
     compat_path = Path(args.compat).expanduser().resolve() if args.compat else (root / "compatibility.conf")
@@ -1174,6 +1195,7 @@ def main() -> int:
     # predate these options remain valid until the user explicitly opts in. Verify the
     # generated overlay/acceleration handoff without exposing secrets.
     policy_issues: list[str] = []
+    policy_notes: list[str] = []
     limits_selected = bool(opts.get("containerResourceLimits", False))
     overlay_path = root / "compose.latticevale.yaml"
     compose_selector = env_value(root / ".env", "COMPOSE_FILE")
@@ -1253,11 +1275,15 @@ def main() -> int:
                         # ID/limit snapshot; user Compose overlays retain priority.
                         burst_valid = False
                         burst_path = root / 'resource-burst-controller.py'
-                        if burst_path.is_file() and not (root / 'compose.override.yaml').exists():
+                        # The controller itself rejects resource-affecting overrides.
+                        # Do not bypass its validated image-only override allowance.
+                        if burst_path.is_file():
                             burst_rc, _burst_msg = run(
                                 [sys.executable, str(burst_path), '--verify', '--stack', str(root)],
                                 cwd=root, timeout=22)
                             burst_valid = (burst_rc == 0)
+                        limit_observations = []
+                        stopped_limit_services = []
                         for service_name, container_name in live_limit_pairs:
                             expected_bytes, expected_nano = effective_limits.get(service_name, (0, 0))
                             expected_bytes = int(expected_bytes or 0)
@@ -1273,14 +1299,37 @@ def main() -> int:
                                 continue
                             actual_bytes = int(live_state.get("memoryLimitBytes") or 0)
                             actual_nano = int(live_state.get("cpuLimitNanoCpus") or 0)
+                            if not live_state.get("running"):
+                                stopped_limit_services.append(service_name)
+                                continue
                             if actual_bytes != expected_bytes and not burst_valid:
-                                policy_issues.append(
-                                    f"{container_name} live memory ceiling is {actual_bytes} bytes but effective Compose requires {expected_bytes} bytes; Resume / repair must reconcile Compose"
+                                limit_observations.append(
+                                    f"{container_name} live memory ceiling is {actual_bytes} bytes but effective Compose requires {expected_bytes} bytes"
                                 )
                             if actual_nano != expected_nano and not burst_valid:
-                                policy_issues.append(
-                                    f"{container_name} live CPU ceiling is {actual_nano} NanoCPUs but effective Compose requires {expected_nano} NanoCPUs; Resume / repair must reconcile Compose"
+                                limit_observations.append(
+                                    f"{container_name} live CPU ceiling is {actual_nano} NanoCPUs but effective Compose requires {expected_nano} NanoCPUs"
                                 )
+                        if stopped_limit_services:
+                            policy_notes.append("live resource snapshot validation deferred for stopped services: " + ", ".join(stopped_limit_services))
+                        if limit_observations and not burst_valid and not stopped_limit_services and burst_path.is_file():
+                            # A controller tick can race the first audit. Recheck the complete
+                            # live snapshot rather than accepting stale per-container observations.
+                            burst_rc, _ = run([sys.executable, str(burst_path), '--verify', '--stack', str(root)], cwd=root, timeout=22)
+                            burst_valid = burst_rc == 0
+                        if burst_valid:
+                            policy_notes.append("complete bounded resource snapshot verified; dynamic leases preserved")
+                        elif limit_observations:
+                            saved = read_json(root / 'data/latticevale/resource-burst-state.json', None)
+                            if not isinstance(saved, dict):
+                                evidence = "saved snapshot missing or unreadable"
+                            elif saved.get('pending') is not None:
+                                evidence = "saved controller transaction pending"
+                            elif saved.get('policyFingerprint') != values.get('POLICY_FINGERPRINT'):
+                                evidence = "saved snapshot policy fingerprint differs"
+                            else:
+                                evidence = "saved snapshot exists but full live identity/limit proof unavailable"
+                            policy_issues.append(evidence + "; dynamic allocation vs actual drift not established; Resume / repair must verify live limits. Observations: " + "; ".join(limit_observations))
             except Exception:
                 policy_issues.append("adaptive resource fingerprint is unreadable")
 
@@ -1395,7 +1444,7 @@ def main() -> int:
                 )
 
     if policy_issues:
-        c["runtimePolicy"] = {"status": "PARTIAL", "detail": "; ".join(policy_issues)}
+        c["runtimePolicy"] = {"status": "PARTIAL", "detail": "; ".join(policy_issues + policy_notes)}
     else:
         details=[]
         details.append("adaptive CPU/RAM ceilings enabled" if limits_selected else "LatticeVale resource ceilings disabled")
@@ -1417,7 +1466,7 @@ def main() -> int:
             details.append("Ollama backend=native Windows via installer-owned WSL-only relay; native runtime owns GPU/CPU policy")
         if not accel_managed and managed_ollama:
             details.append("legacy acceleration policy preserved")
-        c["runtimePolicy"] = {"status": "CONFIGURED", "detail": "; ".join(details)}
+        c["runtimePolicy"] = {"status": "CONFIGURED", "detail": "; ".join(details + policy_notes)}
 
     required_ollama_models = set()
     if ollama_text_role:
@@ -1785,7 +1834,7 @@ def main() -> int:
             item = c.get(name)
             if item:
                 print(f"{name:<20} {item['status']}")
-                if item.get("status") in {"BROKEN", "PARTIAL", "OUTDATED", "UNKNOWN", "NOT_INSTALLED", "STARTING", "STOPPED"} and item.get("detail"):
+                if (name == "runtimePolicy" or item.get("status") in {"BROKEN", "PARTIAL", "OUTDATED", "UNKNOWN", "NOT_INSTALLED", "STARTING", "STOPPED"}) and item.get("detail"):
                     print(f"  - {item['detail']}")
         for p in report["profiles"]:
             suffix = f" model={p.get('model')}" if p.get("model") else ""

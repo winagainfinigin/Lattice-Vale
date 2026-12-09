@@ -162,11 +162,32 @@ with tempfile.TemporaryDirectory() as tmp:
         with patch.object(mod,'honcho_compose') as compose, patch.object(mod,'honcho_runtime_plan',side_effect=[(10,'ready',plan),(11,'changed',None)]):
             assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==2
             compose.assert_not_called()
-        with patch.object(mod,'honcho_compose') as compose, patch.object(mod,'honcho_runtime_plan',side_effect=[(10,'ready',plan),(10,'ready',plan),(0,'aligned',None)]), patch.object(mod,'run',return_value=subprocess.CompletedProcess([],0,'healthy','')):
-            live.return_value={'honcho-api':('e'*64,target),'honcho-deriver':('f'*64,target)}
+        # Reproduce the real Compose retention: the simulated daemon replaces
+        # an old image only if --force-recreate is present. A no-op must fail.
+        from contextlib import redirect_stdout
+        from io import StringIO
+        def replace_owned(stack, command, seconds):
+            service=command[-1]
+            assert service in ('honcho-api','honcho-deriver')
+            if '--force-recreate' in command:
+                live.return_value={**live.return_value, service: (('1' if service=='honcho-api' else '2')*64,target)}
+        health=subprocess.CompletedProcess([],0,'healthy','')
+        with patch.object(mod,'honcho_compose') as retained, patch.object(mod,'run',return_value=health), redirect_stdout(StringIO()) as report:
+            assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==1
+            assert 'Compose did not replace the stale container with the intended image' in report.getvalue()
+            assert [c.args[1][-1] for c in retained.call_args_list]==['honcho-api']
+        with patch.object(mod,'honcho_compose',side_effect=replace_owned) as compose, patch.object(mod,'run',return_value=health):
             assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==10
             assert [c.args[1][-1] for c in compose.call_args_list]==['honcho-api','honcho-deriver']
-            assert all(c.args[1][:-1]==['up','-d','--pull','never','--no-build','--no-deps'] for c in compose.call_args_list)
+            assert all(c.args[1][:-1]==['up','-d','--pull','never','--no-build','--no-deps','--force-recreate'] for c in compose.call_args_list)
+        # Retry with only the deriver stale: preserve the already-current API.
+        live.return_value={'honcho-api':('1'*64,target),'honcho-deriver':('f'*64,old)}
+        with patch.object(mod,'honcho_compose',side_effect=replace_owned) as compose, patch.object(mod,'run',return_value=health):
+            assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==10
+            assert [c.args[1][-1] for c in compose.call_args_list]==['honcho-deriver']
+        with patch.object(mod,'honcho_compose') as compose:
+            assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==0
+            compose.assert_not_called()
         assert mod.honcho_runtime_plan(root)[0]==0
         source.return_value=None
         assert mod.honcho_runtime_plan(root)[0]==2
@@ -189,3 +210,36 @@ with tempfile.TemporaryDirectory() as tmp:
             write.assert_not_called()
     assert not receipt.exists()
 print("V14.6.2 LATEST-SUPPORTED UPSTREAM FIXTURES: PASS")
+
+# Valkey-only update: the scoped helper must pull only the affected image, and
+# an old owned container must be explicitly recreated, not considered current
+# merely because its tag was already pulled. No fake full refresh.
+from types import SimpleNamespace
+from unittest.mock import patch
+import subprocess
+with tempfile.TemporaryDirectory() as td:
+    root=Path(td); ref='valkey/valkey:8-alpine'; service='searxng-valkey'
+    old={'Id':'1'*64,'Image':'sha256:'+'a'*64,'State':{'Running':True}}
+    new={'Id':'2'*64,'Image':'sha256:'+'b'*64,'State':{'Running':True}}
+    dig='sha256:'+'c'*64; prior='sha256:'+'d'*64
+    args=SimpleNamespace(stack=str(root),keys='VALKEY_IMAGE',phase='pull')
+    registry=subprocess.CompletedProcess([],0,'Digest: '+dig+'\n','')
+    with patch.object(mod,'scoped_search_model',return_value=(service,ref)), patch.object(mod,'scoped_search_container',return_value=old), patch.object(mod,'scoped_search_local_image',side_effect=[(old['Image'],[ref+'@'+prior]),(new['Image'],[ref+'@'+dig])]), patch.object(mod,'run',return_value=registry), patch.object(mod,'honcho_compose') as compose:
+        assert mod.cmd_search_images(args)==0
+        compose.assert_called_once_with(root,['pull',service],3600)
+    with patch.object(mod,'scoped_search_model',return_value=(service,ref)), patch.object(mod,'scoped_search_container',return_value=old), patch.object(mod,'scoped_search_local_image',return_value=(new['Image'],[ref+'@'+dig])), patch.object(mod,'run',return_value=registry), patch.object(mod,'honcho_compose') as compose:
+        assert mod.cmd_search_images(args)==0
+        compose.assert_not_called()
+    args.phase='reconcile'
+    with patch.object(mod,'scoped_search_model',return_value=(service,ref)), patch.object(mod,'scoped_search_container',side_effect=[old,old,new]), patch.object(mod,'scoped_search_local_image',return_value=(new['Image'],[ref+'@'+dig])), patch.object(mod,'honcho_compose') as compose:
+        assert mod.cmd_search_images(args)==0
+        compose.assert_called_once_with(root,['up','-d','--pull','never','--no-build','--no-deps','--force-recreate',service],240)
+    with patch.object(mod,'scoped_search_model',return_value=(service,ref)), patch.object(mod,'scoped_search_container',return_value=old), patch.object(mod,'scoped_search_local_image',return_value=(new['Image'],[ref+'@'+dig])), patch.object(mod,'honcho_compose'):
+        assert mod.cmd_search_images(args)==1, 'retained stale container must fail identity verification'
+    with patch.object(mod,'scoped_search_model',return_value=(service,ref)), patch.object(mod,'scoped_search_container',return_value=new), patch.object(mod,'scoped_search_local_image',return_value=(new['Image'],[ref+'@'+dig])), patch.object(mod,'honcho_compose') as compose:
+        assert mod.cmd_search_images(args)==0
+        compose.assert_not_called()
+    with patch.object(mod,'scoped_search_model',return_value=None), patch.object(mod,'honcho_compose') as compose:
+        assert mod.cmd_search_images(args)==0
+        compose.assert_not_called()
+print('PASS scoped search image pull, restart recovery, stale-only recreation and override preservation')

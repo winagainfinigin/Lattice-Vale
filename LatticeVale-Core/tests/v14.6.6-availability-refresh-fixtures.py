@@ -442,3 +442,19 @@ with tempfile.TemporaryDirectory(prefix='lv-honcho-tags-') as td:
     with patch.object(mod,'command',side_effect=apt_cmd):
         assert mod.latest_apt()==([],['Cannot compare package versions: '+p for p in mod.PACKAGES])
 print('PASS actual Git tag inventory, cross-selector agreement, original traceback, source isolation and update scope')
+
+# Check the real search image drift classifier, including interrupted pull and
+# a same-name foreign container. Never accept name-only ownership.
+with tempfile.TemporaryDirectory() as td:
+    stack=Path(td); service='searxng-valkey'; ref='valkey/valkey:8-alpine'
+    local='sha256:'+'a'*64; old='sha256:'+'b'*64
+    row={'Name':'/hermes-'+service,'Image':old,'Config':{'Image':ref,'Labels':{'com.docker.compose.project':'hermesstack','com.docker.compose.service':service,'com.docker.compose.project.working_dir':str(stack)}}}
+    with patch.object(mod,'command',return_value=process(json.dumps([row]))):
+        assert mod.search_image_drift(stack,service,ref,local)=='stale'
+        assert mod.search_image_drift(stack,service,ref,old)=='current'
+    row['Config']['Labels']['com.docker.compose.project.working_dir']='/other/stack'
+    with patch.object(mod,'command',return_value=process(json.dumps([row]))):
+        assert mod.search_image_drift(stack,service,ref,local)=='unknown'
+assert '$searchKeys.Count -eq $updateRows.Count' in ps
+assert '$scopedSearchImages' in ps
+print('PASS search image identity and positive scoped preflight selection')

@@ -90,7 +90,12 @@ def main()->int:
         print(f"Runtime policy verified: schema={existing['schema']} fingerprint={existing['policyFingerprint']}"); return 0
     # Validate the legacy env-state representation before building the structured canonical document.
     validate_runtime_policy_state(state,compat,opts,hardware,backends)
-    payload=build_runtime_policy_document(state,hardware,backends,compat,opts); atomic_write_json(root/a.output,payload)
+    payload=build_runtime_policy_document(state,hardware,backends,compat,opts)
+    existing=load_json(root/a.output,None)
+    if isinstance(existing,dict) and {k:v for k,v in existing.items() if k!='generatedAt'} == {k:v for k,v in payload.items() if k!='generatedAt'}:
+        validate_runtime_policy_document(existing,state,hardware,backends,compat,opts)
+        print(f"Runtime policy unchanged: schema={existing['schema']} fingerprint={existing['policyFingerprint']}"); return 0
+    atomic_write_json(root/a.output,payload)
     # Self-consistency invariant: the artifact just generated must be accepted by the canonical consumer.
     validate_runtime_policy_document(load_json(root/a.output,None),state,hardware,backends,compat,opts)
     print(f"Runtime policy written: schema={payload['schema']} fingerprint={payload['policyFingerprint']}"); return 0

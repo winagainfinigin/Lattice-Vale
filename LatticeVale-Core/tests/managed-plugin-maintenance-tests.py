@@ -260,7 +260,7 @@ class WorkerTests(unittest.TestCase):
         pc.cmd_install = install
         activation = types.ModuleType('hermes_cli.plugins_activation')
         activation.activate_plugin_now = lambda name, *, in_process: {'gateway_reloaded': True, 'activation': {'name': name}}
-        with patch.dict(sys.modules, {'hermes_cli.memory_provider_migration': migration, 'hermes_cli.plugins_cmd': pc, 'hermes_cli.plugins_activation': activation}), patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=True), patch('builtins.input', return_value='y'):
+        with patch.dict(sys.modules, {'hermes_cli.memory_provider_migration': migration, 'hermes_cli.plugins_cmd': pc, 'hermes_cli.plugins_activation': activation}), patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=True), patch('builtins.input', side_effect=AssertionError('duplicate LatticeVale confirmation')):
             r = worker.maintain(self.home, 'default', True, review=True)
         self.assertEqual(r['status'], 'updated'); self.assertEqual(calls, [('honcho', False, None, NEW, False, False, False)])
 
@@ -296,9 +296,9 @@ class HostTests(unittest.TestCase):
                'honcho_runtime_observation':Mock(return_value='CURRENT - test')}
         self.patcher=patch.multiple(host,**mocks);self.patcher.start();self.addCleanup(self.patcher.stop)
 
-    def run_maintenance(self, mode, results):
+    def run_maintenance(self, mode, results, *, review_required=False):
         with patch.object(host,'worker',side_effect=results) as probe, contextlib.redirect_stdout(io.StringIO()):
-            code=host.maintain_stack(self.root,mode)
+            code=host.maintain_stack(self.root,mode, review_required=review_required)
         return code, probe.call_args_list
 
     def test_two_profiles_and_no_unrelated_update(self):
@@ -329,11 +329,47 @@ class HostTests(unittest.TestCase):
         code,_=self.run_maintenance('apply',[response('available'),response('deferred',reason='capability review required'),response('current')])
         self.assertEqual(code,2); self.assertFalse(host.read_pending(self.root))
 
+    def test_automatic_approval_refusal_never_prompts(self):
+        review = dict(response('review', reason='new Python dependencies: honcho-ai>=2.5.0,<3'), no_change=True)
+        with patch.object(host, 'review_worker') as prompt:
+            code, calls = self.run_maintenance('apply', [response('available'), review, response('available'), response('updated', True)])
+        prompt.assert_not_called()
+        self.assertEqual(code, 5)
+        self.assertFalse(host.read_pending(self.root))
+        self.assertEqual([c.args[4] for c in calls], ['check','apply','check','apply'])
+
+    def test_unknown_profile_does_not_block_confirmed_update(self):
+        with patch.object(host, 'review_worker') as prompt:
+            code, calls = self.run_maintenance('apply', [response('deferred'), response('available'), response('updated', True)])
+        prompt.assert_not_called()
+        self.assertEqual(code, 5)
+        self.assertEqual([(c.args[2], c.args[4]) for c in calls], [('default','check'),('assistant','check'),('assistant','apply')])
+
+    def test_catalog_verdict_matches_package_gate(self):
+        for results, expected in [(['available','deferred'],'available'), (['current','deferred'],'unknown'), (['current','preserved'],'none'), (['available','current'],'available')]:
+            with patch.object(host, 'worker', side_effect=[response(x) for x in results]) as probe, contextlib.redirect_stdout(io.StringIO()) as stream:
+                host.maintain_stack(self.root, 'check')
+            self.assertIn(host.UPDATE_STATUS + expected, stream.getvalue().splitlines())
+            self.assertTrue(all(c.args[4]=='check' for c in probe.call_args_list))
+        host.honcho_runtime_observation.return_value = 'UNVERIFIED - independent runtime mismatch'
+        with patch.object(host, 'worker', return_value=response('current')), contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(host.maintain_stack(self.root, 'check'), 2)
+        self.assertIn(host.UPDATE_STATUS + 'none', stream.getvalue().splitlines())
+
+    def test_automatic_refusal_preserves_preexisting_pending_journal(self):
+        host.write_pending(self.root, {'default'})
+        review = dict(response('review', reason='capability review required'), no_change=True)
+        with patch.object(host, 'review_worker') as prompt:
+            code, _ = self.run_maintenance('apply', [response('available'), review, response('current')])
+        prompt.assert_not_called()
+        self.assertEqual(code, 3)
+        self.assertEqual(host.read_pending(self.root), {'default'})
+
     def test_dependency_review_two_profiles_success(self):
         available = response('available')
         review = dict(response('review', reason='new Python dependencies: honcho-ai>=2.5.0,<3'), no_change=True)
         with patch.object(host, 'review_worker', return_value=response('updated', True)) as review_call:
-            code, calls = self.run_maintenance('apply', [available, review, available, review])
+            code, calls = self.run_maintenance('apply', [available, review, available, review], review_required=True)
         self.assertEqual(code, 4); self.assertFalse(host.read_pending(self.root))
         self.assertEqual([c.args[2] for c in review_call.call_args_list], ['default','assistant'])
         self.assertEqual([c.args[4] for c in calls], ['check','apply','check','apply'])
@@ -342,13 +378,13 @@ class HostTests(unittest.TestCase):
         review = dict(response('review', reason='dependency review'), no_change=True)
         decline = dict(response('deferred', reason='declined'), no_change=True)
         with patch.object(host, 'review_worker', return_value=decline):
-            code, _ = self.run_maintenance('apply', [response('available'), review, response('current')])
+            code, _ = self.run_maintenance('apply', [response('available'), review, response('current')], review_required=True)
         self.assertEqual(code, 2); self.assertFalse(host.read_pending(self.root))
 
     def test_review_interruption_retains_journal(self):
         review = dict(response('review', reason='dependency review'), no_change=True)
         with patch.object(host, 'review_worker', side_effect=subprocess.TimeoutExpired('docker', 10)):
-            code, _ = self.run_maintenance('apply', [response('available'), review, response('current')])
+            code, _ = self.run_maintenance('apply', [response('available'), review, response('current')], review_required=True)
         self.assertEqual(code, 3); self.assertEqual(host.read_pending(self.root), {'default'})
 
     def test_real_review_command_inherits_tty_and_rechecks_pin(self):
@@ -522,6 +558,33 @@ class ActivationRecoveryTests(unittest.TestCase):
     def test_legacy_journal_compatible(self):
         host.activation_path(self.root).write_text(json.dumps({'schema':1,'profiles':['default']}))
         self.assertEqual(host.read_activation_journal(self.root),({'default'},{}))
+
+
+class SharedRosterRegressionTests(unittest.TestCase):
+    def test_authoritative_roster_requires_current_exact_supervisor(self):
+        from datetime import datetime, timezone, timedelta
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = {'gateway_state': 'running', 'pid': 123, 'served_profiles': ['default','assistant'],
+                     'updated_at': datetime.now(timezone.utc).isoformat()}
+            path = root/'gateway_state.json'
+            path.write_text(json.dumps(state))
+            with patch.object(worker, 'slot_matches_pid', return_value=True) as exact:
+                self.assertTrue(worker.shared_roster_matches(root, 'assistant', 123))
+                exact.assert_called_with('default', 123)
+                self.assertFalse(worker.shared_roster_matches(root, 'unserved', 123))
+                self.assertFalse(worker.shared_roster_matches(root, 'assistant', 124))
+                state['served_profiles'] = 'assistant'
+                path.write_text(json.dumps(state))
+                self.assertFalse(worker.shared_roster_matches(root, 'assistant', 123))
+                state['served_profiles'] = ['assistant']
+                state['updated_at'] = (datetime.now(timezone.utc)+timedelta(minutes=2)).isoformat()
+                path.write_text(json.dumps(state))
+                self.assertFalse(worker.shared_roster_matches(root, 'assistant', 123))
+            state['updated_at'] = datetime.now(timezone.utc).isoformat()
+            path.write_text(json.dumps(state))
+            with patch.object(worker, 'slot_matches_pid', return_value=False):
+                self.assertFalse(worker.shared_roster_matches(root, 'assistant', 123))
 
 
 if __name__=='__main__':

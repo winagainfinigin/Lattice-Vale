@@ -13,6 +13,22 @@ $ProgressPreference = 'SilentlyContinue'
 $script:HermesCompatibility = $null
 $script:RequireExplicitQuestionnaireChoices = $false
 $script:RemoteAccessLogPath = ''
+$script:InstallerPhaseLogPath = ''
+try {
+    if ($env:LOCALAPPDATA) {
+        $phaseDir = Join-Path $env:LOCALAPPDATA 'LatticeVale\logs'
+        New-Item -ItemType Directory -Path $phaseDir -Force | Out-Null
+        $script:InstallerPhaseLogPath = Join-Path $phaseDir ("installer-phases-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'),$PID)
+        [IO.File]::WriteAllText($script:InstallerPhaseLogPath, ("Started {0:o}`r`n" -f (Get-Date)))
+        Write-Host "Installer phase log: $script:InstallerPhaseLogPath"
+    }
+} catch { Write-Warning 'Installer phase log could not be created.' }
+
+function Write-InstallerPhaseLog([string]$Message) {
+    if ($script:InstallerPhaseLogPath) {
+        try { Add-Content -LiteralPath $script:InstallerPhaseLogPath -Value ("{0:o} {1}" -f (Get-Date),$Message) -Encoding UTF8 } catch { }
+    }
+}
 
 function Start-LatticeValeRemoteAccessLog {
     try {
@@ -36,6 +52,7 @@ function Write-RemoteAccessLog([string]$Message) {
 }
 
 function Write-Step([string]$Message) {
+    Write-InstallerPhaseLog $Message
     Write-Host "`n==> $Message" -ForegroundColor Cyan
 }
 
@@ -5134,6 +5151,7 @@ function Invoke-LatticeValeWslInteractiveGuarded(
             Start-Sleep -Milliseconds 500
             try { $process.Refresh() } catch { }
         }
+        Write-InstallerPhaseLog ("Linux installer exited {0}; elapsed {1:N1}s" -f $process.ExitCode,([DateTime]::UtcNow - $started).TotalSeconds)
         if ($process.ExitCode -ne 0) {
             throw "wsl.exe failed with exit code $($process.ExitCode). The Linux installer records resumable stage state; rerun and choose Resume / repair after correcting the reported failure."
         }
@@ -9234,6 +9252,7 @@ if ($repairMaintenance) {
     $skipPreInstallBackup = Read-ChoiceExplicit 'Skip the pre-install safety backup for this run?' 'A verified managed-stack backup is normally created before this repair/reconciliation changes installer-managed files. Choose YES only if you accept proceeding without a fresh rollback point. This choice applies to this run only.' 'The verified pre-install safety backup will run.' $false $false
 }
 $refreshPrerequisitesOnly = $false
+$scopedSearchImages = 'none'
 # v14.6.6: Option 1 performs a source-aware update availability check on every
 # ordinary resume. No age-gate or forced blanket refresh is used when all selected
 # managed components are current. A failed remote check is reported as unverified,
@@ -9256,7 +9275,19 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
     foreach ($line in @(([string]$updateCheck.StdOut) -split "`n")) {
         if ($line -match '^(UPDATE:|UNVERIFIED:)') { Write-Info $line.Trim() }
     }
-    if ($updateVerdict -eq 'available' -and $updateScope -eq 'prerequisites') {
+    # A narrow, positively identified search-image-only update must not arm
+    # the global package/source refresh. The Linux helper revalidates ownership.
+    $updateRows = @(([string]$updateCheck.StdOut -split "`n") | Where-Object { $_ -match '^UPDATE:' })
+    $searchKeys = @()
+    foreach ($row in $updateRows) {
+        if ($row.Trim() -match '^UPDATE: (?:Newer managed Docker image digest|Managed Docker image not installed|Managed search container image differs from local tag): (VALKEY_IMAGE|SEARXNG_IMAGE)$') {
+            $searchKeys += $Matches[1]
+        }
+    }
+    if ($updateVerdict -eq 'available' -and $updateRows.Count -gt 0 -and $searchKeys.Count -eq $updateRows.Count) {
+        $scopedSearchImages = (@($searchKeys | Sort-Object -Unique) -join ',')
+        Write-Info "Only managed search image changes detected: $scopedSearchImages. Updating these services independently; no unrelated package/source refresh requested."
+    } elseif ($updateVerdict -eq 'available' -and $updateScope -eq 'prerequisites') {
         $refreshPrerequisitesOnly = $true
         Write-Info 'Only Ubuntu prerequisite changes were confirmed. Refreshing those packages without forcing application pulls, rebuilds or model validation; ordinary live repair and pending full refresh recovery remain enabled.'
     } elseif ($updateVerdict -eq 'available' -and $updateScope -eq 'full') {
@@ -9280,8 +9311,18 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
     foreach ($line in @(([string]$pluginCheck.StdOut) -split "`n")) {
         if ($line -match '^Managed (plugin |Honcho runtime:)') { Write-Info $line.Trim() }
     }
+    $pluginVerdict = 'unknown'
+    $pluginMatch = [regex]::Match([string]$pluginCheck.StdOut, '(?m)^LATTICEVALE_MANAGED_PLUGIN_UPDATE_STATUS=(available|none|unknown)\s*$')
+    if ($pluginMatch.Success) { $pluginVerdict = $pluginMatch.Groups[1].Value }
+    if ($pluginVerdict -eq 'available') {
+        Write-Info 'Confirmed managed catalog changes will be rechecked and applied automatically when eligible. No routine confirmation or unrelated package/image refresh.'
+    } elseif ($pluginVerdict -eq 'none') {
+        Write-Info 'No managed catalog updates detected; ordinary repair rechecks live state without updating current plugins.'
+    } else {
+        Write-Warning 'Managed catalog update availability is unverified; ordinary repair will recheck before changing plugins.'
+    }
     if (-not $pluginCheck.Success) {
-        Write-Warning 'Independent managed plugin/runtime checks have unresolved observations (see the specific diagnostics above). Linux repair rechecks applicable components; a stopped gateway is only one possible cause. No unrelated package/image refresh is forced.'
+        Write-Warning 'Independent managed plugin/runtime checks have unresolved observations (see the specific diagnostics above). Linux repair rechecks applicable components; no unrelated package/image refresh is forced.'
     }
 }
 $skipUbuntuAptRefresh = $false
@@ -9504,7 +9545,7 @@ try {
     $forceManagedUpdateArg = if ($forceManagedUpdate) { 'true' } else { 'false' }
     $skipUbuntuAptRefreshArg = if ($skipUbuntuAptRefresh) { 'true' } else { 'false' }
     $refreshPrerequisitesOnlyArg = if ($refreshPrerequisitesOnly) { 'true' } else { 'false' }
-    Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg) 14400 30 20 4
+    Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg, $scopedSearchImages) 14400 30 20 4
 } finally {
     [void](Invoke-WslDirectCapture $DistroName 'root' 'rm' @('-rf', $stageLinux))
 }
@@ -10086,7 +10127,17 @@ Set-InstallerWindowsState $DistroName $linuxUser $linuxHome @{
 
 $stackUnc = Convert-LinuxPathToWslUnc $DistroName $stackLinuxPath
 $legacyStackUnc = Convert-LinuxPathToWslUnc $DistroName $stackLinuxPath -Legacy
-Write-Host "`nInstallation/configuration complete." -ForegroundColor Green
+$activationCheck = Invoke-WslDirectCapture $DistroName $linuxUser 'test' @('-e', "$stackLinuxPath/data/latticevale/managed-plugin-activation-pending.json") 15
+if ($activationCheck.Success) {
+    Write-Warning 'Installation/configuration completed with managed-plugin activation verification pending. See the Linux installer events; existing data was preserved.'
+    Write-InstallerPhaseLog 'Completed with pending managed-plugin activation journal'
+} elseif ($activationCheck.ExitCode -ne 1 -or $activationCheck.TimedOut) {
+    Write-Warning 'Installation/configuration completed, but the managed-plugin journal check was unavailable.'
+    Write-InstallerPhaseLog 'Completed; managed-plugin journal check unavailable'
+} else {
+    Write-Host "`nInstallation/configuration complete." -ForegroundColor Green
+    Write-InstallerPhaseLog 'Installer reached final completion; see component diagnostics for verification coverage'
+}
 Write-Host "Stack folder: $stackUnc"
 Write-Info "If an older WSL build does not resolve \\wsl.localhost, use: $legacyStackUnc"
 Write-Host "Verify (recommended): wsl -d $DistroName -u $linuxUser -- bash -lc 'cd `"`$HOME/hermes-stack`" && ./manage.sh verify'"

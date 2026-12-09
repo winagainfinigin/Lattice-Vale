@@ -33,6 +33,7 @@ IMAGES = (
     ("VALKEY_IMAGE", "searxng", "valkey/valkey:8-alpine"),
     ("OLLAMA_IMAGE", "ollama", "ollama/ollama:latest"),
 )
+SEARCH_IMAGES = {"VALKEY_IMAGE": "searxng-valkey", "SEARXNG_IMAGE": "searxng"}
 DIGEST = re.compile(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", re.MULTILINE)
 VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
 
@@ -192,6 +193,24 @@ def hermes_container_drift(stack: Path, local_id: str) -> str:
     return "current" if image_id == local_id else "stale"
 
 
+def search_image_drift(stack: Path, service: str, ref: str, local_id: str) -> str:
+    proc = command(["docker", "container", "inspect", "hermes-" + service], 20)
+    if proc.returncode:
+        return "absent" if re.search(r"(?im)\bno such (?:container|object):", proc.stderr) else "unknown"
+    rows = json.loads(proc.stdout)
+    if not isinstance(rows, list) or len(rows) != 1:
+        return "unknown"
+    row = rows[0]; cfg = row.get("Config") or {}; labels = cfg.get("Labels") or {}
+    if (row.get("Name") != "/hermes-" + service or cfg.get("Image") != ref or
+            labels.get("com.docker.compose.project") != "hermesstack" or
+            labels.get("com.docker.compose.service") != service or
+            not labels.get("com.docker.compose.project.working_dir") or
+            Path(labels["com.docker.compose.project.working_dir"]).resolve() != stack.resolve() or
+            not re.fullmatch(r"sha256:[0-9a-f]{64}", str(row.get("Image")))):
+        return "unknown"
+    return "current" if row["Image"] == local_id else "stale"
+
+
 def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list[str], list[str]]:
     updates: list[str] = []
     errors: list[str] = []
@@ -216,6 +235,18 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
             updates.append(f"Installer-owned image channel changed: {key}")
             continue
         try:
+            if key in SEARCH_IMAGES:
+                model = command(["docker", "compose", "config", "--format", "json"], 30, cwd=stack)
+                if model.returncode:
+                    errors.append(f"Cannot verify effective Compose image channel: {key}")
+                    continue
+                data = json.loads(model.stdout)
+                if data.get("name") != "hermesstack":
+                    errors.append(f"Cannot verify Compose ownership: {key}")
+                    continue
+                row = data.get("services", {}).get(SEARCH_IMAGES[key], {})
+                if row.get("image") != current or row.get("build"):
+                    continue
             if key == "HERMES_IMAGE":
                 channel = hermes_effective_channel(stack)
                 if channel == "override":
@@ -223,6 +254,8 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                 if channel != "managed":
                     errors.append("Cannot verify effective Hermes Compose image channel")
                     continue
+                fmt = "{{json .Id}}\n{{json .RepoDigests}}"
+            elif key in SEARCH_IMAGES:
                 fmt = "{{json .Id}}\n{{json .RepoDigests}}"
             else:
                 fmt = "{{json .RepoDigests}}"
@@ -233,7 +266,7 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                 else:
                     updates.append(f"Managed Docker image not installed: {key}")
                 continue
-            if key == "HERMES_IMAGE":
+            if key == "HERMES_IMAGE" or key in SEARCH_IMAGES:
                 lines = local.stdout.splitlines()
                 if len(lines) != 2:
                     raise ValueError("Malformed Hermes image observation")
@@ -260,7 +293,13 @@ def image_updates(env: dict[str, str], options: dict, stack: Path) -> tuple[list
                     updates.append("Managed Hermes container image ID differs from the local channel image")
                 elif drift == "unknown":
                     errors.append("Cannot verify owned Hermes container image ID")
-        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError, TypeError):
+            elif key in SEARCH_IMAGES:
+                drift = search_image_drift(stack, SEARCH_IMAGES[key], current, local_id)
+                if drift == "stale":
+                    updates.append(f"Managed search container image differs from local tag: {key}")
+                elif drift == "unknown":
+                    errors.append(f"Cannot verify owned search container image ID: {key}")
+        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError, AttributeError):
             errors.append(f"Cannot compare image digests: {key}")
     return updates, errors
 

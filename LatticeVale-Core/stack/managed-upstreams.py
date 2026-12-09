@@ -571,35 +571,188 @@ def cmd_honcho_runtime(args: argparse.Namespace) -> int:
     # Preserve Compose's API-before-deriver health dependency without allowing
     # implicit database/cache recreation. The installer reconciles the resource
     # controller after any partial or complete replacement.
+    class ReplacementError(RuntimeError):
+        """Bounded diagnostic text owned by this routine (never raw Docker output)."""
+
+    stage = "initial identity verification"
+    expected_rows = dict(plan["rows"])
+    expected_receipt = {"schema": 1, **plan["inputs"], "imageId": plan["tag"]}
+
+    def verify_inputs():
+        receipt = json.loads(honcho_build_receipt_path(stack).read_text(encoding="utf-8"))
+        if (managed_honcho_build_inputs(stack) != plan["inputs"] or
+                honcho_tag_image_id(stack) != plan["tag"] or receipt != expected_receipt):
+            raise ReplacementError("managed source, tag or build receipt changed")
+
     try:
-        command = ["up", "-d", "--pull", "never", "--no-build", "--no-deps"]
-        honcho_compose(stack, [*command, "honcho-api"], 240)
-        reconcile_honcho_replacement_resources(stack)
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            api = honcho_runtime_images(stack, ("honcho-api",))["honcho-api"]
-            if api[1] != plan["tag"]:
-                raise RuntimeError("Honcho API does not use the intended image")
-            health = run(["docker", "container", "inspect", api[0], "--format", "{{.State.Health.Status}}"], cwd=stack, timeout=10).stdout.strip()
-            if health == "healthy":
-                break
-            time.sleep(2)
-        else:
-            raise RuntimeError("Honcho API did not become healthy")
-        if managed_honcho_build_inputs(stack) != plan["inputs"] or honcho_tag_image_id(stack) != plan["tag"]:
-            raise RuntimeError("Honcho source or tag changed before deriver replacement")
-        honcho_compose(stack, [*command, "honcho-deriver"], 240)
-        reconcile_honcho_replacement_resources(stack)
+        command = ["up", "-d", "--pull", "never", "--no-build", "--no-deps", "--force-recreate"]
+        for service in HONCHO_SERVICES:
+            stage = service + " identity verification"
+            verify_inputs()
+            if honcho_runtime_images(stack) != expected_rows:
+                raise ReplacementError("owned container identity changed before scoped action")
+            old_id, old_image = expected_rows[service]
+            if old_image != plan["tag"]:
+                stage = service + " forced recreation"
+                # Compose may retain a container even when the mutable tag has
+                # changed. Force recreation only for the verified stale service.
+                honcho_compose(stack, [*command, service], 240)
+                stage = service + " resource recovery"
+                reconcile_honcho_replacement_resources(stack)
+                stage = service + " replacement identity verification"
+                rows = honcho_runtime_images(stack)
+                new_id, new_image = rows[service]
+                if new_id == old_id or new_image != plan["tag"]:
+                    raise ReplacementError("Compose did not replace the stale container with the intended image")
+                expected_rows[service] = rows[service]
+                if rows != expected_rows:
+                    raise ReplacementError("another Honcho container changed during scoped replacement")
+            else:
+                print(f"Managed Honcho {service}: intended image already running; preserving container.", flush=True)
+            if service == "honcho-api":
+                stage = "Honcho API health verification"
+                deadline = time.monotonic() + 90
+                while time.monotonic() < deadline:
+                    api = honcho_runtime_images(stack, ("honcho-api",))["honcho-api"]
+                    if api != expected_rows[service] or api[1] != plan["tag"]:
+                        raise ReplacementError("Honcho API identity changed during health verification")
+                    health = run(["docker", "container", "inspect", api[0], "--format", "{{.State.Health.Status}}"], cwd=stack, timeout=10).stdout.strip()
+                    if health == "healthy":
+                        break
+                    time.sleep(2)
+                else:
+                    raise ReplacementError("Honcho API did not become healthy")
+        stage = "final source and container identity verification"
+        verify_inputs()
         rc, reason, _ = honcho_runtime_plan(stack)
         print("Managed Honcho runtime after scoped replacement: " + reason, flush=True)
-        receipt = json.loads(honcho_build_receipt_path(stack).read_text(encoding="utf-8"))
-        if (rc != 0 or managed_honcho_build_inputs(stack) != plan["inputs"] or honcho_tag_image_id(stack) != plan["tag"] or
-                receipt != {"schema": 1, **plan["inputs"], "imageId": plan["tag"]}):
-            raise RuntimeError("Honcho replacement did not verify exact intended image")
+        if rc != 0 or honcho_runtime_images(stack) != expected_rows:
+            raise ReplacementError("final containers do not match the verified replacement plan")
         return 10
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
-        print("WARNING: Scoped Honcho replacement incomplete or not verified; preserve data and run normal repair; resource recovery required.", flush=True)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        # Never print arbitrary command arguments, stderr, config or environment.
+        # Preserve the actionable stage and controlled failure reason/exit status.
+        detail = str(exc) if isinstance(exc, ReplacementError) else type(exc).__name__
+        if isinstance(exc, subprocess.CalledProcessError):
+            detail += f" (exit {exc.returncode})"
+        print(f"WARNING: Scoped Honcho replacement incomplete or not verified: {stage}: {detail}; preserve data and run normal repair; resource recovery required.", flush=True)
         return 1
+
+
+SCOPED_SEARCH_IMAGES = {"VALKEY_IMAGE": "searxng-valkey", "SEARXNG_IMAGE": "searxng"}
+
+
+def scoped_search_model(stack: Path, key: str) -> tuple[str, str] | None:
+    # Existing managed channel, selected feature, no custom effective build or
+    # container-name override. Never substitute a custom image or source.
+    if stack.stat().st_uid != os.geteuid() or os.geteuid() == 0:
+        raise ValueError("scoped updates must run as the stack owner")
+    opts = json.loads((stack / "install-options.json").read_text(encoding="utf-8"))
+    if opts.get("searxng") is not True:
+        return None
+    lines = env_lines(stack / ".env")
+    ref = CHANNELS[key]["desired"]
+    if get_env(lines, key) != ref or get_env(lines, CHANNELS[key]["marker"]) != ref:
+        return None
+    service = SCOPED_SEARCH_IMAGES[key]
+    model = json.loads(run(["docker", "compose", "config", "--format", "json"], cwd=stack, timeout=30).stdout)
+    if model.get("name") != "hermesstack":
+        raise ValueError("unexpected Compose project")
+    row = model["services"].get(service, {})
+    if row.get("image") != ref or row.get("build") or row.get("container_name") != "hermes-" + service:
+        return None
+    return service, ref
+
+
+def scoped_search_container(stack: Path, service: str, ref: str) -> dict | None:
+    p = run(["docker", "container", "inspect", "hermes-" + service], cwd=stack, timeout=20, check=False)
+    if p.returncode:
+        if re.search(r"(?im)\bno such (?:container|object):", p.stderr):
+            return None
+        raise ValueError("container inspection unavailable")
+    rows = json.loads(p.stdout)
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ValueError("ambiguous container")
+    row = rows[0]; cfg = row["Config"]; labels = cfg["Labels"] or {}
+    if (row.get("Name") != "/hermes-" + service or cfg.get("Image") != ref or
+            labels.get("com.docker.compose.project") != "hermesstack" or
+            labels.get("com.docker.compose.service") != service or
+            not labels.get("com.docker.compose.project.working_dir") or
+            Path(labels["com.docker.compose.project.working_dir"]).resolve() != stack or
+            not IMAGE_ID.fullmatch(row["Image"]) or not re.fullmatch(r"[0-9a-f]{64}", row["Id"])):
+        raise ValueError("container ownership or identity unavailable")
+    return row
+
+
+def scoped_search_local_image(stack: Path, ref: str) -> tuple[str, list[str]] | None:
+    p = run(["docker", "image", "inspect", ref, "--format", "{{json .Id}}\n{{json .RepoDigests}}"], cwd=stack, timeout=20, check=False)
+    if p.returncode:
+        if re.search(r"(?im)\bno such (?:image|object):", p.stderr):
+            return None
+        raise ValueError("local image inspection unavailable")
+    image, digests = map(json.loads, p.stdout.splitlines())
+    if not IMAGE_ID.fullmatch(image) or not isinstance(digests, list) or not all(isinstance(d, str) for d in digests):
+        raise ValueError("invalid image inspection")
+    return image, digests
+
+
+def cmd_search_images(args: argparse.Namespace) -> int:
+    stack = Path(args.stack).resolve()
+    keys = args.keys.split(",")
+    if not keys or len(set(keys)) != len(keys) or any(k not in SCOPED_SEARCH_IMAGES for k in keys):
+        return 2
+    for key in SCOPED_SEARCH_IMAGES:  # cache before search frontend
+        if key not in keys:
+            continue
+        phase = "ownership"
+        try:
+            model = scoped_search_model(stack, key)
+            if model is None:
+                print(f"Scoped search image {key}: preserved (not selected or custom channel/build)", flush=True)
+                continue
+            service, ref = model
+            old = scoped_search_container(stack, service, ref)
+            local = scoped_search_local_image(stack, ref)
+            if args.phase == "pull":
+                phase = "registry availability"
+                registry = run(["docker", "buildx", "imagetools", "inspect", ref], cwd=stack, timeout=40, check=False)
+                match = re.search(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", registry.stdout, re.MULTILINE)
+                if registry.returncode or not match:
+                    raise ValueError("registry verification unavailable")
+                digest = match.group(1)
+                if local and any(d.rsplit("@", 1)[-1] == digest for d in local[1]):
+                    print(f"Scoped search image {key}: local registry digest current; no pull", flush=True)
+                    continue
+                phase = "targeted pull"
+                fresh = scoped_search_container(stack, service, ref)
+                if scoped_search_model(stack, key) != model or (fresh or {}).get("Id") != (old or {}).get("Id"):
+                    raise ValueError("ownership changed before pull")
+                honcho_compose(stack, ["pull", service], 3600)
+                local = scoped_search_local_image(stack, ref)
+                if not local or not any(d.rsplit("@", 1)[-1] == digest for d in local[1]):
+                    raise ValueError("pulled tag does not match observed registry digest")
+                print(f"Scoped search image {key}: verified targeted pull", flush=True)
+            else:
+                phase = "replacement identity"
+                if not local or not old:
+                    raise ValueError("expected infrastructure not started")
+                if old["Image"] == local[0]:
+                    print(f"Scoped search image {key}: runtime image current; no recreation", flush=True)
+                    continue
+                fresh = scoped_search_container(stack, service, ref)
+                if (scoped_search_model(stack, key) != model or not fresh or fresh["Id"] != old["Id"] or
+                        scoped_search_local_image(stack, ref) != local):
+                    raise ValueError("replacement inputs changed")
+                phase = "scoped replacement"
+                honcho_compose(stack, ["up", "-d", "--pull", "never", "--no-build", "--no-deps", "--force-recreate", service], 240)
+                new = scoped_search_container(stack, service, ref)
+                if not new or new["Id"] == old["Id"] or new["Image"] != local[0] or new["State"].get("Running") is not True:
+                    raise ValueError("replacement identity did not converge")
+                print(f"Scoped search image {key}: runtime replacement identity verified", flush=True)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+            print(f"Scoped search image {key}: {phase} failed ({type(exc).__name__}); normal repair remains resumable", flush=True)
+            return 1
+    return 0
 
 
 def cmd_record(args: argparse.Namespace) -> int:
@@ -660,6 +813,11 @@ def main() -> int:
     p.add_argument("--stack", default=".")
     p.add_argument("--apply", action="store_true")
     p.set_defaults(func=cmd_honcho_runtime)
+    p = sub.add_parser("search-images")
+    p.add_argument("--stack", default=".")
+    p.add_argument("--keys", required=True)
+    p.add_argument("--phase", choices=("pull", "reconcile"), required=True)
+    p.set_defaults(func=cmd_search_images)
     args = parser.parse_args()
     return int(args.func(args))
 

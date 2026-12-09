@@ -6,7 +6,8 @@ LatticeVale services do not need to be running before launching the Windows inst
 
 14.7.2 adds independent maintenance for the official catalog Honcho plugin used
 by installer-managed local Honcho profiles. Options 1 and 6 check approved catalog
-updates, preserve explicit user pins and consent gates, and report deferred work.
+updates, apply confirmed eligible changes automatically without routine confirmation,
+preserve explicit user pins and upstream consent gates, and report deferred work.
 The 14.7.1 database, Webapp and resource-recovery corrections are inherited.
 No install-options or resource-policy schema migration is required.
 
@@ -403,3 +404,7 @@ For an existing installation, the installer provides state-aware verification, R
 LatticeVale is licensed under the MIT License.
 
 See [LICENSE](LICENSE).
+
+### Corrective 14.7.2 maintenance overlay
+
+Option 1 is intended to work with an initially stopped or running stack. A confirmed Valkey/SearXNG-only image update is scoped to those services; other update classes and explicit Option 6 retain the existing compatibility-bounded policy. Structured installer phase logs are written under `%LOCALAPPDATA%/LatticeVale/logs/` and `~/hermes-stack/logs/installer-events.jsonl`. See `docs/REPAIR.md` for qualification boundaries.

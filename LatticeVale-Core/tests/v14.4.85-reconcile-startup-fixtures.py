@@ -18,7 +18,10 @@ assert 'normal starting state' in helper
 
 stage=cfg[cfg.index('stage_reconcile()'):cfg.index('stage_kanban_gateway()')]
 compose='docker compose up -d --pull never --no-build --remove-orphans'
-assert stage.index(compose) < stage.index('wait_managed_ollama_healthy 60') < stage.index('hermes --version')
+assert stage.index(compose) < stage.index('wait_managed_ollama_healthy 60') < stage.index('ensure_hermes_cli_started')
+cli=cfg[cfg.index('ensure_hermes_cli_started() {'):cfg.index('stage_reconcile() {')]
+assert cli.index('docker compose up -d --pull never --no-build hermes') < cli.index('hermes --version')
+assert 'while (( SECONDS < deadline ))' in cli
 assert 'wait_matrix_backend_from_hermes 60' in stage
 restart=stage.index('start_or_restart_default_gateway_exact')
 post=stage.rindex("wait_hermes_gateway_surfaces 'reconcile gateway restart' 60")
@@ -75,3 +78,20 @@ assert 'became unhealthy' in r.stderr
 r=subprocess.run(['bash','-n',str(ROOT/'stack/configure-stack.sh')],capture_output=True,text=True)
 assert r.returncode == 0, r.stderr
 print('v14.4.85 RECONCILE STARTUP FIXTURES: PASS')
+
+# Real helper execution: a stopped stack starts only Hermes; a running
+# stack does not repeat Compose startup. Both must pass a real CLI probe.
+for running in ('true','false'):
+    script='''set -eu
+running="$1"
+docker() { printf '%s\n' "$running"; }
+timeout() {
+  if [[ "$*" == *"docker compose up"* ]]; then echo compose-started; return 0; fi
+  if [[ "$*" == *"hermes --version"* ]]; then return 0; fi
+  return 1
+}
+''' + cli + '\nensure_hermes_cli_started\n'
+    result=subprocess.run(['bash','-c',script,'fixture',running],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+    assert ('compose-started' in result.stdout)==(running=='false'),result.stdout
+print('PASS stopped/running Hermes startup barrier')
