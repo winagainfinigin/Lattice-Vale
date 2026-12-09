@@ -42,7 +42,8 @@ assert 'provider_setup) [[ "$(opt_bool forceProviderSetup)" == true ]] || repair
 assert 'profiles) [[ "$(opt_bool forceProfileSetup)" == true ]] || repair_package_refresh_pending' in CONF
 assert 'docker compose pull --ignore-buildable' in CONF
 assert 'docker compose build --pull qmd' in CONF
-assert 'docker compose build --pull honcho-api' in CONF
+assert 'managed-upstreams.py build-honcho --stack . --pull' in CONF
+assert '["build"] + (["--pull"] if args.pull else []) + ["honcho-api"]' in (Path(__file__).resolve().parents[1]/'stack/managed-upstreams.py').read_text()
 assert 'managed-upstreams.py' in CONF
 assert 'reconcile --stack . --ollama-acceleration' in CONF
 assert '--refresh' in CONF

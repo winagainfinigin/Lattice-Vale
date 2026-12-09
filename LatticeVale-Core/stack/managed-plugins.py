@@ -49,6 +49,7 @@ def selected_plugin_roles(options):
 WORKER = r'''
 import contextlib
 import inspect
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -284,7 +285,7 @@ def recover_missing(home, profile, entry):
     active = activate_plugin_now("honcho", in_process=False)
     if not activation_verified(active):
         return {"status": "deferred", "reason": "catalog plugin installed; live activation unverified", "changed": True}
-    return {"status": "updated", "reason": "missing official catalog plugin installed and activation verified", "changed": True}
+    return {"status": "updated", "reason": "missing official catalog plugin installed; dependency generation verification pending", "changed": True, "activation_pending": True}
 
 
 def activation_verified(result):
@@ -348,7 +349,120 @@ def maintain(home, profile, apply, review=False):
         # let its ordinary live gateway verification remain authoritative.
         if changed and not activation_verified(result):
             return {"status": "deferred", "reason": "catalog pin updated; live activation not confirmed", "changed": True}
-        return {"status": "updated" if changed else "current", "reason": "verified catalog pin", "changed": changed}
+        return {"status": "updated" if changed else "current", "reason": "verified catalog pin", "changed": changed, "activation_pending": changed}
+
+
+def slot_matches_pid(slot, pid):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", slot):
+        return False
+    result = subprocess.run(["/command/s6-svstat", "/run/hermes-service/gateway-" + slot],
+                            capture_output=True, text=True, timeout=5, check=False)
+    match = re.match(r"^up \(pid ([0-9]+) pgid [0-9]+\)", result.stdout)
+    return result.returncode == 0 and match is not None and int(match.group(1)) == pid
+
+
+def classify_generation_lease(generation, expected, observed):
+    if expected & observed:
+        return "current"
+    leases = generation.parent.parent / "leases" / "environments"
+    stale = any(x.parent == leases and x.name != generation.name for x in observed)
+    stale |= any(x.name == ".leases" and x.parent.parent == generation.parent and x.parent != generation for x in observed)
+    return "stale" if stale else "unknown"
+
+
+def gateway_dependency_generation(home, profile):
+    """Prove the serving gateway holds PM's committed dependency generation.
+
+    PM activates a generation once at process boot and leases it until exit.
+    A generic plugin reload is not evidence that this generation is in use.
+    Read the control socket and exact process FDs; never inspect process env
+    or load another profile's credentials. Missing evidence fails closed.
+    """
+    from gateway.control_socket import identify_gateway
+    from pm.environments import committed_venv, named_install_state_dir
+    from hermes_cli.runtime_state import lease_dirs
+    if named_install_state_dir() is not None:
+        return "unknown", "named dependency environment is not installer-owned"
+    root = Path("/opt/data")
+    serving = home
+    identity = identify_gateway(home, timeout=5.0)
+    if identity is None and profile != "default":
+        serving = root
+        identity = identify_gateway(root, timeout=5.0)
+        if not isinstance(identity, dict) or profile not in (identity.get("served_profiles") or []):
+            return "unknown", "profile is not verified in the shared gateway roster"
+    if not isinstance(identity, dict) or identity.get("hermes_home") != str(serving):
+        return "unknown", "serving gateway control identity unavailable"
+    pid = identity.get("pid")
+    if type(pid) is not int or pid < 2:
+        return "unknown", "serving gateway PID is not verified"
+    slot = "default" if serving == root else profile
+    proc = Path("/proc") / str(pid)
+    try:
+        if not slot_matches_pid(slot, pid):
+            return "unknown", "control PID does not match the exact supervised gateway slot"
+        if proc.stat().st_uid != os.geteuid():
+            return "unknown", "serving gateway process owner differs"
+        # PID reuse is checked by comparing the live control identity again
+        # after the fd observation. The shell also checks the exact s6 slot.
+        generation = committed_venv(Path("/opt/hermes"))
+        if generation is None:
+            return "unknown", "no committed PM generation available to verify"
+        selected = generation
+        generation = generation.parent
+        if not (generation / ".lease-managed").is_file():
+            return "unknown", "committed PM generation has no lease contract"
+        expected = {x.resolve() for x in lease_dirs(generation)}
+        observed = set()
+        for fd in (proc / "fd").iterdir():
+            try:
+                value = os.readlink(fd)
+            except FileNotFoundError:
+                continue
+            if value.startswith("/") and not value.endswith(" (deleted)"):
+                observed.add(Path(value).parent)
+        again = identify_gateway(serving, timeout=5.0)
+        if (not isinstance(again, dict) or any(again.get(k) != identity.get(k) for k in ("pid", "start_time", "hermes_home")) or
+                (serving != home and profile not in (again.get("served_profiles") or []))):
+            return "unknown", "serving gateway identity changed during verification"
+        if not slot_matches_pid(slot, pid) or committed_venv(Path("/opt/hermes")) != selected:
+            return "unknown", "supervised slot or committed generation changed during verification"
+        state = classify_generation_lease(generation, expected, observed)
+        if state == "current":
+            return "current", "serving gateway holds committed PM dependency generation"
+        # Missing evidence alone never authorizes a restart.
+        if state == "stale":
+            key = hashlib.sha256(str(generation).encode()).hexdigest()
+            return "stale", "serving gateway holds an older PM dependency generation", slot, key
+        return "unknown", "serving gateway dependency lease could not be established"
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        return "unknown", "serving gateway dependency generation unavailable"
+
+
+def verify_memory_provider(home, profile, target):
+    """Memory providers load per agent/session, not through the generic hook registry.
+
+    The worker has already selected PM's boot environment. Check the official
+    provider's declared dependencies and upstream provider loader in the same
+    profile. Never initialize a chat, upload memories, or run inference.
+    """
+    from hermes_cli.plugins_loader import missing_dependencies_in
+    from plugins.memory import find_provider_dir, load_memory_provider
+    if missing_dependencies_in(target):
+        return "deferred", "committed dependency environment does not satisfy plugin requirements", False
+    selected = find_provider_dir("honcho")
+    if selected is None or Path(selected).resolve() != target.resolve():
+        return "deferred", "effective memory provider does not resolve to the managed plugin", False
+    provider = load_memory_provider("honcho", register_skills=False)
+    if provider is None or provider.name != "honcho":
+        return "deferred", "managed memory provider failed to load in selected environment", False
+    if not provider.is_available():
+        return "deferred", "managed memory provider loaded but is not configured/available", False
+    generation = gateway_dependency_generation(home, profile)
+    state, reason = generation[:2]
+    if state == "current":
+        return "current", reason + "; provider loaded and available for a fresh agent (existing chats and memory I/O not tested)", None
+    return "deferred", reason, generation[2:4] if state == "stale" else None
 
 
 def verify_existing_activation(home, profile):
@@ -360,10 +474,13 @@ def verify_existing_activation(home, profile):
         return {"status": status, "reason": reason, "changed": False}
     if owned is None:
         return {"status": "deferred", "reason": "installed managed plugin cannot be verified", "changed": False}
-    from hermes_cli.plugins_activation import activate_plugin_now
-    if activation_verified(activate_plugin_now("honcho", in_process=False)):
-        return {"status": "current", "reason": "installed pin and upstream gateway activation verified (catalog currency not asserted)", "changed": False}
-    return {"status": "deferred", "reason": "plugin activation or runtime dependencies still unverified after gateway recovery", "changed": False}
+    from agent.runtime_scope import bind_profile_scope
+    with bind_profile_scope(home, hydrate_secrets=True):
+        state, detail, restart = verify_memory_provider(home, profile, owned[0])
+    return {"status": state, "reason": detail, "changed": False,
+            "restart_required": isinstance(restart, tuple),
+            "restart_target": restart[0] if isinstance(restart, tuple) else None,
+            "restart_generation": restart[1] if isinstance(restart, tuple) else None}
 
 
 def main():
@@ -371,6 +488,11 @@ def main():
     home = Path(os.environ["HERMES_HOME"])
     review = mode == "review"
     try:
+        # The Docker PATH points bare Python at the baked environment. Use the
+        # same PM selection step as Hermes startup before importing plugin code.
+        if mode != "check":
+            from pm.environments import activate_dependencies
+            activate_dependencies(Path("/opt/hermes"))
         if review:
             result = maintain(home, profile, True, review=True)
         else:
@@ -390,6 +512,8 @@ def main():
             raise SystemExit(10)
         if result["status"] == "preserved":
             raise SystemExit(13)
+        if result["changed"] and result["status"] == "deferred":
+            raise SystemExit(14)
         if result["status"] == "current" or result.get("no_change") is True:
             raise SystemExit(11 if result["status"] != "current" else 0)
         raise SystemExit(12)
@@ -506,7 +630,7 @@ def honcho_runtime_observation(stack):
             seen.add(service)
             ids.append(c["Image"])
         if any(i != tag for i in ids):
-            return "UNVERIFIED - local tag and running image IDs differ; no build provenance proves which is current; no automatic replacement"
+            return "UNVERIFIED - local tag and running image IDs differ; no automatic replacement from this observation alone; see scoped build receipt check"
         return "CURRENT - running image IDs match local tag (source/build provenance not asserted)"
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         return "UNVERIFIED - effective image or container ownership could not be established"
@@ -545,12 +669,14 @@ def review_worker(stack, cid, name, home, seconds):
                         "timeout", "--foreground", "--kill-after=5s", str(seconds)+"s",
                         "python", "-B", "-c", WORKER, name, "review"], cwd=stack, env=env,
                        timeout=seconds+15, check=False)
-    if p.returncode in (0, 10):
+    if p.returncode in (0, 10, 14):
         # Recheck the authoritative catalog pin in a separate worker. TTY output
         # is not trusted as an update verdict and unrelated plugins are untouched.
         observed = worker(stack, cid, name, home, "check", 45)
         if observed["status"] == "current":
-            return {"status": "updated" if p.returncode == 10 else "current", "reason": "review completed; catalog pin verified", "changed": p.returncode == 10}
+            if p.returncode == 14:
+                return {"status": "deferred", "reason": "review published catalog pin; dependency generation and activation verification pending", "changed": True, "activation_pending": True}
+            return {"status": "updated" if p.returncode == 10 else "current", "reason": "review completed; catalog pin verified", "changed": p.returncode == 10, "activation_pending": p.returncode == 10}
         return {"status": "deferred", "reason": "review completed but published pin could not be verified", "changed": True}
     if p.returncode == 13:
         return {"status": "preserved", "reason": "plugin selection or ownership changed during review; preserved", "changed": False, "no_change": True}
@@ -569,27 +695,37 @@ def activation_path(stack):
     return p
 
 
-def read_pending(stack):
+def read_activation_journal(stack):
     p = activation_path(stack)
     if not p.exists():
-        return set()
+        return set(), {}
     value = json.loads(p.read_text(encoding="utf-8"))
     if (not isinstance(value, dict) or value.get("schema") != 1 or
             not isinstance(value.get("profiles"), list) or
             any(not isinstance(n, str) or not PROFILE.fullmatch(n) for n in value["profiles"])):
         raise ValueError("invalid activation journal")
-    return set(value["profiles"])
+    restarts = value.get("restarts", {})
+    if (not isinstance(restarts, dict) or any(not isinstance(k, str) or not PROFILE.fullmatch(k)
+            or not isinstance(v, str) or not CID.fullmatch(v) for k, v in restarts.items())):
+        raise ValueError("invalid activation restart records")
+    return set(value["profiles"]), restarts
 
 
-def write_pending(stack, pending):
+def read_pending(stack):
+    return read_activation_journal(stack)[0]
+
+
+def write_pending(stack, pending, restarts=None):
     p = activation_path(stack)
     if not pending:
         p.unlink(missing_ok=True)
         return
+    if restarts is None:
+        _, restarts = read_activation_journal(stack)
     fd, tmp = tempfile.mkstemp(prefix=p.name + ".", dir=p.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"schema": 1, "profiles": sorted(pending)}, f)
+            json.dump({"schema": 1, "profiles": sorted(pending), "restarts": restarts}, f)
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
@@ -600,11 +736,11 @@ def write_pending(stack, pending):
 
 def maintain_stack(stack, mode):
     stack, opts = safe_stack(stack)
-    if mode == "clear-activation":
+    if mode in {"clear-activation", "probe-activation"}:
         # The shell already verified the gateway lifecycle, but a healthy gateway
         # is not proof that its plugin loaded. Require upstream activation evidence
         # for each still-selected, owned profile before removing its journal row.
-        pending = read_pending(stack)
+        pending, restarts = read_activation_journal(stack)
         if not pending:
             return 0
         if opts.get("honcho") is not True:
@@ -614,6 +750,7 @@ def maintain_stack(stack, mode):
         roster = dict(profiles(stack))
         cid = container(stack)
         deadline = time.monotonic() + 240
+        restart_targets = {}
         for name in sorted(pending):
             try:
                 remaining = int(deadline - time.monotonic()) - 15
@@ -621,11 +758,29 @@ def maintain_stack(stack, mode):
                     raise ValueError("profile, container or verification deadline unavailable")
                 result = worker(stack, cid, name, roster[name], "activate", min(remaining, 45))
                 print(f"Managed plugin {name}/honcho activation: {result['status'].upper()} - {result['reason']}", flush=True)
+                target = result.get("restart_target")
+                generation = result.get("restart_generation")
+                if (result.get("restart_required") is True and isinstance(target, str) and target in {"default", name}
+                        and isinstance(generation, str) and CID.fullmatch(generation) and mode == "probe-activation"):
+                    if restarts.get(target) == generation:
+                        print(f"Managed gateway {target}: generation restart already requested; preserving journal for review", flush=True)
+                    elif target not in restart_targets or restart_targets[target] == generation:
+                        restart_targets[target] = generation
+                    else:
+                        raise ValueError("conflicting dependency generation evidence")
                 if result["status"] in {"current", "preserved"}:
                     pending.remove(name)
                     write_pending(stack, pending)
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
                 print(f"Managed plugin {name}/honcho activation: UNVERIFIED - ownership or probe unavailable", flush=True)
+        if pending and restart_targets and mode == "probe-activation":
+            # Record before handing off: an interrupted restart must not cause
+            # an unbounded restart loop. A new generation may be tried once.
+            restarts.update(restart_targets)
+            write_pending(stack, pending, restarts)
+            for target in sorted(restart_targets):
+                print(f"LATTICEVALE_PLUGIN_RESTART={target}", flush=True)
+            return 3
         return 2 if pending else 0
     for name, owner in selected_plugin_roles(opts):
         if owner != "catalog":
@@ -666,7 +821,7 @@ def maintain_stack(stack, mode):
                         r = review_worker(stack, cid, name, home, min(remaining, 300))
                     else:
                         r = {"status": "deferred", "reason": "review time budget exhausted or container changed", "changed": False, "no_change": True}
-                if not already_pending and (r["status"] in {"updated", "current", "preserved"} or
+                if not already_pending and not r.get("activation_pending") and (r["status"] in {"updated", "current", "preserved"} or
                         (r["status"] == "deferred" and not r["changed"] and (r.get("no_change") is True or r["reason"] in
                          {"capability review required", "security scan blocked or requires review", "user hold preserved"}))):
                     pending.discard(name)
@@ -678,7 +833,7 @@ def maintain_stack(stack, mode):
             print(f"Managed plugin {name}/honcho: UNVERIFIED - probe unavailable or ownership changed", flush=True)
             deferred = True
     if pending:
-        print("Managed plugin activation: pending or interrupted; verify managed gateway reload before clearing journal", flush=True)
+        print("Managed plugin activation: pending or interrupted; verify committed dependency generation and provider readiness before clearing journal", flush=True)
         return 3
     if changed:
         return 5 if deferred else 4
@@ -687,7 +842,7 @@ def maintain_stack(stack, mode):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("check", "apply", "clear-activation"))
+    parser.add_argument("mode", choices=("check", "apply", "clear-activation", "probe-activation"))
     parser.add_argument("--stack", required=True)
     args = parser.parse_args()
     if args.mode != "check" and os.geteuid() == 0:

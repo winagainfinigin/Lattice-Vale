@@ -142,4 +142,50 @@ assert configure.rindex('managed-upstreams.py record') > configure.rindex('run_s
 assert configure.rindex('managed-upstreams.py record') > configure.rindex('if ! verify_adaptive_runtime_policy; then')
 assert configure.rindex('managed-upstreams.py record') < configure.rindex('state_finish')
 
+# Runtime image reconciliation must never infer source provenance from a mutable tag.
+from types import SimpleNamespace
+from unittest.mock import Mock
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp); (root/'data/latticevale').mkdir(parents=True)
+    (root/'install-options.json').write_text(json.dumps({'containerResourceLimits':False}))
+    target='sha256:'+'a'*64; old='sha256:'+'b'*64
+    inputs={'commit':'c'*40,'tag':'v3.8.0','buildModelSha256':'d'*64}
+    running={'honcho-api':('e'*64,old),'honcho-deriver':('f'*64,old)}
+    receipt=mod.honcho_build_receipt_path(root)
+    with patch.object(mod,'managed_honcho_build_inputs',return_value=inputs) as source, patch.object(mod,'honcho_tag_image_id',return_value=target), patch.object(mod,'honcho_runtime_images',return_value=running) as live:
+        assert mod.honcho_runtime_plan(root)[0]==11
+        receipt.write_text(json.dumps({'schema':1,**inputs,'imageId':old}))
+        assert mod.honcho_runtime_plan(root)[0]==11
+        receipt.write_text(json.dumps({'schema':1,**inputs,'imageId':target}))
+        rc,_,plan=mod.honcho_runtime_plan(root)
+        assert rc==10 and plan['tag']==target
+        with patch.object(mod,'honcho_compose') as compose, patch.object(mod,'honcho_runtime_plan',side_effect=[(10,'ready',plan),(11,'changed',None)]):
+            assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==2
+            compose.assert_not_called()
+        with patch.object(mod,'honcho_compose') as compose, patch.object(mod,'honcho_runtime_plan',side_effect=[(10,'ready',plan),(10,'ready',plan),(0,'aligned',None)]), patch.object(mod,'run',return_value=subprocess.CompletedProcess([],0,'healthy','')):
+            live.return_value={'honcho-api':('e'*64,target),'honcho-deriver':('f'*64,target)}
+            assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==10
+            assert [c.args[1][-1] for c in compose.call_args_list]==['honcho-api','honcho-deriver']
+            assert all(c.args[1][:-1]==['up','-d','--pull','never','--no-build','--no-deps'] for c in compose.call_args_list)
+        assert mod.honcho_runtime_plan(root)[0]==0
+        source.return_value=None
+        assert mod.honcho_runtime_plan(root)[0]==2
+        with patch.object(mod,'honcho_compose') as compose:
+            assert mod.cmd_honcho_runtime(SimpleNamespace(stack=str(root),apply=True))==2
+            compose.assert_not_called()
+    # Preserve receipt invalidation before a failed build and record only when
+    # the selected checkout and observed tag remain stable throughout.
+    with patch.object(mod.os,'geteuid',return_value=1000), patch.object(mod.Path,'stat',autospec=True) as fake_stat:
+        # Path stat is also used by receipt validation; mock only the approved
+        # stack/input and receipt observations in this transaction test.
+        fake_stat.return_value.st_uid=1000
+        with patch.object(mod.Path,'resolve',autospec=True,side_effect=lambda self:self), patch.object(mod,'honcho_build_receipt_path',return_value=receipt), patch.object(mod,'managed_honcho_build_inputs',return_value=inputs), patch.object(mod,'honcho_tag_image_id',return_value=target), patch.object(mod,'atomic_write') as write, patch.object(mod,'honcho_compose',side_effect=subprocess.CalledProcessError(1,'compose')):
+            try:
+                mod.cmd_build_honcho(SimpleNamespace(stack=str(root),require_owned=True,pull=False))
+            except subprocess.CalledProcessError:
+                pass
+            else:
+                raise AssertionError('failed build accepted')
+            write.assert_not_called()
+    assert not receipt.exists()
 print("V14.6.2 LATEST-SUPPORTED UPSTREAM FIXTURES: PASS")

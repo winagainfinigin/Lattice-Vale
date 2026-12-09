@@ -247,7 +247,7 @@ Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 | 7504 | `Show-LatticeValeReadOnlyVerification` |
 | 7540 | `Ensure-WindowsTailscaleConnected` |
 
-### `LatticeVale-Core/stack/configure-stack.sh` (195 detected functions; 7832 lines)
+### `LatticeVale-Core/stack/configure-stack.sh` (196 detected functions; 7916 lines)
 
 | Line | Function |
 | ---: | --- |
@@ -444,5 +444,6 @@ Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 | 7461 | `stage_kanban_gateway` |
 | 7559 | `webapp_recreate_and_verify` |
 | 7587 | `stage_webapp_migration` |
-| 7610 | `repair_managed_plugins` |
-| 7652 | `stage_finalize` |
+| 7610 | `repair_honcho_runtime_images` |
+| 7657 | `repair_managed_plugins` |
+| 7726 | `stage_finalize` |

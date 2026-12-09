@@ -224,3 +224,7 @@ Stateful/ABI-sensitive components are constrained to a supported compatibility l
 ## Uninstaller
 
 `installer/Uninstall-LatticeVale.ps1` and `LatticeVale-Core/Uninstall-LatticeVale.ps1` are first-party LatticeVale source and use only Windows/WSL/PowerShell facilities already required by the installer; they add no third-party dependency.
+
+### 14.7.2 activation-generation contract
+
+Audited Hermes source at `2e0157dd`: `pm/environments.py` (committed environment, boot-time activation), `hermes_cli/runtime_state.py` (generation leases), `gateway/control_socket.py` (live identity), `agent/runtime_scope.py` (profile scope), `hermes_cli/plugins_loader.py` (declared dependency readiness), `plugins/memory/__init__.py` (selected provider loader) and `agent/agent_init_memory_provider.py` (agent/session loading). The Honcho catalog provider at `b36280b3f83aa12b53b81b04dd66c95a4e7a2143` declares `honcho-ai>=2.5.0,<3` and its availability check is configuration readiness, not a remote memory transaction. These audited contracts are feature-probed by the helper; missing evidence defers safely. No new runtime dependency or third-party redistribution is introduced.

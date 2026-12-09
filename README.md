@@ -1,5 +1,7 @@
 # LatticeVale v14.7.2
 
+LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
+
 ## What’s new in 14.7.2
 
 14.7.2 adds independent maintenance for the official catalog Honcho plugin used

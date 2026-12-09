@@ -1623,9 +1623,12 @@ def main() -> int:
         c[key] = {"status": status, "detail": detail}
 
     kanban_ok = False
+    kanban_rc = None
     if selected("kanban") and hermes_running and not args.offline:
-        rc, _ = run(["docker", "exec", "-u", "hermes", "hermes-agent", "hermes", "kanban", "list"])
-        kanban_ok = rc == 0
+        # Same bounded CLI readiness budget as the installer. An eight-second
+        # generic audit timeout is not proof of a broken Kanban database.
+        kanban_rc, _ = run(["timeout", "--kill-after=5s", "60s", "docker", "exec", "-u", "hermes", "hermes-agent", "hermes", "kanban", "list"], timeout=70)
+        kanban_ok = kanban_rc == 0
     if not selected("kanban"):
         kanban_status = "DISABLED"
     elif kanban_ok:
@@ -1634,13 +1637,20 @@ def main() -> int:
         kanban_status = "STARTING"
     elif hermes_status == "STOPPED":
         kanban_status = "STOPPED"
+    elif kanban_rc in (124, 127, 137) or (hermes_running and kanban_rc is None):
+        kanban_status = "UNKNOWN"
     elif docker_available and not args.offline and runtime_probe_failed(hermes_state):
         kanban_status = "BROKEN"
     elif (root / "data/hermes/config.yaml").is_file():
         kanban_status = "CONFIGURED"
     else:
         kanban_status = "PARTIAL"
-    c["kanban"] = {"status": kanban_status, "detail": "not selected" if not selected("kanban") else ("shared board command available" if kanban_ok else "selected; runtime verification pending")}
+    kanban_detail = "not selected" if not selected("kanban") else ("shared board list command completed" if kanban_ok else "selected; runtime verification pending")
+    if kanban_rc in (124, 127, 137):
+        kanban_detail = "board list probe timed out or was unavailable; database failure not established"
+    elif kanban_rc not in (None, 0):
+        kanban_detail = f"board list command exited {kanban_rc}; root cause unverified"
+    c["kanban"] = {"status": kanban_status, "detail": kanban_detail}
 
     tailscale_meta = (root / ".tailscale-info").is_file()
     if not selected("tailscale"):

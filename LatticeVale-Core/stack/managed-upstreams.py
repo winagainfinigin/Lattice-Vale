@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 
 OFFICIAL_HONCHO_ORIGINS = {
@@ -87,7 +88,12 @@ CHANNELS = {
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=timeout, check=check)
+    env = os.environ.copy()
+    if cmd and cmd[0] == "docker":
+        for key in ("DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"):
+            env.pop(key, None)
+        env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=timeout, check=check, env=env)
 
 
 def env_lines(path: Path) -> list[str]:
@@ -390,6 +396,212 @@ def git_value(repo: Path, args: list[str]) -> str | None:
         return None
 
 
+HONCHO_IMAGE = "hermes-honcho:local"
+HONCHO_SERVICES = ("honcho-api", "honcho-deriver")
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def managed_honcho_build_inputs(stack: Path) -> dict | None:
+    """Prove the exact managed checkout and effective Compose build selection.
+
+    Never run Git against user-owned files as root. Dirty/untracked/ignored
+    build inputs, noncanonical context, custom image/build parameters and
+    unknown ownership cannot be used to establish a managed build receipt.
+    """
+    try:
+        uid = stack.stat().st_uid
+        if uid == 0 or uid != os.geteuid():
+            return None
+        env = stack / ".env"
+        repo = stack / "vendor/honcho"
+        if (env.is_symlink() or env.stat().st_uid != uid or repo.resolve() != repo or
+                (repo / ".git").is_symlink() or repo.stat().st_uid != uid or
+                (repo / ".git").stat().st_uid != uid):
+            return None
+        lines = env_lines(env)
+        commit = git_value(repo, ["rev-parse", "HEAD"])
+        if (not commit or not re.fullmatch(r"[0-9a-f]{40}", commit) or
+                commit != get_env(lines, "LATTICEVALE_HONCHO_SOURCE_AUTO") or
+                git_value(repo, ["remote", "get-url", "origin"]) not in OFFICIAL_HONCHO_ORIGINS):
+            return None
+        tag = get_env(lines, "LATTICEVALE_HONCHO_TAG_AUTO")
+        if not re.fullmatch(r"v?\d+\.\d+\.\d+", tag) or git_value(repo, ["rev-parse", "refs/tags/" + tag + "^{commit}"]) != commit:
+            return None
+        status = run(["git", "-C", str(repo), "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"], timeout=30).stdout
+        if status.strip():
+            return None
+        model = json.loads(run(["docker", "compose", "config", "--format", "json"], cwd=stack, timeout=30).stdout)
+        if model.get("name") != "hermesstack":
+            return None
+        services = model["services"]
+        if any(services[n].get("image") != HONCHO_IMAGE for n in HONCHO_SERVICES):
+            return None
+        build = services["honcho-api"].get("build")
+        if (not isinstance(build, dict) or set(build) - {"context", "dockerfile"} or
+                Path(build.get("context", "")).resolve() != repo or build.get("dockerfile", "Dockerfile") != "Dockerfile" or
+                services["honcho-deriver"].get("build")):
+            return None
+        return {"commit": commit, "tag": tag, "buildModelSha256": hashlib.sha256(json.dumps(build, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+def honcho_build_receipt_path(stack: Path) -> Path:
+    parent = stack / "data/latticevale"
+    if parent.resolve() != parent or not parent.is_dir() or parent.stat().st_uid != stack.stat().st_uid:
+        raise ValueError("unsafe build receipt directory")
+    path = parent / "honcho-build-receipt.json"
+    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid != stack.stat().st_uid)):
+        raise ValueError("unsafe build receipt")
+    return path
+
+
+def honcho_compose(stack: Path, args: list[str], timeout: int) -> None:
+    env = os.environ.copy()
+    for key in ("DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"):
+        env.pop(key, None)
+    env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    subprocess.run(["docker", "compose", *args], cwd=stack, check=True, timeout=timeout, env=env)
+
+
+def honcho_tag_image_id(stack: Path) -> str:
+    value = run(["docker", "image", "inspect", HONCHO_IMAGE, "--format", "{{.Id}}"], cwd=stack, timeout=20).stdout.strip()
+    if not IMAGE_ID.fullmatch(value):
+        raise ValueError("Honcho tag identity unavailable")
+    return value
+
+
+def cmd_build_honcho(args: argparse.Namespace) -> int:
+    stack = Path(args.stack).resolve()
+    if os.geteuid() == 0 or stack.stat().st_uid != os.geteuid():
+        raise RuntimeError("Honcho build must run as stack owner")
+    before = managed_honcho_build_inputs(stack)
+    if args.require_owned and before is None:
+        print("Honcho build deferred: managed source/context ownership is unverified.")
+        return 2
+    try:
+        receipt = honcho_build_receipt_path(stack)
+        # Invalidate stale evidence before a build can move the tag. A failed
+        # or interrupted build never authorizes replacement with an old receipt.
+        receipt.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        if args.require_owned:
+            print("Honcho build deferred: safe managed receipt location unavailable.")
+            return 2
+        receipt = None
+    command = ["build"] + (["--pull"] if args.pull else []) + ["honcho-api"]
+    # Inherit the existing installer console; do not buffer a long build.
+    honcho_compose(stack, command, 3600)
+    after = managed_honcho_build_inputs(stack)
+    if receipt is not None and before is not None and before == after:
+        try:
+            image = honcho_tag_image_id(stack)
+            if managed_honcho_build_inputs(stack) == before and honcho_tag_image_id(stack) == image:
+                atomic_write(receipt, json.dumps({"schema": 1, **before, "imageId": image}, sort_keys=True) + "\n")
+                print("Honcho managed build receipt: exact source commit and observed built image ID recorded.")
+                return 0
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
+    print("Honcho build completed; source/build provenance is unverified (custom or changed inputs preserved).")
+    return 2 if args.require_owned else 0
+
+
+def honcho_runtime_images(stack: Path, services=HONCHO_SERVICES) -> dict:
+    rows = json.loads(run(["docker", "container", "inspect", *("hermes-" + name for name in services)], cwd=stack, timeout=20).stdout)
+    if not isinstance(rows, list) or len(rows) != len(services):
+        raise ValueError("ambiguous Honcho container identity")
+    out = {}
+    for row in rows:
+        cfg = row["Config"]
+        labels = cfg["Labels"]
+        service = labels.get("com.docker.compose.service")
+        workdir = labels.get("com.docker.compose.project.working_dir")
+        if (service not in services or service in out or
+                labels.get("com.docker.compose.project") != "hermesstack" or not workdir or
+                Path(workdir).resolve() != stack or cfg.get("Image") != HONCHO_IMAGE or
+                row.get("Name") != "/hermes-" + service or row["State"].get("Running") is not True or
+                not IMAGE_ID.fullmatch(row["Image"]) or not re.fullmatch(r"[0-9a-f]{64}", row["Id"])):
+            raise ValueError("Honcho live ownership or identity unverified")
+        out[service] = (row["Id"], row["Image"])
+    return out
+
+
+def honcho_runtime_plan(stack: Path) -> tuple[int, str, dict | None]:
+    """0 aligned, 10 proven tag for replacement, 11 legacy mismatch/review, 2 deferred."""
+    try:
+        inputs = managed_honcho_build_inputs(stack)
+        if inputs is None:
+            return 2, "managed source/build ownership unverified; preserving existing images", None
+        tag = honcho_tag_image_id(stack)
+        rows = honcho_runtime_images(stack)
+        path = honcho_build_receipt_path(stack)
+        receipt = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        expected = {"schema": 1, **inputs, "imageId": tag}
+        if all(image == tag for _, image in rows.values()):
+            return 0, "running Honcho image IDs match local tag" + (" and managed build receipt" if receipt == expected else " (build provenance not established)"), None
+        if receipt == expected:
+            return 10, "verified current managed build differs from owned running containers", {"inputs": inputs, "tag": tag, "rows": rows}
+        return 11, "legacy image mismatch: clean managed checkout verified, but neither existing image has verified build provenance", None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError):
+        return 2, "image identity/build receipt unavailable; preserving existing images", None
+
+
+def reconcile_honcho_replacement_resources(stack: Path) -> None:
+    options = json.loads((stack / "install-options.json").read_text(encoding="utf-8"))
+    if not isinstance(options, dict):
+        raise ValueError("managed installation options unavailable")
+    if options.get("containerResourceLimits") is True:
+        # Existing controller owns donor selection, replacement journals and
+        # exact live-limit verification; never recalculate or write limits here.
+        subprocess.run(["python3", "-B", "resource-burst-controller.py", "--reconcile-static", "--stack", str(stack)], cwd=stack, timeout=120, check=True)
+        subprocess.run(["python3", "-B", "resource-burst-controller.py", "--verify", "--stack", str(stack)], cwd=stack, timeout=60, check=True)
+
+
+def cmd_honcho_runtime(args: argparse.Namespace) -> int:
+    stack = Path(args.stack).resolve()
+    rc, reason, plan = honcho_runtime_plan(stack)
+    print("Managed Honcho runtime: " + reason, flush=True)
+    if not args.apply or rc != 10:
+        return rc
+    # Confirm identical observations immediately before the scoped Compose action.
+    again, _, checked = honcho_runtime_plan(stack)
+    if again != 10 or checked != plan:
+        print("Honcho replacement deferred: build or live container identity changed.")
+        return 2
+    # Preserve Compose's API-before-deriver health dependency without allowing
+    # implicit database/cache recreation. The installer reconciles the resource
+    # controller after any partial or complete replacement.
+    try:
+        command = ["up", "-d", "--pull", "never", "--no-build", "--no-deps"]
+        honcho_compose(stack, [*command, "honcho-api"], 240)
+        reconcile_honcho_replacement_resources(stack)
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            api = honcho_runtime_images(stack, ("honcho-api",))["honcho-api"]
+            if api[1] != plan["tag"]:
+                raise RuntimeError("Honcho API does not use the intended image")
+            health = run(["docker", "container", "inspect", api[0], "--format", "{{.State.Health.Status}}"], cwd=stack, timeout=10).stdout.strip()
+            if health == "healthy":
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError("Honcho API did not become healthy")
+        if managed_honcho_build_inputs(stack) != plan["inputs"] or honcho_tag_image_id(stack) != plan["tag"]:
+            raise RuntimeError("Honcho source or tag changed before deriver replacement")
+        honcho_compose(stack, [*command, "honcho-deriver"], 240)
+        reconcile_honcho_replacement_resources(stack)
+        rc, reason, _ = honcho_runtime_plan(stack)
+        print("Managed Honcho runtime after scoped replacement: " + reason, flush=True)
+        receipt = json.loads(honcho_build_receipt_path(stack).read_text(encoding="utf-8"))
+        if (rc != 0 or managed_honcho_build_inputs(stack) != plan["inputs"] or honcho_tag_image_id(stack) != plan["tag"] or
+                receipt != {"schema": 1, **plan["inputs"], "imageId": plan["tag"]}):
+            raise RuntimeError("Honcho replacement did not verify exact intended image")
+        return 10
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+        print("WARNING: Scoped Honcho replacement incomplete or not verified; preserve data and run normal repair; resource recovery required.", flush=True)
+        return 1
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     stack = Path(args.stack).resolve()
     lines = env_lines(stack / ".env")
@@ -439,6 +651,15 @@ def main() -> int:
     p.add_argument("--stack", default=".")
     p.add_argument("--installer-version", required=True)
     p.set_defaults(func=cmd_record)
+    p = sub.add_parser("build-honcho")
+    p.add_argument("--stack", default=".")
+    p.add_argument("--pull", action="store_true")
+    p.add_argument("--require-owned", action="store_true")
+    p.set_defaults(func=cmd_build_honcho)
+    p = sub.add_parser("honcho-runtime")
+    p.add_argument("--stack", default=".")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_honcho_runtime)
     args = parser.parse_args()
     return int(args.func(args))
 

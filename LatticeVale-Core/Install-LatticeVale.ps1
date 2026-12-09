@@ -9281,7 +9281,7 @@ if ($repairMaintenance -and $installMode -eq 'resume' -and -not $forceManagedUpd
         if ($line -match '^Managed (plugin |Honcho runtime:)') { Write-Info $line.Trim() }
     }
     if (-not $pluginCheck.Success) {
-        Write-Warning 'Managed plugin availability is not fully verified; Linux repair will retry after the gateway is running. No unrelated package/image refresh is forced.'
+        Write-Warning 'Independent managed plugin/runtime checks have unresolved observations (see the specific diagnostics above). Linux repair rechecks applicable components; a stopped gateway is only one possible cause. No unrelated package/image refresh is forced.'
     }
 }
 $skipUbuntuAptRefresh = $false

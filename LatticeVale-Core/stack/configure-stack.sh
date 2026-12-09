@@ -4690,7 +4690,7 @@ verify_kanban_gateway() {
     done < <(jq -r '.workers[]? | select(.matrix.enabled == true) | .name' install-options.json)
   fi
   if [[ "$(opt_bool kanban)" == true ]]; then
-    docker exec -u hermes hermes-agent hermes kanban list >/dev/null 2>&1 || return 1
+    timeout --foreground --kill-after=5s 60s docker exec -u hermes hermes-agent hermes kanban list >/dev/null 2>&1 || return 1
   fi
   return 0
 }
@@ -5534,7 +5534,7 @@ if ((${#infrastructure_services[@]})); then
   timeout --foreground --kill-after=15s 3600s docker compose pull --ignore-buildable "${infrastructure_services[@]}"
 fi
 [[ "$(opt_bool qmd)" == true ]] && timeout --foreground --kill-after=15s 3600s docker compose build --pull qmd
-[[ "$(opt_bool honcho)" == true ]] && timeout --foreground --kill-after=15s 3600s docker compose build --pull honcho-api
+[[ "$(opt_bool honcho)" == true ]] && timeout --foreground --kill-after=15s 3650s python3 -B ./managed-upstreams.py build-honcho --stack . --pull
 
 # The selected Ollama backend is made reachable before Honcho/Hermes whenever either uses it.
 if local_ai_enabled; then
@@ -7607,6 +7607,53 @@ stage_webapp_migration() {
   return 1
 }
 
+repair_honcho_runtime_images() {
+  [[ "$(opt_bool honcho)" == true ]] || return 0
+  local rc=0 answer service
+  python3 -B ./managed-upstreams.py honcho-runtime --stack . || rc=$?
+  case "$rc" in
+    0|2) return 0 ;;
+    11)
+      # An unlabelled legacy tag cannot prove which existing image was built
+      # from the selected commit. Review a narrowly scoped new build rather
+      # than silently replacing a possibly customized image under that tag.
+      if [[ ! -t 0 ]]; then
+        echo 'WARNING: Honcho legacy image reconciliation requires a terminal for scoped build approval.' >&2
+        return 0
+      fi
+      read -r -p 'Build only Honcho from its verified managed local checkout and reconcile API/deriver? [y/N]: ' answer || return 0
+      [[ "$answer" =~ ^([Yy]|[Yy][Ee][Ss])$ ]] || { echo 'Honcho legacy image mismatch preserved by choice.'; return 0; }
+      timeout --foreground --kill-after=15s 3650s python3 -B ./managed-upstreams.py build-honcho --stack . --require-owned || return 1
+      ;;
+    10) ;;
+    *) return 1 ;;
+  esac
+  for service in honcho-db honcho-redis; do
+    service_ready_for_local_repair "$service" || { echo 'Honcho image replacement deferred: supporting data/cache service is not ready.' >&2; return 0; }
+  done
+  verify_live_resource_policy_limits || return 1
+  rc=0
+  python3 -B ./managed-upstreams.py honcho-runtime --stack . --apply || rc=$?
+  # A failed or partial Compose replacement still crosses the canonical
+  # resource-policy recovery gate. Never write limits or drop saved leases here.
+  if [[ "$rc" -ne 0 && "$rc" -ne 2 && "$rc" -ne 11 ]]; then
+    if [[ "$(opt_bool containerResourceLimits)" == true ]]; then
+      python3 resource-burst-controller.py --reconcile-static --stack "$PWD" || return 1
+    fi
+    verify_live_resource_policy_limits || return 1
+  fi
+  case "$rc" in
+    0|2|11) return 0 ;;
+    10)
+      wait_http Honcho "http://127.0.0.1:${HONCHO_HOST_PORT}/health" 90 || return 1
+      service_ready_for_local_repair honcho-deriver || return 1
+      verify_reconcile || return 1
+      echo 'Honcho API and deriver image convergence verified; deriver job execution not asserted.'
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 repair_managed_plugins() {
   case "$(opt_text installerMode)" in
     fresh) ;;
@@ -7624,11 +7671,38 @@ repair_managed_plugins() {
       echo 'WARNING: Some managed plugin maintenance is deferred or unverified. User holds, consent gates, and unrelated plugins are preserved; a later Resume / repair retries.' >&2
       return 0 ;;
     3)
-      echo 'Managed plugin activation is pending; reconverging managed gateways through the normal verified lifecycle.'
-      stage_kanban_gateway || return 1
+      # First prove whether the serving process actually needs a new PM generation.
+      # A memory-provider is not a generic plugin activation-summary entry. An
+      # unavailable probe or failed provider load is not a reason to restart.
+      local activation_rc=0 activation_report target
+      activation_report="$(python3 -B ./managed-plugins.py probe-activation --stack "$PWD")" || activation_rc=$?
+      printf '%s\n' "$activation_report"
+      if [[ "$activation_rc" -eq 0 ]]; then
+        echo 'Managed plugin provider readiness and serving dependency generation verified; no restart needed.'
+        return 0
+      fi
+      if [[ "$activation_rc" -ne 3 ]]; then
+        echo 'WARNING: Managed plugin activation remains unverified; no proven restart remedy; retaining activation journal.' >&2
+        return 0
+      fi
+      # Deduplicate shared-host targets. Only restart explicitly identified
+      # installer-managed slots; preserve a user-owned standalone gateway.
+      while IFS= read -r target; do
+        [[ -n "$target" ]] || continue
+        if [[ "$target" == default ]]; then
+          start_or_restart_default_gateway_exact || return 1
+        else
+          if [[ "$target" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] && grep -Fxq -- "$target" .installer-managed-profiles && ! profile_gateway_is_explicit_standalone_configure "$target"; then
+            start_or_restart_profile_gateway_exact "$target" || return 1
+          else
+            echo 'WARNING: Plugin requires a new generation in a standalone or unverified profile gateway; preserving its lifecycle for operator review.' >&2
+          fi
+        fi
+      done < <(sed -n 's/^LATTICEVALE_PLUGIN_RESTART=//p' <<<"$activation_report" | sort -u)
+      wait_hermes_gateway_surfaces 'managed plugin dependency generation restart' 60 || return 1
       verify_reconcile || return 1
       verify_kanban_gateway || return 1
-      local activation_rc=0
+      activation_rc=0
       python3 -B ./managed-plugins.py clear-activation --stack "$PWD" || activation_rc=$?
       if [[ "$activation_rc" -eq 2 ]]; then
         echo 'WARNING: Gateway lifecycle verified, but managed plugin activation remains unverified; retained activation journal for review.' >&2
@@ -7803,12 +7877,22 @@ run_stage integrations 'Apply and verify Hermes integrations' verify_integration
 run_stage reconcile 'Reconcile and health-check the complete Docker stack' verify_reconcile stage_reconcile
 run_stage kanban_gateway 'Initialize Kanban and reload the Hermes gateway' verify_kanban_gateway stage_kanban_gateway
 stage_webapp_migration
+run_uncheckpointed_repair_step repair_honcho_runtime 'Verify and reconcile managed Honcho runtime image provenance' repair_honcho_runtime_images
 if [[ "$(opt_text installerMode)" == fresh ]]; then
   echo
   echo '==> Check and maintain LatticeVale-managed Hermes plugins'
   repair_managed_plugins || exit 1
 else
   run_uncheckpointed_repair_step repair_managed_plugins 'Check and maintain LatticeVale-managed Hermes plugins' repair_managed_plugins
+fi
+if [[ "$(opt_bool kanban)" == true ]]; then
+  if timeout --foreground --kill-after=5s 60s docker exec -u hermes hermes-agent hermes kanban list >/dev/null 2>&1; then
+    echo 'Kanban final verification: PASS - shared board list command completed; Webapp UI preference and task execution not asserted.'
+  else
+    echo 'Kanban final verification failed: shared board list command failed or timed out; preserving tasks and marking recovery pending.' >&2
+    state_mark kanban_gateway broken 'final Kanban board-list command failed or timed out' || exit 1
+    exit 1
+  fi
 fi
 run_stage finalize 'Write final installer metadata' verify_finalize stage_finalize
 if ! verify_adaptive_runtime_policy; then

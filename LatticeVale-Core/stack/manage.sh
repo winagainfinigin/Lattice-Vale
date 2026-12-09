@@ -1745,7 +1745,7 @@ case "$cmd" in
     if [[ "$(opt_bool honcho)" == true ]]; then
       # managed-upstreams.py already advanced an installer-owned checkout to the
       # newest stable semantic-version tag. Custom source remains user-owned.
-      timeout --foreground --kill-after=15s 3600s docker compose build --pull honcho-api
+      timeout --foreground --kill-after=15s 3650s python3 -B ./managed-upstreams.py build-honcho --stack . --pull
     fi
     refresh_adaptive_resource_policy
     control_windows_native_services start

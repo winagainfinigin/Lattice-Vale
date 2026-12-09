@@ -152,7 +152,8 @@ assert 'provider_setup) [[ "$(opt_bool forceProviderSetup)" == true ]] || repair
 assert 'profiles) [[ "$(opt_bool forceProfileSetup)" == true ]] || repair_package_refresh_pending' in cfg
 assert 'docker compose pull --ignore-buildable' in cfg
 assert 'docker compose build --pull qmd' in cfg
-assert 'docker compose build --pull honcho-api' in cfg
+assert 'managed-upstreams.py build-honcho --stack . --pull' in cfg
+assert '["build"] + (["--pull"] if args.pull else []) + ["honcho-api"]' in (Path(__file__).resolve().parents[1]/'stack/managed-upstreams.py').read_text()
 assert 'docker pull "$hermes_image"' in cfg
 assert 'complete_repair_package_refresh' in cfg
 

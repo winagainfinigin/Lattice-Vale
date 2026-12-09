@@ -424,5 +424,105 @@ class RuntimeObservationTests(unittest.TestCase):
         self.assertIn('resume|update)',sh)
         self.assertIn('managed-plugins.py', (ROOT/'linux/bootstrap.sh').read_text())
 
+class ActivationGenerationTests(unittest.TestCase):
+    def test_generation_lease_classification(self):
+        generation = Path('/opt/data/installs/key/environments/new')
+        leases = generation.parent.parent / 'leases/environments'
+        expected = {leases/'new', generation/'.leases'}
+        self.assertEqual(worker.classify_generation_lease(generation, expected, {leases/'new'}), 'current')
+        self.assertEqual(worker.classify_generation_lease(generation, expected, {leases/'old'}), 'stale')
+        self.assertEqual(worker.classify_generation_lease(generation, expected, {generation.parent/'old'/'.leases'}), 'stale')
+        self.assertEqual(worker.classify_generation_lease(generation, expected, {Path('/tmp')}), 'unknown')
+        self.assertEqual(worker.classify_generation_lease(generation, expected, set()), 'unknown')
+
+    def test_exact_s6_slot_identity(self):
+        with patch.object(worker.subprocess, 'run', return_value=subprocess.CompletedProcess([],0,'up (pid 42 pgid 42) 5 seconds','')) as command:
+            self.assertTrue(worker.slot_matches_pid('default', 42))
+            self.assertFalse(worker.slot_matches_pid('assistant', 43))
+            self.assertFalse(worker.slot_matches_pid('../foreign', 42))
+            self.assertEqual(command.call_count, 2)
+
+    def test_provider_uses_specific_loader_not_generic_activation(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            target = home/'plugins/honcho'; target.mkdir(parents=True)
+            loader = types.ModuleType('hermes_cli.plugins_loader')
+            loader.missing_dependencies_in = Mock(return_value=[])
+            memory = types.ModuleType('plugins.memory')
+            memory.find_provider_dir = Mock(return_value=target)
+            provider = Mock(); provider.name = 'honcho'; provider.is_available.return_value = True
+            memory.load_memory_provider = Mock(return_value=provider)
+            modules = {'hermes_cli.plugins_loader':loader, 'plugins.memory':memory}
+            with patch.dict(sys.modules,modules), patch.object(worker,'gateway_dependency_generation',return_value=('current','generation verified')):
+                state, reason, restart = worker.verify_memory_provider(home, 'default', target)
+                self.assertEqual(state,'current'); self.assertIsNone(restart)
+                memory.load_memory_provider.assert_called_once_with('honcho',register_skills=False)
+                self.assertIn('memory I/O not tested',reason)
+                loader.missing_dependencies_in.return_value=['honcho-ai>=2.5.0,<3']
+                self.assertEqual(worker.verify_memory_provider(home,'default',target)[0],'deferred')
+                self.assertEqual(memory.load_memory_provider.call_count,1)
+                loader.missing_dependencies_in.return_value=[]
+                memory.find_provider_dir.return_value=home/'foreign'
+                self.assertEqual(worker.verify_memory_provider(home,'default',target)[0],'deferred')
+                memory.find_provider_dir.return_value=target
+                provider.is_available.return_value=False
+                self.assertEqual(worker.verify_memory_provider(home,'default',target)[0],'deferred')
+                provider.is_available.return_value=True
+                memory.load_memory_provider.return_value=None
+                self.assertEqual(worker.verify_memory_provider(home,'default',target)[0],'deferred')
+            with patch.dict(sys.modules,modules), patch.object(worker,'gateway_dependency_generation',return_value=('stale','old generation','default','a'*64)):
+                memory.load_memory_provider.return_value=provider
+                self.assertEqual(worker.verify_memory_provider(home,'assistant',target),('deferred','old generation',('default','a'*64)))
+
+    def test_worker_selects_pm_generation_for_activation_and_update_not_check(self):
+        pm=types.ModuleType('pm.environments'); pm.activate_dependencies=Mock()
+        with patch.dict(sys.modules, {'pm.environments':pm}), patch.dict(worker.os.environ, {'HERMES_HOME':'/opt/data'}), patch.object(worker,'maintain',return_value=response('current')), patch.object(worker,'verify_existing_activation',return_value=response('current')), contextlib.redirect_stdout(io.StringIO()):
+            for mode in ('check','activate','apply'):
+                with patch.object(worker.sys,'argv',['probe','default',mode]):
+                    worker.main()
+            self.assertEqual(pm.activate_dependencies.call_count,2)
+            pm.activate_dependencies.assert_called_with(Path('/opt/hermes'))
+
+
+class ActivationRecoveryTests(unittest.TestCase):
+    setUp = HostTests.setUp
+    run_maintenance = HostTests.run_maintenance
+    def test_published_pending_is_retained_even_with_success_status(self):
+        updated=dict(response('updated',True),activation_pending=True)
+        code,_=self.run_maintenance('apply',[response('available'),updated,response('current')])
+        self.assertEqual(code,3); self.assertEqual(host.read_pending(self.root),{'default'})
+
+    def test_review_publication_rc14_rechecks_catalog(self):
+        with patch.object(sys.stdin,'isatty',return_value=True), patch.object(sys.stdout,'isatty',return_value=True), patch.object(host.subprocess,'run',return_value=subprocess.CompletedProcess([],14)), patch.object(host,'worker',return_value=response('current')):
+            result=host.review_worker(self.root,self.container,'default','/opt/data',90)
+        self.assertTrue(result['changed']); self.assertTrue(result['activation_pending'])
+        self.assertIn('published catalog pin',result['reason'])
+
+    def test_shared_gateway_restart_deduplicated_and_not_repeated(self):
+        host.write_pending(self.root,{'default','assistant'})
+        stale=dict(response('deferred'),restart_required=True,restart_target='default',restart_generation='a'*64)
+        with patch.object(host,'worker',return_value=stale), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(host.maintain_stack(self.root,'probe-activation'),3)
+        self.assertEqual(out.getvalue().count('LATTICEVALE_PLUGIN_RESTART=default'),1)
+        self.assertEqual(host.read_pending(self.root),{'default','assistant'})
+        with patch.object(host,'worker',return_value=stale), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(host.maintain_stack(self.root,'probe-activation'),2)
+        self.assertNotIn('LATTICEVALE_PLUGIN_RESTART=',out.getvalue())
+        with patch.object(host,'worker',return_value=response('current')):
+            self.assertEqual(host.maintain_stack(self.root,'clear-activation'),0)
+        self.assertFalse(host.activation_path(self.root).exists())
+
+    def test_unknown_probe_never_restarts(self):
+        host.write_pending(self.root,{'default'})
+        with patch.object(host,'worker',return_value=response('deferred')), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(host.maintain_stack(self.root,'probe-activation'),2)
+        self.assertNotIn('LATTICEVALE_PLUGIN_RESTART=',out.getvalue())
+        self.assertEqual(host.read_pending(self.root),{'default'})
+
+    def test_legacy_journal_compatible(self):
+        host.activation_path(self.root).write_text(json.dumps({'schema':1,'profiles':['default']}))
+        self.assertEqual(host.read_activation_journal(self.root),({'default'},{}))
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
