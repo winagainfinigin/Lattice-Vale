@@ -1002,7 +1002,7 @@ def recover_pending_transaction(root, expected, state, actual, record):
     intended = {k: {m: (actual[k] if k in replacements else pending[k])[m]
                     for m in ('mem','cpu')} for k in expected}
     complete = all(actual[k][m] == intended[k][m] for k in expected for m in ('mem','cpu'))
-    def checked(candidate, planned=False):
+    def checked(candidate, planned=False, *, reclaim=False):
         if sum(x['mem'] for x in candidate.values()) > int(state['BUDGET_MIB']):
             raise RuntimeError('pending recovery exceeds canonical memory budget')
         if sum(x['cpu'] for x in candidate.values()) > _replacement_cpu_envelope(state, record):
@@ -1014,8 +1014,15 @@ def recover_pending_transaction(root, expected, state, actual, record):
                 goal[k]['swap'] = actual[k]['swap']
                 if goal[k]['swap'] > 0 and goal[k]['mem']*MIB > goal[k]['swap']:
                     raise RuntimeError(f'{k}: legacy recovery would exceed the verified combined ceiling')
-            elif k not in replacements and goal[k]['swap'] != (pending if planned else old)[k]['swap']:
-                raise RuntimeError(f'{k}: cannot prove journaled swap policy')
+            elif k not in replacements:
+                saved = (pending if planned else old)[k]
+                # A verified unchanged donor may return additional RAM during
+                # replacement-budget recovery, but not its swap-only allowance.
+                swap = saved['swap']
+                if reclaim:
+                    swap = _transaction_target({k: saved}, {k: candidate[k]})[k]['swap']
+                if goal[k]['swap'] != swap:
+                    raise RuntimeError(f'{k}: cannot prove journaled swap policy')
         return goal
     try:
         if complete and not record.get('ordinaryRecovery'):
@@ -1034,7 +1041,7 @@ def recover_pending_transaction(root, expected, state, actual, record):
         # Compose can restore a donor's canonical quota while a prior ordinary
         # transaction is pending. Both reconstructed vectors can then exceed
         # the envelope although the original leases were bounded. Recover only
-        # a previously journaled donation of an authenticated replacement;
+        # capacity restored by authenticated replacement, using verified donors;
         # never expand a replacement's canonical quota or invent a new lease.
         # Legacy/withdrawn journals do not establish a replayable swap policy.
         if not replacements or legacy or record.get('ordinaryRecovery'):
@@ -1051,6 +1058,7 @@ def recover_pending_transaction(root, expected, state, actual, record):
             raise RuntimeError('pending recovery has inconsistent historical swap policy') from original_error
         candidates = ((intended, pending, True), (target, old, False)) if complete else (
             (target, old, False), (intended, pending, True))
+        failures = []
         for candidate, source, planned in candidates:
             excess = [m for m, cap in caps.items() if sum(v[m] for v in candidate.values()) > cap]
             if not excess or any(sum(v[m] for v in source.values()) > cap for m, cap in caps.items()):
@@ -1059,13 +1067,31 @@ def recover_pending_transaction(root, expected, state, actual, record):
             for k in replacements:
                 for metric in excess:
                     rebound[k][metric] = min(rebound[k][metric], source[k][metric])
-            if any(rebound[k]['cpu'] < candidate[k]['cpu'] and
-                   rebound[k]['cpu'] < cpu_donor_floor(k, expected[k]['cpu']) for k in replacements):
-                continue
             try:
+                if any(rebound[k]['cpu'] < candidate[k]['cpu'] and
+                       rebound[k]['cpu'] < cpu_donor_floor(k, expected[k]['cpu']) for k in replacements):
+                    raise RuntimeError('restored CPU donation below priority donor floor')
                 goal = checked(rebound, planned=planned)
-            except RuntimeError:
-                continue
+            except RuntimeError as donor_error:
+                failures.append(str(donor_error))
+                # A recreated donor may now be busy. Apply the same bounded
+                # donor selection as normal replacement recovery to the exact
+                # reconstructed journal vector, with LIVE cgroup telemetry.
+                # No new allocation or expansion of a replacement is authorized.
+                # The planners independently require that the original vector
+                # was bounded and that recreation explains the excess.
+                observed_candidate = {k: {**actual[k], **candidate[k]} for k in expected}
+                try:
+                    memory = _replacement_budget_plan(expected, state, observed_candidate,
+                                                      source, replacements)
+                    cpu = _replacement_cpu_plan(expected, state, observed_candidate,
+                                                source, replacements, envelope)
+                    alternate = {k: {'mem': memory[k]['mem'] if memory else candidate[k]['mem'],
+                                     'cpu': cpu[k] if cpu else candidate[k]['cpu']} for k in expected}
+                    goal = checked(alternate, planned=planned, reclaim=True)
+                except RuntimeError as alternate_error:
+                    failures.append(str(alternate_error))
+                    continue
             # Rebind the ordinary journal BEFORE Docker changes a new ID.
             # Its prior vector is the independently inspected live state (which
             # may already exceed the envelope), and its target is bounded.
@@ -1081,6 +1107,9 @@ def recover_pending_transaction(root, expected, state, actual, record):
             actual = fresh
             break
         else:
+            if failures:
+                raise RuntimeError(f'{original_error}; recovery candidates rejected: ' +
+                                   '; '.join(dict.fromkeys(failures))) from original_error
             raise original_error
     # Keep the durable ordinary journal until the entire target is verified.
     perform(root, expected, actual, goal, legacy_fixed_swap=legacy)

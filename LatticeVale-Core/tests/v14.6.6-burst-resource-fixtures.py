@@ -1976,7 +1976,7 @@ print('PASS pending later canonical replacement recovery: audit vector, topology
 # pending transaction. Both reconstructed recovery vectors exceeded RAM by
 # 26 MiB; the rollback also exceeded CPU by 400m. Rebind the original lease
 # to current IDs durably, without discarding the journal or changing budgets.
-def ordinary_recreated_donor_fixture(case='exact', compact=False):
+def ordinary_recreated_donor_fixture(case='exact', compact=False, *, workload='original', entry='static'):
     from copy import deepcopy
     # canonical RAM, floor, CPU, previous RAM/CPU, pending CPU, charge,
     # previous combined swap ceiling in bytes, observed CPU, recreated
@@ -2023,8 +2023,23 @@ def ordinary_recreated_donor_fixture(case='exact', compact=False):
     if case=='complete':
         for k,v in rows.items():
             if not v[9]: live[k].update(pending[k])
+    if workload=='observed':
+        # Dec 13 live trace: the original donor is busy; unchanged QMD is
+        # the only role with 32 MiB of safe reclaimable capacity.
+        charges = {'hermes':962, 'synapse-db':219, 'synapse':236, 'searxng-valkey':34,
+                   'searxng':187, 'qmd':71, 'qmd-indexer':567, 'ollama':5920,
+                   'honcho-db':232, 'honcho-redis':74, 'honcho-api':465, 'honcho-deriver':267}
+        for k in live: live[k]['memory_current_mib']=charges[k]
     if case=='high-charge': live['searxng']['memory_current_mib']=205
+    if case=='no-headroom':
+        for v in live.values(): v['memory_current_mib']=v['mem']
+    if case=='unknown-headroom':
+        for v in live.values(): v.pop('memory_current_mib',None)
     if case=='missing-charge': live['searxng'].pop('memory_current_mib')
+    if case in ('swap-zero','swap-unlimited','swap-custom'):
+        for vector in (old,pending,live):
+            vector['qmd']['swap'] = (0 if case=='swap-zero' else -1 if case=='swap-unlimited'
+                                     else vector['qmd']['mem']*module.MIB + 13*module.MIB)
     if case=='foreign-drift': live['ollama']['cpu']=old['ollama']['cpu']+1
     if case=='noncanonical': live['searxng']['mem']+=1
     if case=='swap-drift': live['ollama']['swap']+=module.MIB
@@ -2039,7 +2054,13 @@ def ordinary_recreated_donor_fixture(case='exact', compact=False):
         for v in (*old.values(),*pending.values()): v.pop('swap')
     if case=='withdrawn': record['ordinaryRecovery']=True
     calls=[]
-    def inspect(*args): return deepcopy(live)
+    inspections=0
+    def inspect(*args):
+        nonlocal inspections
+        inspections+=1
+        if case=='charge-race' and inspections==3:
+            live['qmd']['memory_current_mib']=1000
+        return deepcopy(live)
     def compose(*args): return {k:{'name':v['name'],'memory':v['mem']*module.MIB,'cpu':v['cpu']*10**6} for k,v in expected.items()}
     def run(args,cwd,timeout=18):
         assert args[:2]==['docker','update']
@@ -2052,7 +2073,10 @@ def ordinary_recreated_donor_fixture(case='exact', compact=False):
         calls.append(tuple(args))
         if args[2]=='--memory':
             mem=int(args[3][:-1]); swap=int(args[5][:-1]) if '--memory-swap' in args else live[k]['swap']
-            assert swap-live[k]['swap']==(mem-live[k]['mem'])*module.MIB
+            if live[k]['swap']>0:
+                assert swap-live[k]['swap']==(mem-live[k]['mem'])*module.MIB
+            else:
+                assert swap==live[k]['swap']
             assert mem>live[k]['memory_current_mib']+64
             live[k].update(mem=mem,swap=swap)
         else: live[k]['cpu']=round(float(args[3])*1000)
@@ -2069,7 +2093,11 @@ def ordinary_recreated_donor_fixture(case='exact', compact=False):
               patch.object(module,'_static_compose_limits',side_effect=compose),
               patch.object(module,'override_eligible',return_value=case!='override'),
               patch.object(module,'run',side_effect=run)):
-            try: module.reconcile_static_limits(root)
+            def recover():
+                if entry=='timer': return module.run_once(root)
+                if entry=='prepare': return module.run_once(root,restore=True,prepare_repair=True)
+                return module.reconcile_static_limits(root)
+            try: recover()
             except SystemExit:
                 assert case in ('interrupt','later-replacement')
                 assert module.read_json(store)['pending'] is not None
@@ -2077,18 +2105,18 @@ def ordinary_recreated_donor_fixture(case='exact', compact=False):
                     # Another canonical Compose recreation before retry.
                     k='qmd'; prev=live[k]['mem']; live[k].update(id='later-qmd',mem=expected[k]['mem'],cpu=expected[k]['cpu'])
                     live[k]['swap']+=(live[k]['mem']-prev)*module.MIB
-                assert module.reconcile_static_limits(root)==0
+                assert recover()==0
             except RuntimeError:
                 if case=='update-failure':
                     assert module._same_limits(live,before_live)
                     assert module.read_json(store)['pending'] is not None
-                    assert module.reconcile_static_limits(root)==0
+                    assert recover()==0
                 else:
-                    assert case in ('high-charge','missing-charge','foreign-drift','noncanonical','swap-drift',
-                                    'bad-historical-swap','reused-id','stale','override','legacy','withdrawn'),case
+                    assert case in ('no-headroom','unknown-headroom','foreign-drift','noncanonical','swap-drift',
+                                    'bad-historical-swap','reused-id','stale','override','legacy','withdrawn','charge-race'),case
                     assert not calls and store.read_bytes()==before
                     return
-            assert case in ('exact','complete','interrupt','later-replacement','cpu-only','memory-only','update-failure'),case
+            assert case in ('exact','complete','interrupt','later-replacement','cpu-only','memory-only','update-failure','high-charge','missing-charge','swap-zero','swap-unlimited','swap-custom'),case
             assert calls
             assert module.verify_snapshot(root)
             final=module.read_json(store)
@@ -2096,11 +2124,37 @@ def ordinary_recreated_donor_fixture(case='exact', compact=False):
             assert sum(v['mem'] for v in live.values())<=budget
             assert sum(v['cpu'] for v in live.values())<=envelope
             assert all(final['services'][k]['id']==live[k]['id'] for k in live)
+            if case in ('high-charge','missing-charge') or workload=='observed':
+                assert live['searxng']['mem']==before_live['searxng']['mem']
+            if workload=='observed' and not compact and case=='exact':
+                assert live['qmd']['mem']==1024
+                assert sum(v['mem'] for v in live.values())==11216
+                assert sum(v['cpu'] for v in live.values())==3600
+                assert all(live[k]['mem']==before_live[k]['mem'] for k in live if k!='qmd')
+            if case!='later-replacement':
+                for k in live:
+                    if before_live[k]['swap']>0:
+                        assert live[k]['swap']-live[k]['mem']*module.MIB==before_live[k]['swap']-before_live[k]['mem']*module.MIB
+                    else:
+                        assert live[k]['swap']==before_live[k]['swap']
             count=len(calls); assert module.reconcile_static_limits(root)==0 and len(calls)==count
 
 for case in ('exact','complete','interrupt','later-replacement','cpu-only','memory-only','update-failure','high-charge','missing-charge',
-             'foreign-drift','noncanonical','swap-drift','bad-historical-swap','reused-id','stale','override','legacy','withdrawn'):
+             'foreign-drift','noncanonical','swap-drift','bad-historical-swap','reused-id','stale','override','legacy','withdrawn','no-headroom','unknown-headroom'):
     ordinary_recreated_donor_fixture(case)
 for case in ('exact','interrupt','later-replacement'):
     ordinary_recreated_donor_fixture(case,compact=True)
 print('PASS Dec 13 ordinary pending recreation: exact observed limits, CPU/RAM, reduced topology, interruption and fail-closed recovery')
+
+# Exercise the actual loaded profile, another replacement, partial failure,
+# missing telemetry, and both controller entry points. Never require a busy
+# donor to shrink just because its original transaction was interrupted.
+for case in ('exact','complete','interrupt','later-replacement','update-failure',
+             'high-charge','missing-charge','no-headroom','unknown-headroom','charge-race',
+             'swap-zero','swap-unlimited','swap-custom'):
+    ordinary_recreated_donor_fixture(case,workload='observed')
+for entry in ('timer','prepare'):
+    ordinary_recreated_donor_fixture('exact',workload='observed',entry=entry)
+for case in ('exact','interrupt','later-replacement','high-charge','no-headroom'):
+    ordinary_recreated_donor_fixture(case,compact=True,workload='observed')
+print('PASS live-charge-aware ordinary pending recovery: alternate verified donor, preserved swap, entry points, interruption and no-headroom refusal')
