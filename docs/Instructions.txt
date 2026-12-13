@@ -1,4 +1,4 @@
-LATTICEVALE v14.7.2 — INSTRUCTIONS
+LATTICEVALE v14.7.3 — INSTRUCTIONS
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 

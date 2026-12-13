@@ -1,4 +1,9 @@
-# LatticeVale 14.7.2 maintenance verification and scope
+# LatticeVale 14.7.3 maintenance verification and scope
+
+## 14.7.3 candidate qualification
+
+The deterministic fixtures retain all existing checks and add bounded synthetic embedding-probe coverage. The Windows CI job executes isolated WinGet, relay and upgrade-decision fixtures in both Windows PowerShell 5.1 and PowerShell 7; live WSL and hardware qualification are distinct gates. Passive audits never send synthetic inference or mutate models. `./manage.sh verify-honcho-embedding [seconds]` is explicit, sends a single synthetic request through the configured local route, and defaults to 180 seconds (operator may select 1–900). It never retries or unloads a model on timeout. It verifies a finite 1536-dimensional response, not real memory writes or queue completion. A timeout or ambiguous configuration is unverified, not evidence authorizing automatic repair. Run on an appropriate idle or disposable stack; it can load a model and compete with existing requests. The test uses the mounted configuration, not a proof that every application-level override has been exercised.
+
 
 ## 14.7.2 corrective overlay: stopped-stack readiness and scoped search-image maintenance
 

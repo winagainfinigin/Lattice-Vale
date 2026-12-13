@@ -1,6 +1,12 @@
-# LatticeVale v14.7.2
+# LatticeVale v14.7.3
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
+
+## What’s new in 14.7.3 (candidate)
+
+- Preserve the v14.7.2 security and live-resource-recovery overlays, schemas and existing data. A consistent 14.7.2 installation uses ordinary repair rather than a forced upstream refresh.
+- Distinguish service health from inference completion; provide an explicit bounded Honcho embedding test (`./manage.sh verify-honcho-embedding`). No automatic probe, retry, forced model unload or new inference policy is introduced on ordinary verification.
+- Correct WinGet no-match classification and avoid redundant requests to start an already-running relay. Hardware qualification and end-to-end inference remain separate release gates.
 
 ## What’s new in 14.7.2
 
@@ -20,7 +26,7 @@ by this source candidate.** A changed-files ZIP is a source-tree overlay, never 
 
 ## Release history — major features and their introduction
 
-Selected feature-bearing milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.2; later releases may change their implementation, defaults, or prerequisites. Routine bug fixes, documentation-only releases and maintenance-only releases without major capabilities are omitted. Same-version feature overlays are included under their release number. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
+Selected feature-bearing milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.3; later releases may change their implementation, defaults, or prerequisites. Routine bug fixes, documentation-only releases and maintenance-only releases without major capabilities are omitted. Same-version feature overlays are included under their release number. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
 
 | Introduced or expanded in | Major feature improvement |
 | --- | --- |
@@ -82,9 +88,9 @@ Read-only diagnosis includes `./manage.sh repair --plan`; the secret-free
 `resource-policy-report.txt` records derived resource budgets. Derivation proceeds
 **options → hardware → backend capability/health → resource policy → generated runtime configuration**.
 
-For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.2 installer source release and choose **Resume / repair installation**.
+For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.3 installer source release and choose **Resume / repair installation**.
 Changed-files ZIPs are **source-tree overlays**; never extract it directly into a live `~/hermes-stack`.
-Historical hotfix archives are **not a v14.7.2 installation requirement**.
+Historical hotfix archives are **not a v14.7.3 installation requirement**.
 The v14.6.6 update-on-availability policy uses the v14.6.2 upstream resolver **without an elapsed-day gate**;
 a **bundle-version change by itself** does not trigger an unrelated managed software refresh.
 
@@ -92,7 +98,7 @@ a **bundle-version change by itself** does not trigger an unrelated managed soft
 
 The v14.6.2 bootstrap staging correction, v14.6.6 CPU/RAM demand scheduler,
 v14.6.7/8 transaction/rebind protections and v14.6.9 memory-pressure safeguards
-are inherited by v14.7.2. Their individual patch instructions belong in
+are inherited by v14.7.3. Their individual patch instructions belong in
 [CHANGELOG.md](docs/CHANGELOG.md), not this current-release guide.
 
 The earlier **Ubuntu Pro integration removed** policy does not uninstall an

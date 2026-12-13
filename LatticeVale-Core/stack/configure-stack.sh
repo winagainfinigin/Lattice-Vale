@@ -2427,7 +2427,7 @@ verify_honcho_embedding_model() {
     base="$(native_ollama_ready_base_url)" || { echo 'Could not establish native Windows Ollama through the verified WSL relay.' >&2; return 1; }
     base="${base%/}/v1"
     timeout --foreground --kill-after=15s 240s python3 - "$model" "$base" <<'PY_NATIVE_OLLAMA_EMBED_CHECK' || rc=$?
-import json,sys,urllib.request
+import json,sys,urllib.request,math
 model=sys.argv[1]; base=sys.argv[2].rstrip('/')
 body=json.dumps({
     'model':model,
@@ -2441,14 +2441,19 @@ req=urllib.request.Request(
     headers={'Content-Type':'application/json'},
     method='POST',
 )
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 try:
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(req, timeout=180) as resp:
         payload=json.load(resp)
     vector=payload['data'][0]['embedding']
-    if not isinstance(vector,list) or len(vector)!=1536:
-        raise RuntimeError(f'expected 1536 dimensions, received {len(vector) if isinstance(vector,list) else "non-vector output"}')
+    if (not isinstance(vector,list) or len(vector)!=1536 or
+            not all(type(x) in (float,int) and math.isfinite(x) for x in vector)):
+        raise RuntimeError(f'expected 1536 finite numeric dimensions, received {len(vector) if isinstance(vector,list) else "non-vector output"}')
 except Exception as exc:
-    print(f"Native Ollama embedding verification failed for {model}: {exc}", file=sys.stderr)
+    print(f"Native Ollama embedding verification failed for {model}: {type(exc).__name__}", file=sys.stderr)
     print('Honcho requires an Ollama embedding model that succeeds through /v1/embeddings with dimensions=1536.', file=sys.stderr)
     print('The model does not need to be downloaded manually; LatticeVale pulls missing selected models through the native Ollama API.', file=sys.stderr)
     print('Rerun the installer and choose Resume / repair after correcting Ollama/model availability.', file=sys.stderr)
@@ -2461,7 +2466,7 @@ PY_NATIVE_OLLAMA_EMBED_CHECK
     timeout --foreground --kill-after=15s 240s docker run --rm -i --network hermes-backend \
       --add-host "windows.host:${host_ip}" \
       --entrypoint /app/.venv/bin/python hermes-honcho:local - "$model" "$base" <<'PY_OLLAMA_EMBED_CHECK' || rc=$?
-import json,sys,urllib.request
+import json,sys,urllib.request,math
 model=sys.argv[1]; base=sys.argv[2].rstrip('/')
 body=json.dumps({
     'model':model,
@@ -2475,14 +2480,19 @@ req=urllib.request.Request(
     headers={'Content-Type':'application/json'},
     method='POST',
 )
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 try:
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(req, timeout=180) as resp:
         payload=json.load(resp)
     vector=payload['data'][0]['embedding']
-    if not isinstance(vector,list) or len(vector)!=1536:
-        raise RuntimeError(f'expected 1536 dimensions, received {len(vector) if isinstance(vector,list) else "non-vector output"}')
+    if (not isinstance(vector,list) or len(vector)!=1536 or
+            not all(type(x) in (float,int) and math.isfinite(x) for x in vector)):
+        raise RuntimeError(f'expected 1536 finite numeric dimensions, received {len(vector) if isinstance(vector,list) else "non-vector output"}')
 except Exception as exc:
-    print(f"Local embedding verification failed for {model}: {exc}", file=sys.stderr)
+    print(f"Local embedding verification failed for {model}: {type(exc).__name__}", file=sys.stderr)
     print('Honcho requires an Ollama embedding model that succeeds through /v1/embeddings with dimensions=1536.', file=sys.stderr)
     print('Rerun the installer and choose Resume / repair after correcting Ollama/model availability.', file=sys.stderr)
     raise SystemExit(1)
@@ -2490,13 +2500,16 @@ print(f'Honcho embedding verification passed: {model} -> 1536 dimensions.')
 PY_OLLAMA_EMBED_CHECK
   fi
 
-  unload_ollama_model "$model"
   if (( rc != 0 )); then
     if (( rc == 124 || rc == 137 )); then
       echo "Embedding verification exceeded the 4-minute safety timeout for '$model'. The installer stopped this check instead of hanging indefinitely." >&2
     fi
+    # A client timeout does not establish that the backend stopped processing.
+    # Do not submit a second unload request against a possibly occupied runtime.
+    echo 'Embedding capability is unverified; no forced unload or retry after a failed probe.' >&2
     return "$rc"
   fi
+  unload_ollama_model "$model"
 }
 
 read_yes_no() {
@@ -8230,3 +8243,6 @@ else
   echo 'Recovery-aware configuration complete.'
 fi
 echo 'Run ./manage.sh audit for the state-aware verification report.'
+if [[ "$(opt_bool honcho)" == true ]]; then
+  echo 'Honcho service readiness does not prove current memory I/O or model switching. Optional synthetic embedding verification: ./manage.sh verify-honcho-embedding (may load a model).'
+fi

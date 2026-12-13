@@ -854,7 +854,7 @@ def qmd_tag_image_id(stack: Path) -> str:
 
 
 def qmd_stable_version() -> str:
-    request = Request("https://registry.npmjs.org/@tobilu%2Fqmd/latest", headers={"User-Agent":"LatticeVale-managed-build/14.7.2"})
+    request = Request("https://registry.npmjs.org/@tobilu%2Fqmd/latest", headers={"User-Agent":"LatticeVale-managed-build/14.7.3"})
     with urlopen(request, timeout=20) as response:
         value = json.loads(response.read(2*1024*1024+1))
     version = value.get("version") if isinstance(value,dict) else None

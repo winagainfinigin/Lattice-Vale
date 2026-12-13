@@ -1,3 +1,10 @@
+## v14.7.3 reliability candidate
+
+- Preserve the exact 14.7.2 security/live-resource-recovery baseline, including the bounded recovery fallback and existing resource/swap policy. No model limits, resource quotas, schema or dependency pin changes.
+- Classify the documented WinGet exact-list no-match HRESULT separately from errors; existing executable and registration safeguards remain. Avoid redundant starts of an already-running Windows relay, while keeping endpoint verification authoritative.
+- Report inference as untested in passive health audits; add an explicit synthetic 1536-dimensional embedding check through the generated Honcho container route, with bounded execution and sanitized output. A timeout is unverified, not a diagnosis or authorization for restart/repair. Strengthen fresh/refresh embedding checks to require finite numbers and avoid an unload request after a failed probe.
+- Ordinary consistent 14.7.2 to 14.7.3 maintenance upgrades preserve existing options and skip unnecessary forced upstream refresh. Native Windows/WSL, GPU, full lifecycle and application workload qualification remain required.
+
 ## 14.7.2 corrective source overlay — platform-aware Docker image identity
 
 - Fix the confirmed Docker containerd-store false deployment mismatch: the running Synapse PostgreSQL 16.16 container and local `postgres:16-alpine` tag expose different top-level IDs but the same linux/amd64 manifest. Compare the actual container manifest against a bounded, explicit-platform inspection of the immutable local image ID. Legacy classic-store identity comparisons retain exact image-ID behavior; missing or conflicting modern evidence is unverified, not permission to replace an image.

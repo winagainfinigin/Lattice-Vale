@@ -3257,6 +3257,12 @@ function Get-LatticeValeRepairOriginInfo(
         ($stateVersion -eq '' -or $stateVersion -eq $optionVersion) -and $optionSchema -eq $CurrentSchema) {
         $maintenanceUpgrade = $true
     }
+    # 14.7.3 preserves schemas and the 14.7.2 runtime/identity contracts. The
+    # ordinary repair stages current source without forcing an unrelated image refresh.
+    if ($BundleVersion -eq '14.7.3' -and $optionVersion -eq '14.7.2' -and
+        ($stateVersion -eq '' -or $stateVersion -eq $optionVersion) -and $optionSchema -eq $CurrentSchema) {
+        $maintenanceUpgrade = $true
+    }
     $needsMigration = ($versionMismatch -and -not $maintenanceUpgrade) -or $schemaMismatch -or $metadataMismatch
 
     $origin = if (-not [string]::IsNullOrWhiteSpace($optionVersion)) { $optionVersion } elseif (-not [string]::IsNullOrWhiteSpace($stateVersion)) { $stateVersion } else { 'legacy/unknown' }
@@ -6119,10 +6125,18 @@ function Invoke-LatticeValeBridgeRefresh([object]$Paths, [int]$WaitSeconds = 120
     # helper invoked stack recovery before probing healthy backends and the parent
     # emitted no heartbeat while waiting.
     try {
-        Start-ScheduledTask -TaskName $Paths.TaskName -ErrorAction Stop
+        $task = Get-ScheduledTask -TaskName $Paths.TaskName -ErrorAction Stop
+        if ([string]$task.State -ne 'Running') {
+            Start-ScheduledTask -TaskName $Paths.TaskName -ErrorAction Stop
+        }
     } catch {
-        Write-Warning "Windows WSL native relay task could not be started: $($_.Exception.Message)"
-        return $false
+        # A logon trigger may have started the task between observation and start.
+        # A running task still must pass the existing endpoint readiness checks.
+        $task = Get-ScheduledTask -TaskName $Paths.TaskName -ErrorAction SilentlyContinue
+        if (-not $task -or [string]$task.State -ne 'Running') {
+            Write-Warning "Windows WSL native relay task could not be started: $($_.Exception.Message)"
+            return $false
+        }
     }
 
     $startedUtc = [DateTime]::UtcNow
@@ -7404,8 +7418,13 @@ function Test-WingetPackageInstalled([string]$Id) {
     if (-not $winget) { return $null }
     try {
         $probe = Invoke-NativeProcessCapture 'winget.exe' @('list','--exact','--id',$Id,'--disable-interactivity') 30
+        # WinGet list returns a nonzero HRESULT for an exact query with no matches.
+        # Treat only that documented result as negative inventory; a failed source,
+        # timeout, policy error or unavailable client remains unknown.
+        if ($probe.TimedOut) { return $null }
+        if ($probe.ExitCode -eq -1978335212) { return $false } # 0x8A150014 NO_APPLICATIONS_FOUND
         if (-not $probe.Success) { return $null }
-        $text = [string]$probe.Text
+        $text = [string]$probe.StdOut
         return [bool]($text -match [regex]::Escape($Id))
     } catch { return $null }
 }

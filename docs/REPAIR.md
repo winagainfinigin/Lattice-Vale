@@ -1,4 +1,4 @@
-# LatticeVale 14.7.2 backup inspection and manual recovery
+# LatticeVale 14.7.3 backup inspection and manual recovery
 
 ## 14.7.2 same-version corrective overlay — deployed image and maintenance verification
 

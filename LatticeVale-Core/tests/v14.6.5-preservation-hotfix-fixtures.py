@@ -241,3 +241,16 @@ assert 'tailscale/tailscale' not in compose
 assert 'registration_shared_secret' in (ROOT/'stack/configure-stack.sh').read_text()
 assert 'maxConnections=512' in installer
 print('14.6.5 stealth security boundaries: PASS')
+
+# 14.7.3 source contracts: keep registration guards and recognize only the
+# documented WinGet no-applications HRESULT. Runtime PowerShell tests are separate.
+winget=ps[ps.index('function Test-WingetPackageInstalled'):ps.index('function Get-ObsidianInstallState')]
+assert 'if ($probe.TimedOut) { return $null }' in winget
+assert 'if ($probe.ExitCode -eq -1978335212) { return $false }' in winget
+assert 'if (-not $probe.Success) { return $null }' in winget
+assert '[string]$probe.StdOut' in winget
+assert "($BundleVersion -eq '14.7.3' -and $optionVersion -eq '14.7.2'" in ps
+relay=ps[ps.index('function Invoke-LatticeValeBridgeRefresh'):ps.index('function Get-LatticeValeRelayPowerShellCandidates')]
+assert "if ([string]$task.State -ne 'Running')" in relay
+assert 'Test-HttpEndpointNoProxy' in relay
+print('14.7.3 WinGet/relay/maintenance-upgrade source contracts PASS')

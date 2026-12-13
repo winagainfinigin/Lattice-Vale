@@ -124,3 +124,97 @@ assert _record(_observation, "missing", 101) is None
 assert _record({}, "default", 101) is None
 assert _record({"activation": {"status":"assessed", "profiles":{"default":{"status":"invalid", "observedAt":100}}}}, "default", 101) is None
 print("PASS bounded dependency diagnostics and historical profile activation classification")
+
+# 14.7.3: synthetic inference verification is opt-in, strictly bounded and
+# separate from readiness. Exercise the actual command builder and child code.
+import importlib.util, io, math, sys, http.client, signal, urllib.request
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location('inference_audit', AUDIT)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+opts = {'honcho': True, 'ollamaBackend': 'managed', 'localEmbeddingModel': 'fixture:4b'}
+assert mod.honcho_embedding_route(opts) == ('fixture:4b', 'http://ollama:11434/v1')
+native = {**opts, 'ollamaBackend': 'windows-native', 'windowsOllamaBridgePort': 12345}
+assert mod.honcho_embedding_route(native) == ('fixture:4b', 'http://windows.host:12345/v1')
+for fallback, base in [('managed', 'http://ollama:11434/v1'), ('windows-native', 'http://windows.host:12345/v1'), ('none', 'http://windows.host:12345/v1')]:
+    assert mod.honcho_embedding_route({**native, 'localTextBackend': 'directml', 'useGpuAcceleration': True, 'directmlFallbackPolicy': fallback}) == ('fixture:4b', base)
+for invalid in ({**opts, 'ollamaBackend': 'external'}, {**native, 'windowsOllamaBridgePort': 65536}, {**opts, 'localEmbeddingModel': ''}, {**opts, 'honcho': False}):
+    assert mod.honcho_embedding_route(invalid) is None
+probe = Mock(return_value=(0, '{"status":"PASS","httpStatus":200,"dimensions":1536,"secret":"not-for-output"}'))
+res = mod.verify_honcho_embedding(ROOT, opts, 12, probe)
+assert res['status'] == 'PASS' and 'secret' not in res
+probe.assert_called_once()
+assert probe.call_args.args[0][:5] == ['docker','compose','exec','-T','honcho-api']
+assert probe.call_args.args[0][-3:] == ['fixture:4b','http://ollama:11434/v1','12']
+assert probe.call_args.kwargs['timeout'] == 27
+for rc, output, expected_status in [
+    (124,'','TIMEOUT_UNVERIFIED'), (1,'private upstream error','TRANSPORT_UNVERIFIED'),
+    (0,'{"status":"PASS","httpStatus":200,"dimensions":1}','TRANSPORT_UNVERIFIED'),
+    (3,'{"status":"RESPONSE_UNVERIFIED","private":"hidden"}','RESPONSE_UNVERIFIED'),
+    (0,'[]','TRANSPORT_UNVERIFIED'), (1,'{"status":"PASS","httpStatus":200,"dimensions":1536}','TRANSPORT_UNVERIFIED')]:
+    mock = Mock(return_value=(rc, output))
+    res = mod.verify_honcho_embedding(ROOT, opts, 1, mock)
+    assert res['status'] == expected_status and 'private' not in str(res), res
+    mock.assert_called_once()
+for invalid, seconds in [({**opts,'honcho':False},1),(opts,0),(opts,901),(opts,True)]:
+    mock = Mock()
+    assert mod.verify_honcho_embedding(ROOT, invalid, seconds, mock)['status'] != 'PASS'
+    mock.assert_not_called()
+
+from contextlib import redirect_stdout
+config = b'''[embedding]
+VECTOR_DIMENSIONS = 1536
+[embedding.model_config]
+transport = "openai"
+model = "fixture:4b"
+[embedding.model_config.overrides]
+base_url = "http://ollama:11434/v1"
+'''
+
+def child_test(response, expected, *, status=200, configuration=config, raise_error=None):
+    connection = Mock()
+    reply = Mock(status=status)
+    reply.read.return_value = response
+    connection.getresponse.return_value = reply
+    if raise_error:
+        connection.getresponse.side_effect = raise_error
+    out = io.StringIO()
+    with patch('builtins.open', return_value=io.BytesIO(configuration)), patch.object(http.client, 'HTTPConnection', return_value=connection) as http_mock, patch.object(signal, 'signal'), patch.object(signal,'alarm'), patch.object(sys,'argv',['-c','fixture:4b','http://ollama:11434/v1','1']), redirect_stdout(out):
+        try:
+            exec(compile(mod._HONCHO_EMBEDDING_PROBE, '<probe>', 'exec'), {})
+        except SystemExit as e:
+            assert e.code == (0 if expected == 'PASS' else 3), out.getvalue()
+        else:
+            raise AssertionError('child probe failed to report a result')
+    assert json.loads(out.getvalue())['status'] == expected, out.getvalue()
+    if expected == 'CONFIG_UNVERIFIED':
+        http_mock.assert_not_called()
+    else:
+        http_mock.assert_called_once_with('ollama',11434,timeout=1)
+        connection.request.assert_called_once()
+        assert connection.request.call_args.args[1] == '/v1/embeddings'
+        assert json.loads(connection.request.call_args.args[2])['dimensions'] == 1536
+        connection.close.assert_called_once()
+
+for vector, status in [([0.1]*1536,'PASS'),([0.0]*1535,'RESPONSE_UNVERIFIED'),([True]*1536,'RESPONSE_UNVERIFIED'),([float('nan')]*1536,'RESPONSE_UNVERIFIED'),([float('inf')]*1536,'RESPONSE_UNVERIFIED'),(['private']*1536,'RESPONSE_UNVERIFIED')]:
+    child_test(json.dumps({'data':[{'embedding':vector}]}).encode(),status)
+child_test(b'private error','HTTP_UNVERIFIED', status=503)
+child_test(b'', 'REQUEST_UNVERIFIED')
+child_test(b'X'*(1024*1024+1), 'RESPONSE_UNVERIFIED')
+child_test(b'', 'TIMEOUT_UNVERIFIED', raise_error=TimeoutError())
+child_test(b'', 'CONFIG_UNVERIFIED', configuration=config.replace(b'http://ollama:11434/v1', b'http://external.example/v1'))
+print('14.7.3 synthetic embedding fixtures: managed/native/DirectML routes, finite vector, malformed responses, timeout, no external route, no retry and privacy PASS')
+
+# A real POSIX alarm must terminate a slow child even when its HTTP library has
+# not yet returned. No socket or actual container is used in this fixture.
+slow_script = '''import sys,io,time,http.client
+from unittest.mock import Mock,patch
+connection=Mock()
+connection.getresponse.side_effect=lambda: time.sleep(10)
+with patch('builtins.open',return_value=io.BytesIO(%r)), patch.object(http.client,'HTTPConnection',return_value=connection):
+    sys.argv=['-c','fixture:4b','http://ollama:11434/v1','1']
+    exec(compile(%r,'<child>','exec'),{})
+''' % (config, mod._HONCHO_EMBEDDING_PROBE)
+slow = subprocess.run([sys.executable,'-B','-c',slow_script],capture_output=True,text=True,timeout=5)
+assert slow.returncode==3 and json.loads(slow.stdout)['status']=='TIMEOUT_UNVERIFIED', (slow.returncode,slow.stdout,slow.stderr)
+print('14.7.3 child wall-clock deadline fixture PASS')

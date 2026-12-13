@@ -3,7 +3,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]; REPO=ROOT.parent
 version=(ROOT/'VERSION.txt').read_text(encoding='ascii').strip()
 display_version = f'{version} Hotfix' if version == '14.6.2' else version
-assert version in {'14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2'}
+assert version in {'14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3'}
 assert (REPO/'README.md').read_text(encoding='utf-8').startswith(f'# LatticeVale v{display_version}\n')
 assert (ROOT/'README.md').read_text(encoding='utf-8').startswith(f'# LatticeVale v{display_version} — Technical README\n')
 assert (REPO/'docs/README.md').read_text(encoding='utf-8').startswith(f'# LatticeVale v{display_version} — Stable\n')

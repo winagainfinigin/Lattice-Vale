@@ -11,6 +11,8 @@ Usage: ./manage.sh COMMAND [ARG]
   status                 Show current Hermes/service state without treating normal startup as failure
   verify [seconds]       Wait up to 300s (or supplied timeout) for the selected stack to become healthy
   audit                  State-aware read-only audit (includes incomplete/legacy state)
+  verify-honcho-embedding [seconds]
+                         Explicit synthetic local embedding request (default 180s, max 900s); may load a model
   diagnose               Canonical hardware/backend/resource diagnostic summary
   diagnose-gpu           Refresh and print canonical Windows/WSL hardware capabilities
   diagnose-backends      Refresh and print backend capabilities/selection
@@ -636,6 +638,9 @@ verify() {
         fi
         if [[ "$(jq -r '.verificationPending // false' <<<"$confirmed_audit")" == true ]]; then
           echo 'Service health passed; some deployment/profile evidence remains unverified. See ./manage.sh audit and repair --plan; no automatic image replacement is authorized by missing evidence.' >&2
+        fi
+        if [[ "$(jq -r '(.inferenceVerification // {}) | [.[] | select(. == "NOT_TESTED")] | length' <<<"$confirmed_audit")" != 0 ]]; then
+          echo 'Inference completion is not established by service health. For selected Honcho embeddings, use the explicit ./manage.sh verify-honcho-embedding test when appropriate.'
         fi
         # Do not print private task descriptions from the separate status command.
         status --health-only
@@ -1677,6 +1682,9 @@ case "$cmd" in
   status) status ;;
   verify) verify "${2:-300}" ;;
   audit) python3 ./state-audit.py --stack . ;;
+  verify-honcho-embedding)
+    [[ "$#" -le 2 ]] || { echo 'Usage: ./manage.sh verify-honcho-embedding [seconds]' >&2; exit 2; }
+    python3 -B ./state-audit.py --stack . --verify-honcho-embedding --probe-timeout "${2:-180}" ;;
   resources)
     case "${2:---explain}" in
       --explain) python3 ./resource-burst-controller.py --stack . --explain ;;

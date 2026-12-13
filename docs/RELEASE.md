@@ -1,10 +1,21 @@
-## v14.7.2 release candidate
+## v14.7.3 release candidate
+
+> **v14.7.3 current release**: unqualified source candidate. The 154-fixture contract, Windows CI and opt-in live qualification remain release gates. Do not move existing release tags.
+
+- Preserve the exact 14.7.2 security/live-resource-recovery baseline, including the bounded recovery fallback and existing resource/swap policy. No model limits, resource quotas, schema or dependency pin changes.
+- Classify the documented WinGet exact-list no-match HRESULT separately from errors; existing executable and registration safeguards remain. Avoid redundant starts of an already-running Windows relay, while keeping endpoint verification authoritative.
+- Report inference as untested in passive health audits; add an explicit synthetic 1536-dimensional embedding check through the generated Honcho container route, with bounded execution and sanitized output. A timeout is unverified, not a diagnosis or authorization for restart/repair. Strengthen fresh/refresh embedding checks to require finite numbers and avoid an unload request after a failed probe.
+- Ordinary consistent 14.7.2 to 14.7.3 maintenance upgrades preserve existing options and skip unnecessary forced upstream refresh. Native Windows/WSL, GPU, full lifecycle and application workload qualification remain required.
+
+Apply only to the exact reviewed 14.7.2 security + live-resource-recovery source baseline, manifest SHA-256 `a829a6811574139e0bb82e3560a5480713f9fb55a6e1afed67c0307bf97e6785`. This is a source overlay; package the complete verified repository after applying it.
+
+## Historical v14.7.2 release candidate
 
 > **14.7.2 corrective candidate:** See [final qualification checklist](RELEASE-14.7.2-QUALIFICATION.md). This is not a qualified public release.
 
 Apply this changed-files-only overlay to exact 14.7.1 main commit `45152f09d1e9a772c043eecbc20f86eb416a4b36`. The 14.7.1 Actions package (archive SHA-256 `4a65c05db307d31c053832f92d6e25526eb9b3c9d12b0cc6eaeb4865f7e13f00`) supplies the manifest-scoped baseline. Verify the current source manifest before running Option 1. Never move an existing tag; publish 14.7.2 only after qualification. The options and runtime policy schemas remain 24 and 13. See [CHANGELOG.md](CHANGELOG.md) and [PATCH-NOTES.md](PATCH-NOTES.md).
 
-> **v14.7.2 current release:** source candidate; the 154-fixture suite includes managed-plugin behavior tests through the repair-maintenance fixture. Windows PowerShell and live qualification remain separate gates.
+> **Historical v14.7.2 current release note:** source candidate; the 154-fixture suite includes managed-plugin behavior tests through the repair-maintenance fixture. Windows PowerShell and live qualification remain separate gates.
 
 ## Historical v14.7.1 release
 

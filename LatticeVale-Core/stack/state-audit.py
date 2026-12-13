@@ -694,6 +694,128 @@ def classify_runtime(enabled: bool, configured: bool, running: bool, state: dict
     return "PARTIAL"
 
 
+# Deliberately executed only on explicit operator request. No private text, model
+# output, config secrets, or arbitrary upstream error bodies leave the container.
+_HONCHO_EMBEDDING_PROBE = r'''
+import http.client, json, math, signal, sys, time, tomllib
+from urllib.parse import urlsplit
+
+started = time.monotonic()
+def result(status, **fields):
+    print(json.dumps({"status": status, "elapsedSeconds": round(time.monotonic()-started, 2), **fields}), flush=True)
+    raise SystemExit(0 if status == "PASS" else 3)
+def expired(*_):
+    raise TimeoutError()
+signal.signal(signal.SIGALRM, expired)
+expected_model, expected_base, seconds = sys.argv[1:]
+seconds = int(seconds)
+signal.alarm(seconds)
+conn = None
+try:
+    with open("/app/config.toml", "rb") as config:
+        embedding = tomllib.load(config)["embedding"]
+    model = embedding["model_config"]
+    base = model["overrides"]["base_url"].rstrip("/")
+    if (embedding.get("VECTOR_DIMENSIONS") != 1536 or model.get("transport") != "openai"
+            or model.get("model") != expected_model or base != expected_base):
+        result("CONFIG_UNVERIFIED")
+    target = urlsplit(base)
+    # Use direct HTTP to the generated local route only; no proxy, no redirects,
+    # no credentials and no model pulls. Never test a custom external provider.
+    conn = http.client.HTTPConnection(target.hostname, target.port, timeout=seconds)
+    body = json.dumps({"model": expected_model, "input": "LatticeVale embedding capability check.",
+                       "dimensions": 1536, "encoding_format": "float"}).encode("utf-8")
+    conn.request("POST", "/v1/embeddings", body, {"Content-Type": "application/json", "Connection": "close"})
+    response = conn.getresponse()
+    if response.status != 200:
+        result("HTTP_UNVERIFIED", httpStatus=response.status)
+    raw = response.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        result("RESPONSE_UNVERIFIED")
+    payload = json.loads(raw)
+    rows = payload["data"]
+    if not isinstance(rows, list) or len(rows) != 1:
+        result("RESPONSE_UNVERIFIED")
+    vector = rows[0]["embedding"]
+    if (not isinstance(vector, list) or len(vector) != 1536
+            or not all(type(x) in (int, float) and math.isfinite(x) for x in vector)):
+        result("RESPONSE_UNVERIFIED")
+    result("PASS", httpStatus=200, dimensions=1536)
+except TimeoutError:
+    result("TIMEOUT_UNVERIFIED")
+except (KeyError, TypeError, ValueError, OverflowError, OSError, http.client.HTTPException):
+    result("REQUEST_UNVERIFIED")
+finally:
+    signal.alarm(0)
+    if conn is not None:
+        conn.close()
+'''
+
+
+def honcho_embedding_route(opts: dict) -> tuple[str, str] | None:
+    """Select only a known installer-generated local route, never an arbitrary URL.
+
+    Match the audit's schema <=24 DirectML fallback resolution, including a
+    separate Ollama embedding role when DirectML owns text. Invalid options
+    defer the opt-in probe rather than silently selecting another backend.
+    """
+    if opts.get("honcho") is not True:
+        return None
+    backend = opts.get("ollamaBackend", "managed")
+    if backend not in {"managed", "windows-native"}:
+        return None
+    if opts.get("localTextBackend", "ollama") == "directml" and opts.get("useGpuAcceleration", True):
+        fallback = opts.get("directmlFallbackPolicy", backend)
+        if fallback not in {"managed", "windows-native", "none"}:
+            return None
+        if fallback != "none":
+            backend = fallback
+    model = opts.get("localEmbeddingModel")
+    if not isinstance(model, str) or not model.strip() or len(model) > 512:
+        return None
+    if backend == "windows-native":
+        port = opts.get("windowsOllamaBridgePort", 11435)
+        if type(port) is not int or not 1 <= port <= 65535:
+            return None
+        base = f"http://windows.host:{port}/v1"
+    else:
+        base = "http://ollama:11434/v1"
+    return model, base
+
+
+def verify_honcho_embedding(root: Path, opts: dict, seconds: int, probe=run) -> dict:
+    """One explicitly authorized synthetic probe; never retries or unloads a model."""
+    scope = "mounted Honcho embedding configuration; not memory I/O, queue execution, or model-switch qualification"
+    if opts.get("honcho") is not True:
+        return {"status": "NOT_SELECTED", "scope": scope}
+    route = honcho_embedding_route(opts)
+    if route is None:
+        return {"status": "CONFIG_UNVERIFIED", "scope": scope}
+    if type(seconds) is not int or not 1 <= seconds <= 900:
+        return {"status": "CONFIG_UNVERIFIED", "scope": scope}
+    model, base = route
+    # Use this stack's Compose service, not a global container-name match. The
+    # child has its own deadline so killing the local CLI isn't the sole bound.
+    rc, output = probe(["docker", "compose", "exec", "-T", "honcho-api",
+                        "/app/.venv/bin/python", "-B", "-c", _HONCHO_EMBEDDING_PROBE,
+                        model, base, str(seconds)], root, timeout=seconds+15)
+    if rc == 124:
+        return {"status": "TIMEOUT_UNVERIFIED", "scope": scope}
+    try:
+        result = json.loads(output)
+        if not isinstance(result, dict):
+            raise ValueError()
+        status = result.get("status")
+        if status == "PASS" and rc == 0 and result.get("dimensions") == 1536 and result.get("httpStatus") == 200:
+            return {"status": "PASS", "dimensions": 1536, "httpStatus": 200, "scope": scope}
+        if rc == 3 and status in {"CONFIG_UNVERIFIED", "HTTP_UNVERIFIED", "RESPONSE_UNVERIFIED",
+                                  "TIMEOUT_UNVERIFIED", "REQUEST_UNVERIFIED"}:
+            return {"status": status, "scope": scope}
+    except (ValueError, TypeError):
+        pass
+    return {"status": "TRANSPORT_UNVERIFIED", "scope": scope}
+
+
 def main() -> int:
     global AUDIT_TIMINGS
     ap = argparse.ArgumentParser()
@@ -704,13 +826,25 @@ def main() -> int:
     ap.add_argument("--offline", action="store_true", help="Do not query Docker or HTTP endpoints")
     ap.add_argument("--strict", action="store_true", help="Exit nonzero if selected components are broken/partial")
     ap.add_argument("--timings", action="store_true", help="Print bounded probe timing/status to stderr without command arguments or credentials")
+    ap.add_argument("--verify-honcho-embedding", action="store_true", help="Explicit synthetic local embedding request; may load a model")
+    ap.add_argument("--probe-timeout", type=int, default=180, help="Synthetic request deadline in seconds (1-900)")
     args = ap.parse_args()
+    if args.verify_honcho_embedding and (args.offline or not 1 <= args.probe_timeout <= 900):
+        ap.error("synthetic embedding verification requires online mode and a 1-900s timeout")
     AUDIT_TIMINGS = args.timings
 
     root = Path(args.stack).expanduser().resolve()
     compat_path = Path(args.compat).expanduser().resolve() if args.compat else (root / "compatibility.conf")
     windows_snapshot_path = Path(args.windows_snapshot).expanduser().resolve() if args.windows_snapshot else (root / "data/latticevale/windows-hardware.json")
     opts = read_json(root / "install-options.json", {}) if root.exists() else {}
+    if args.verify_honcho_embedding:
+        if not isinstance(opts, dict) or not (root / ".configured").is_file():
+            print(json.dumps({"status": "CONFIG_UNVERIFIED", "scope": "configured stack required"}))
+            return 3
+        print("Submitting one synthetic embedding request; no retry or forced unload.", file=sys.stderr, flush=True)
+        result = verify_honcho_embedding(root, opts, args.probe_timeout)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "PASS" else 3
     state = read_json(root / ".installer-state.json", {}) if root.exists() else {}
     selected = lambda k: bool(opts.get(k, False))
 
@@ -1650,6 +1784,14 @@ def main() -> int:
         elif ollama_status == "STOPPED":
             detail += "; container is stopped"
     c["ollama"] = {"status": ollama_status, "detail": detail}
+    # Model inventory/health cannot establish inference, model switching or queue
+    # completion. Keep this distinct from deployment verification/repair findings.
+    report["inferenceVerification"] = {
+        "ollama": "NOT_TESTED" if ollama_role else "NOT_SELECTED",
+        "honchoEmbedding": "NOT_TESTED" if ollama_embedding_role else "NOT_SELECTED",
+        "directml": "NOT_TESTED" if directml_selected else "NOT_SELECTED",
+        "scope": "readiness only; no inference request, model switch or background job execution",
+    }
 
     if not directml_selected:
         directml_status = "DISABLED"
@@ -2145,6 +2287,8 @@ def main() -> int:
             print("QMD indexer observation: " + json.dumps(report["qmdIndexObservation"],sort_keys=True))
         if report["workerReadiness"]:
             print("Dependency/worker readiness (queue execution not asserted): " + json.dumps(report["workerReadiness"],sort_keys=True))
+        if any(report["inferenceVerification"][key] == "NOT_TESTED" for key in ("ollama", "honchoEmbedding", "directml")):
+            print("Inference verification (separate from service health): " + json.dumps(report["inferenceVerification"], sort_keys=True))
         if report["verificationPending"]:
             print("Verification scope incomplete; service health does not establish managed software convergence.")
         if counts:
