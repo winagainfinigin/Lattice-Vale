@@ -2,9 +2,10 @@
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 
-## What’s new in 14.7.3 (candidate)
+## What’s new in 14.7.3 — security and reliability
 
-- Preserve the v14.7.2 security and live-resource-recovery overlays, schemas and existing data. A consistent 14.7.2 installation uses ordinary repair rather than a forced upstream refresh.
+- **Security hardening:** restricted QMD build context, atomic private managed-secret updates, private backup creation, credential-safe diagnostic and web-extraction errors, advisory exposure/authentication checks, and safer Matrix identity preservation and Tailscale recovery. Managed agent guidance also addresses untrusted retrieved content and sensitive-data disclosure. See [Security](docs/SECURITY.md) for scope and limitations.
+- **Recovery reliability:** adds bounded recovery using verified alternate donors when a recreated container cannot safely return previously lent resources, retaining CPU/RAM envelopes, memory headroom checks, swap policy, schemas and existing data. A consistent 14.7.2 installation uses ordinary repair rather than a forced upstream refresh.
 - Distinguish service health from inference completion; provide an explicit bounded Honcho embedding test (`./manage.sh verify-honcho-embedding`). No automatic probe, retry, forced model unload or new inference policy is introduced on ordinary verification.
 - Correct WinGet no-match classification and avoid redundant requests to start an already-running relay. Hardware qualification and end-to-end inference remain separate release gates.
 
@@ -22,7 +23,7 @@ LatticeVale now supports guarded migration from the legacy Dashboard to the **up
 See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md),
 [release identity](docs/RELEASE.md), [resource policy](docs/RESOURCE-POLICY.md) and
 [security](docs/SECURITY.md). **Windows/WSL/Docker/DirectML behavior is not live-qualified
-by this source candidate.** A changed-files ZIP is a source-tree overlay, never a live WSL patch.
+for every supported hardware and deployment configuration.** A changed-files ZIP is a source-tree overlay, never a live WSL patch.
 
 ## Release history — major features and their introduction
 
@@ -30,7 +31,8 @@ Selected feature-bearing milestones in the development of LatticeVale, newest fi
 
 | Introduced or expanded in | Major feature improvement |
 | --- | --- |
-| **v14.7.2** | Automatic official Honcho catalog plugin maintenance with profile-level activation checks; scoped Valkey/SearXNG, Honcho and QMD reconciliation; exact build receipts, deployed-image alignment audit, QMD indexing records, structured installer diagnostics and manifest-based QC. |
+| **v14.7.3** | Security hardening for managed build contexts, secrets, backups, diagnostics, web extraction, API authentication checks, Matrix identity recovery and Tailscale HTTPS; bounded alternate-donor resource recovery and opt-in Honcho embedding verification. |
+| v14.7.2 | Automatic official Honcho catalog plugin maintenance with profile-level activation checks; scoped Valkey/SearXNG, Honcho and QMD reconciliation; exact build receipts, deployed-image alignment audit, QMD indexing records, structured installer diagnostics and manifest-based QC. |
 | v14.7.1 | **New Dashboard: upstream gateway-hosted Hermes Webapp**, with authenticated migration, preserved ports/credentials/remote routes and guarded rollback; PostgreSQL collation maintenance with validated logical backups; private QMD network and authenticated DirectML gateway. |
 | v14.7.0 | Reproducible manifest-built release archives with commit provenance and checksums; resource decision history (`resources --explain` / `--json`); redacting Hermes/Kanban audit tools and opt-in disposable-stack live qualification. |
 | v14.6.9 | Pressure-aware resource borrowing using cgroup memory-limit events and bounded CPU donation during memory/I/O pressure; later releases refine the burst policy. |

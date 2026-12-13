@@ -1,13 +1,14 @@
-## v14.7.3 release candidate
+## v14.7.3 — security and reliability release
 
-> **v14.7.3 current release**: unqualified source candidate. The 154-fixture contract, Windows CI and opt-in live qualification remain release gates. Do not move existing release tags.
+> **v14.7.3 current release**: security and reliability improvements. The 154-fixture contract, Windows CI and opt-in live qualification remain release gates. Do not move existing release tags.
 
-- Preserve the exact 14.7.2 security/live-resource-recovery baseline, including the bounded recovery fallback and existing resource/swap policy. No model limits, resource quotas, schema or dependency pin changes.
+- Security hardening covers restricted managed QMD build contexts, atomic private secrets, private backups, credential-safe diagnostics and extraction, negative API authentication probes, exposure observations, Matrix identity preservation, bounded Tailscale HTTPS recovery and managed agent guidance. See [Security](SECURITY.md).
+- Bounded resource recovery uses verified alternate donors while preserving memory headroom checks, aggregate resource envelopes and existing swap policy. No model limits, resource quotas, schema or dependency pin changes.
 - Classify the documented WinGet exact-list no-match HRESULT separately from errors; existing executable and registration safeguards remain. Avoid redundant starts of an already-running Windows relay, while keeping endpoint verification authoritative.
 - Report inference as untested in passive health audits; add an explicit synthetic 1536-dimensional embedding check through the generated Honcho container route, with bounded execution and sanitized output. A timeout is unverified, not a diagnosis or authorization for restart/repair. Strengthen fresh/refresh embedding checks to require finite numbers and avoid an unload request after a failed probe.
 - Ordinary consistent 14.7.2 to 14.7.3 maintenance upgrades preserve existing options and skip unnecessary forced upstream refresh. Native Windows/WSL, GPU, full lifecycle and application workload qualification remain required.
 
-Apply only to the exact reviewed 14.7.2 security + live-resource-recovery source baseline, manifest SHA-256 `a829a6811574139e0bb82e3560a5480713f9fb55a6e1afed67c0307bf97e6785`. This is a source overlay; package the complete verified repository after applying it.
+Apply the version-upgrade source overlay only to its exact reviewed source baseline, manifest SHA-256 `a829a6811574139e0bb82e3560a5480713f9fb55a6e1afed67c0307bf97e6785`. This is a source overlay; package the complete verified repository after applying it.
 
 ## Historical v14.7.2 release candidate
 

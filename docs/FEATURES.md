@@ -1060,6 +1060,8 @@ This utility is for an intentional fresh Windows-WSL/LatticeVale baseline, not o
 
 LatticeVale's current design emphasizes ownership proof and preservation:
 
+v14.7.3 includes security hardening for restricted managed QMD build context, atomic private secret updates, private backup creation, credential-aware diagnostic and extraction handling, advisory exposure and negative API authentication checks, Matrix identity preservation, bounded Tailscale recovery and untrusted-content guidance. See [Security](SECURITY.md) for the precise scope and limitations.
+
 - source manifest verification before normal entry points
 - readable/plain-text installer source
 - PowerShell source encoding policy for Windows PowerShell 5.1 compatibility

@@ -1,8 +1,9 @@
 # Changelog
 
-## 14.7.3 reliability candidate
+## 14.7.3 security and reliability release
 
-- Preserve the exact 14.7.2 security/live-resource-recovery baseline, including the bounded recovery fallback and existing resource/swap policy. No model limits, resource quotas, schema or dependency pin changes.
+- **Security hardening:** limit the managed QMD Docker build context; atomically replace installer-owned secret environment files and create private backup artifacts; redact common credential forms from Windows diagnostics and local web-extraction errors; retain SSRF-safe extraction, validate redirect destinations and reject credential-bearing URLs. Add advisory Docker exposure and negative Hermes API authentication checks, preserve authoritative Matrix identities across repair, bound transient Tailscale HTTPS retries, and strengthen managed agent guidance for untrusted content and sensitive data. See [Security](SECURITY.md) for implementation scope and residual risks.
+- **Resource recovery:** use the bounded fallback to verified alternate donors when a recreated container cannot safely return a prior donation. Existing memory headroom checks, CPU/RAM envelopes and swap policy remain enforced. No model limits, resource quotas, schema or dependency pin changes.
 - Classify the documented WinGet exact-list no-match HRESULT separately from errors; existing executable and registration safeguards remain. Avoid redundant starts of an already-running Windows relay, while keeping endpoint verification authoritative.
 - Report inference as untested in passive health audits; add an explicit synthetic 1536-dimensional embedding check through the generated Honcho container route, with bounded execution and sanitized output. A timeout is unverified, not a diagnosis or authorization for restart/repair. Strengthen fresh/refresh embedding checks to require finite numbers and avoid an unload request after a failed probe.
 - Ordinary consistent 14.7.2 to 14.7.3 maintenance upgrades preserve existing options and skip unnecessary forced upstream refresh. Native Windows/WSL, GPU, full lifecycle and application workload qualification remain required.

@@ -150,7 +150,7 @@ model, particular RAM total, or vendor-specific hardware preset is introduced.
 
 ## v14.7.0 — release qualification and auditable bounded resource decisions
 
-The current source release is **14.7.3**; resource behavior includes the 14.7.2 security and live-resource-recovery overlays. Install-options schema 24 and runtime-policy
+The current source release is **14.7.3**; resource behavior includes bounded alternate-donor recovery with unchanged resource safety constraints. Install-options schema 24 and runtime-policy
 schema 13 remain unchanged. The canonical installer policy is unchanged. The
 dynamic controller now keeps a bounded, credential-free history of host
 pressure, measured cgroup use, and per-service before/after limits. It still

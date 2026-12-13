@@ -1,6 +1,6 @@
 # LatticeVale v14.7.3 — Stable
 
-> **v14.7.3 source candidate (not qualified):** Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
+> **v14.7.3 security and reliability release:** See [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Testing](TESTING.md). Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
 
 See [the historical 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [optional audit tools](TOOLS.md), and [Windows/WSL qualification matrix](WINDOWS-INTEGRATION-TEST-MATRIX.md).
 
