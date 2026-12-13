@@ -1017,20 +1017,72 @@ def recover_pending_transaction(root, expected, state, actual, record):
             elif k not in replacements and goal[k]['swap'] != (pending if planned else old)[k]['swap']:
                 raise RuntimeError(f'{k}: cannot prove journaled swap policy')
         return goal
-    if complete and not record.get('ordinaryRecovery'):
-        try:
-            goal = checked(intended, planned=True)
-        except RuntimeError:
-            goal = checked(target)
-    else:
-        try:
-            goal = checked(target)
-        except RuntimeError:
-            if legacy or record.get('ordinaryRecovery'):
-                raise
-            goal = checked(intended, planned=True)
-    # Keep old/pending journal while recovery operates. Another interruption
-    # leaves only an old/new mixture (or a verified canonical replacement).
+    try:
+        if complete and not record.get('ordinaryRecovery'):
+            try:
+                goal = checked(intended, planned=True)
+            except RuntimeError:
+                goal = checked(target)
+        else:
+            try:
+                goal = checked(target)
+            except RuntimeError:
+                if legacy or record.get('ordinaryRecovery'):
+                    raise
+                goal = checked(intended, planned=True)
+    except RuntimeError as original_error:
+        # Compose can restore a donor's canonical quota while a prior ordinary
+        # transaction is pending. Both reconstructed vectors can then exceed
+        # the envelope although the original leases were bounded. Recover only
+        # a previously journaled donation of an authenticated replacement;
+        # never expand a replacement's canonical quota or invent a new lease.
+        # Legacy/withdrawn journals do not establish a replayable swap policy.
+        if not replacements or legacy or record.get('ordinaryRecovery'):
+            raise
+        budget = int(state['BUDGET_MIB'])
+        envelope = _replacement_cpu_envelope(state, record)
+        caps = {'mem': budget, 'cpu': envelope}
+        if (len({v['id'] for v in old.values()}) != len(expected) or
+                any(actual[k]['id'] in {v['id'] for v in old.values()} for k in replacements)):
+            raise RuntimeError('pending recovery has reused prior Docker identities') from original_error
+        # Establish the original swap-only allowance, even for replaced IDs.
+        original_goal = _transaction_target(old, pending)
+        if any(original_goal[k]['swap'] != pending[k]['swap'] for k in expected):
+            raise RuntimeError('pending recovery has inconsistent historical swap policy') from original_error
+        candidates = ((intended, pending, True), (target, old, False)) if complete else (
+            (target, old, False), (intended, pending, True))
+        for candidate, source, planned in candidates:
+            excess = [m for m, cap in caps.items() if sum(v[m] for v in candidate.values()) > cap]
+            if not excess or any(sum(v[m] for v in source.values()) > cap for m, cap in caps.items()):
+                continue
+            rebound = {k: dict(v) for k, v in candidate.items()}
+            for k in replacements:
+                for metric in excess:
+                    rebound[k][metric] = min(rebound[k][metric], source[k][metric])
+            if any(rebound[k]['cpu'] < candidate[k]['cpu'] and
+                   rebound[k]['cpu'] < cpu_donor_floor(k, expected[k]['cpu']) for k in replacements):
+                continue
+            try:
+                goal = checked(rebound, planned=planned)
+            except RuntimeError:
+                continue
+            # Rebind the ordinary journal BEFORE Docker changes a new ID.
+            # Its prior vector is the independently inspected live state (which
+            # may already exceed the envelope), and its target is bounded.
+            # If interrupted, the ordinary recovery path can recognize every
+            # exact old/new limit and finish the bounded target on the next run.
+            fresh = inspect_containers(root, expected)
+            if not _same_limits(fresh, actual):
+                raise RuntimeError('concurrent container/resource change before pending recovery rebind')
+            assert_safe_memory_reductions(fresh, goal)
+            record = {**record, 'services': {k: dict(v) for k, v in fresh.items()},
+                      'pending': goal}
+            write_json(root / 'data/latticevale/resource-burst-state.json', record)
+            actual = fresh
+            break
+        else:
+            raise original_error
+    # Keep the durable ordinary journal until the entire target is verified.
     perform(root, expected, actual, goal, legacy_fixed_swap=legacy)
     final = inspect_containers(root, expected)
     if not _same_limits(final, {k: {**actual[k], **goal[k]} for k in expected}):

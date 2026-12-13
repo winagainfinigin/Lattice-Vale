@@ -44,7 +44,7 @@ ac1d928b07d18192f370814f2124ddfa219bffc3e300a0d4cb835583a0b3e9d7  LatticeVale-Co
 32a36db4f3d9da46ca8f7a5d22ab51f61fd633d65579b905cc5b2e6c3d9a5ecf  LatticeVale-Core/stack/native-ollama-relay.sh
 63a6da5face73118b6cc645420f5524ae1bb9a2576dfe2bdaf48be00855b6db6  LatticeVale-Core/stack/qmd-index-cycle.sh
 673b1c1cca513d5b78534a82bddecc1ab5d147b83fc8092b2b92e719e2e9bee9  LatticeVale-Core/stack/repair-plan.py
-e8349badf997b29d2cec954f32ec6d61a2d78abc6a19d443dbb6fc9d28d07ca6  LatticeVale-Core/stack/resource-burst-controller.py
+495d4c4e965e53b76a0234703adcac6db3a07f00c27d65fd59884efbb42aa826  LatticeVale-Core/stack/resource-burst-controller.py
 2fea749bce4171a6034a91a85b361571b5acce69e3b3082a8027c2d9b771f4f1  LatticeVale-Core/stack/runtime-policy.py
 fb1d750b57351dceeefbeca26d8b8b799a40a73faa998cce276d223a26654115  LatticeVale-Core/stack/state-audit.py
 78964a59644032b8f34166ae543b126f45f9e8bf8c68bf81d9a4f9398e4b67bb  LatticeVale-Core/tests/audit-staging-permissions-fixtures.py
@@ -201,7 +201,7 @@ b61e97ec0bd13bcad398d4edcd3cd09971936933ec9a5a04cebf9444e5511111  LatticeVale-Co
 6a6b526589240940c3f0d8cd2b683d55982300adcf5c3397d0c730606dbc534c  LatticeVale-Core/tests/v14.6.4-gateway-live-convergence-fixtures.py
 2fcbe09fbca5d6dceb2f3031788e7617ff11030809ac89ed8d1db5bed3a57df2  LatticeVale-Core/tests/v14.6.5-preservation-hotfix-fixtures.py
 15a14da658ebeb2a3a87c38ac03e95132f40bf7fdc620732284d6d6108f03758  LatticeVale-Core/tests/v14.6.6-availability-refresh-fixtures.py
-2b51182bdbc1574a62da8792667e1f0d2caee86ba20c620ba07135e2552ff4b4  LatticeVale-Core/tests/v14.6.6-burst-resource-fixtures.py
+d863b94b990a6a08db6048fa36875721d6383b4397b62e6e94fd294ba5047ecd  LatticeVale-Core/tests/v14.6.6-burst-resource-fixtures.py
 cb6f4b2066db03b0f33991259e1a22ad234b216d2427700e4e4eb2e735884347  LatticeVale-Core/tests/v14.7.0-audit-tool-privacy-fixtures.py
 645a785b24da8270002a51e323108bb6022dd8e8c6f5d24af9eadae47536b0de  LatticeVale-Core/tests/v14.7.0-release-artifact-fixtures.py
 4d14df77f468c02d60ef350eae03895cd6c8cf6ff86a1d5bad2cad6cd684ec39  LatticeVale-Core/tests/v14.7.0-resource-decision-report-fixtures.py

@@ -1971,3 +1971,136 @@ for case in ('exact', 'repeat-donor', 'partial', 'noncanonical', 'same-id-drift'
 for case in ('exact', 'interrupt', 'timeout', 'noncanonical', 'no-reductions'):
     later_replacement_fixture(case, compact=True)
 print('PASS pending later canonical replacement recovery: audit vector, topology variants, repeated recreation, interruption, rollback and fail-closed gates')
+
+# Dec 13: Option 1 replaced four managed containers during an ordinary
+# pending transaction. Both reconstructed recovery vectors exceeded RAM by
+# 26 MiB; the rollback also exceeded CPU by 400m. Rebind the original lease
+# to current IDs durably, without discarding the journal or changing budgets.
+def ordinary_recreated_donor_fixture(case='exact', compact=False):
+    from copy import deepcopy
+    # canonical RAM, floor, CPU, previous RAM/CPU, pending CPU, charge,
+    # previous combined swap ceiling in bytes, observed CPU, recreated
+    rows = {
+        'hermes': (1232,1024,850,1232,600,850,1028,2583691264,850,True),
+        'synapse-db': (208,160,150,224,150,100,183,436207616,150,False),
+        'synapse': (240,192,150,240,100,150,196,503316480,100,False),
+        'searxng-valkey': (80,64,100,80,100,100,19,167772160,100,False),
+        'searxng': (240,192,150,208,50,150,128,469762048,150,True),
+        'qmd': (1072,1024,150,1056,100,100,71,2231369728,100,False),
+        'qmd-indexer': (1088,1024,150,1024,150,150,531,2214592512,150,False),
+        'ollama': (5936,5632,1350,6032,1850,1450,4566,12549357568,1850,False),
+        'honcho-db': (240,192,150,240,150,150,144,469762048,150,False),
+        'honcho-redis': (80,64,100,80,100,100,44,167772160,100,False),
+        'honcho-api': (480,384,150,480,200,150,272,1006632960,150,True),
+        'honcho-deriver': (320,256,150,326,50,150,251,677380096,150,True),
+    }
+    if compact:
+        rows = {k:v for k,v in rows.items() if k in ('hermes','searxng','searxng-valkey','ollama','qmd','qmd-indexer')}
+        # Compact topology uses its own bounded envelope, not full-stack constants.
+    expected={k:{'name':module.PAIRS[k],'mem':v[0],'floor':v[1],'cpu':v[2]} for k,v in rows.items()}
+    old={k:{'id':'old-'+k,'mem':v[3],'cpu':v[4],'swap':v[7],
+            'memory_current_mib':v[6],'up':0,'idle':0} for k,v in rows.items()}
+    pending=module._transaction_target(old,{k:{'mem':v[3],'cpu':v[5]} for k,v in rows.items()})
+    live=deepcopy(old)
+    for k,v in rows.items():
+        live[k]['cpu']=v[8]
+        if v[9]:
+            live[k].update(id='new-'+k,mem=v[0],cpu=v[2],swap=v[7]+(v[0]-v[3])*module.MIB)
+    budget=max(sum(v['mem'] for v in old.values()),sum(v['mem'] for v in expected.values()))
+    envelope=max(sum(v['cpu'] for v in old.values()),sum(v['cpu'] for v in pending.values()),sum(v['cpu'] for v in expected.values()))
+    if not compact:
+        assert budget==11222 and envelope==3600
+        assert sum(v['mem'] for v in live.values())==11248
+        assert sum(v['cpu'] for v in live.values())==4000
+    if case=='cpu-only':
+        # Keep only CPU donation recreation; all RAM vectors now agree.
+        for k in rows:
+            for vector in (old,pending,live):
+                vector[k]['mem']=expected[k]['mem']; vector[k]['swap']=2*expected[k]['mem']*module.MIB
+    if case=='memory-only':
+        for k in rows:
+            for vector in (old,pending,live): vector[k]['cpu']=expected[k]['cpu']
+    if case=='complete':
+        for k,v in rows.items():
+            if not v[9]: live[k].update(pending[k])
+    if case=='high-charge': live['searxng']['memory_current_mib']=205
+    if case=='missing-charge': live['searxng'].pop('memory_current_mib')
+    if case=='foreign-drift': live['ollama']['cpu']=old['ollama']['cpu']+1
+    if case=='noncanonical': live['searxng']['mem']+=1
+    if case=='swap-drift': live['ollama']['swap']+=module.MIB
+    if case=='bad-historical-swap': pending['searxng']['swap']+=module.MIB
+    if case=='reused-id': live['searxng']['id']=old['hermes']['id']
+    state={'POLICY_FINGERPRINT':'dec13','BUDGET_MIB':str(budget),'MEM_MIB':'12468',
+           'CPUS':'4','CPU_DOCKER_ENVELOPE_MILLI':str(envelope),
+           'CPU_DIRECTML_RESERVE_MILLI':'0','DIRECTML_SELECTED':'false'}
+    record={'policyFingerprint':'dec13','services':old,'pending':pending,'lastSample':0}
+    if case=='stale': record['policyFingerprint']='stale'
+    if case=='legacy':
+        for v in (*old.values(),*pending.values()): v.pop('swap')
+    if case=='withdrawn': record['ordinaryRecovery']=True
+    calls=[]
+    def inspect(*args): return deepcopy(live)
+    def compose(*args): return {k:{'name':v['name'],'memory':v['mem']*module.MIB,'cpu':v['cpu']*10**6} for k,v in expected.items()}
+    def run(args,cwd,timeout=18):
+        assert args[:2]==['docker','update']
+        k=next(k for k in live if live[k]['id']==args[-1])
+        journal=module.read_json(store)
+        assert journal['pending'] is not None
+        assert journal['services'][k]['id']==live[k]['id']
+        assert sum(v['mem'] for v in journal['pending'].values())<=budget
+        assert sum(v['cpu'] for v in journal['pending'].values())<=envelope
+        calls.append(tuple(args))
+        if args[2]=='--memory':
+            mem=int(args[3][:-1]); swap=int(args[5][:-1]) if '--memory-swap' in args else live[k]['swap']
+            assert swap-live[k]['swap']==(mem-live[k]['mem'])*module.MIB
+            assert mem>live[k]['memory_current_mib']+64
+            live[k].update(mem=mem,swap=swap)
+        else: live[k]['cpu']=round(float(args[3])*1000)
+        if len(calls)==1 and case in ('interrupt','later-replacement'):
+            raise SystemExit('interrupted after Docker applied')
+        if len(calls)==1 and case=='update-failure':
+            raise RuntimeError('simulated Docker timeout after applying update')
+        return ''
+    with tempfile.TemporaryDirectory() as td:
+        root=Path(td); store=root/'data/latticevale/resource-burst-state.json'
+        module.write_json(store,record); before=store.read_bytes(); before_live=deepcopy(live)
+        with (patch.object(module,'load_expected',return_value=(expected,state)),
+              patch.object(module,'inspect_containers',side_effect=inspect),
+              patch.object(module,'_static_compose_limits',side_effect=compose),
+              patch.object(module,'override_eligible',return_value=case!='override'),
+              patch.object(module,'run',side_effect=run)):
+            try: module.reconcile_static_limits(root)
+            except SystemExit:
+                assert case in ('interrupt','later-replacement')
+                assert module.read_json(store)['pending'] is not None
+                if case=='later-replacement':
+                    # Another canonical Compose recreation before retry.
+                    k='qmd'; prev=live[k]['mem']; live[k].update(id='later-qmd',mem=expected[k]['mem'],cpu=expected[k]['cpu'])
+                    live[k]['swap']+=(live[k]['mem']-prev)*module.MIB
+                assert module.reconcile_static_limits(root)==0
+            except RuntimeError:
+                if case=='update-failure':
+                    assert module._same_limits(live,before_live)
+                    assert module.read_json(store)['pending'] is not None
+                    assert module.reconcile_static_limits(root)==0
+                else:
+                    assert case in ('high-charge','missing-charge','foreign-drift','noncanonical','swap-drift',
+                                    'bad-historical-swap','reused-id','stale','override','legacy','withdrawn'),case
+                    assert not calls and store.read_bytes()==before
+                    return
+            assert case in ('exact','complete','interrupt','later-replacement','cpu-only','memory-only','update-failure'),case
+            assert calls
+            assert module.verify_snapshot(root)
+            final=module.read_json(store)
+            assert final['pending'] is None
+            assert sum(v['mem'] for v in live.values())<=budget
+            assert sum(v['cpu'] for v in live.values())<=envelope
+            assert all(final['services'][k]['id']==live[k]['id'] for k in live)
+            count=len(calls); assert module.reconcile_static_limits(root)==0 and len(calls)==count
+
+for case in ('exact','complete','interrupt','later-replacement','cpu-only','memory-only','update-failure','high-charge','missing-charge',
+             'foreign-drift','noncanonical','swap-drift','bad-historical-swap','reused-id','stale','override','legacy','withdrawn'):
+    ordinary_recreated_donor_fixture(case)
+for case in ('exact','interrupt','later-replacement'):
+    ordinary_recreated_donor_fixture(case,compact=True)
+print('PASS Dec 13 ordinary pending recreation: exact observed limits, CPU/RAM, reduced topology, interruption and fail-closed recovery')
