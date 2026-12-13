@@ -177,7 +177,7 @@ if [[ -d "$stack_dir" ]]; then
   backup_dir="$stack_dir/backups/pre-$installer_version-$stamp"
   install -d -m 0700 -o "$linux_uid" -g "$linux_gid" "$backup_dir"
   backup_items=()
-  for item in compose.yaml compose.latticevale.yaml compose.override.yaml compatibility.conf configure-stack.sh gateway-multiplex-verify.py gateway-park-policy.py manage.sh managed-upstreams.py latticevale_image_identity.py managed-plugins.py state-audit.py latticevale_readonly.py latticevale_arch.py hardware-capabilities.py backend-capabilities.py runtime-policy.py diagnostics.py repair-plan.py audit-free.py checkpoint-metadata.json directml-gateway.py directml-gateway.sh directml-requirements.txt install-options.json data/latticevale .installer-state.json .install-info .configured .repair-package-refresh .repair-package-refresh-pending .matrix-info .matrix-configured .tailscale-info .windows-native-info .env secrets data/hermes/config.yaml data/hermes/.env .installer-gateway-multiplex-owned .installer-managed-profiles .installer-owned-gateway-parks.json; do
+  for item in compose.yaml compose.latticevale.yaml compose.override.yaml Dockerfile.qmd Dockerfile.qmd.dockerignore compatibility.conf configure-stack.sh gateway-multiplex-verify.py gateway-park-policy.py manage.sh managed-upstreams.py latticevale_image_identity.py managed-plugins.py state-audit.py latticevale_readonly.py latticevale_arch.py hardware-capabilities.py backend-capabilities.py runtime-policy.py diagnostics.py repair-plan.py audit-free.py checkpoint-metadata.json directml-gateway.py directml-gateway.sh directml-requirements.txt install-options.json data/latticevale .installer-state.json .install-info .configured .repair-package-refresh .repair-package-refresh-pending .matrix-info .matrix-configured .tailscale-info .windows-native-info .env secrets data/hermes/config.yaml data/hermes/.env .installer-gateway-multiplex-owned .installer-managed-profiles .installer-owned-gateway-parks.json; do
     [[ -e "$stack_dir/$item" ]] && backup_items+=("$item")
   done
   # Logs are diagnostic, not application state. Preserve them in the configuration
@@ -196,7 +196,7 @@ if [[ -d "$stack_dir" ]]; then
     fi
   fi
   if ((${#backup_items[@]})); then
-    (cd "$stack_dir" && tar -czf "$backup_dir/installer-config.tar.gz" "${backup_items[@]}")
+    (umask 077; cd "$stack_dir" && tar -czf "$backup_dir/installer-config.tar.gz" "${backup_items[@]}")
     chown "$linux_uid:$linux_gid" "$backup_dir/installer-config.tar.gz"
     chmod 0600 "$backup_dir/installer-config.tar.gz"
   fi
@@ -998,7 +998,7 @@ unset rel path
 # Refuse replacement symlinks before root writes installer-controlled files; otherwise a broken
 # or hostile prior install could redirect a repair write outside the dedicated stack tree.
 installer_owned_files=(
-  compose.yaml Dockerfile.qmd compatibility.conf resource-burst-controller.py configure-stack.sh gateway-multiplex-verify.py gateway-park-policy.py manage.sh managed-upstreams.py latticevale_image_identity.py managed-plugins.py state-audit.py
+  compose.yaml Dockerfile.qmd Dockerfile.qmd.dockerignore compatibility.conf resource-burst-controller.py configure-stack.sh gateway-multiplex-verify.py gateway-park-policy.py manage.sh managed-upstreams.py latticevale_image_identity.py managed-plugins.py state-audit.py
   latticevale_readonly.py latticevale_arch.py hardware-capabilities.py backend-capabilities.py runtime-policy.py diagnostics.py repair-plan.py audit-free.py checkpoint-metadata.json
   qmd-index-cycle.sh native-ollama-relay.py native-ollama-relay.sh directml-gateway.py directml-gateway.sh directml-requirements.txt install-options.json
 )
@@ -1014,6 +1014,14 @@ install -m 0644 -o "$linux_uid" -g "$linux_gid" \
   "$bundle_root/stack/compose.yaml" "$stack_dir/compose.yaml"
 install -m 0644 -o "$linux_uid" -g "$linux_gid" \
   "$bundle_root/stack/Dockerfile.qmd" "$stack_dir/Dockerfile.qmd"
+# A pre-existing custom ignore policy remains user-owned. A new managed build
+# receives the minimal context; provenance checks exclude customized policies.
+if [[ ! -e "$stack_dir/Dockerfile.qmd.dockerignore" ]]; then
+install -m 0644 -o "$linux_uid" -g "$linux_gid" \
+  "$bundle_root/stack/Dockerfile.qmd.dockerignore" "$stack_dir/Dockerfile.qmd.dockerignore"
+elif ! cmp -s "$bundle_root/stack/Dockerfile.qmd.dockerignore" "$stack_dir/Dockerfile.qmd.dockerignore"; then
+  echo 'Preserving existing custom QMD Dockerfile ignore policy; automatic managed-build provenance is unavailable for that policy.'
+fi
 install -m 0644 -o "$linux_uid" -g "$linux_gid" \
   "$bundle_root/compatibility.conf" "$stack_dir/compatibility.conf"
 install -m 0644 -o "$linux_uid" -g "$linux_gid" \

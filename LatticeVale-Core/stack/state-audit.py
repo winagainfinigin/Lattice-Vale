@@ -17,6 +17,7 @@ import shutil
 import sys
 import urllib.request
 import urllib.error
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
@@ -1123,8 +1124,13 @@ def main() -> int:
     matrix_detail = f"homeserver + bot identity present; Matrix ID domain={matrix_domain or 'unknown'}"
     if matrix_client_url:
         matrix_detail += f"; Element homeserver URL={matrix_client_url}"
-    if bool(opts.get("tailscaleMatrix")) and matrix_domain.endswith(".local"):
-        matrix_detail += "; MANUAL_HOMESERVER_REQUIRED: enter the Tailscale HTTPS client URL in Element because .local identity discovery cannot route remotely"
+    if bool(opts.get("tailscaleMatrix")) and matrix_domain:
+        try:
+            client_host = urlsplit(matrix_client_url).hostname or ""
+        except ValueError:
+            client_host = ""
+        if matrix_domain.lower().endswith(".local") or (client_host and matrix_domain.rstrip(".").lower() != client_host.rstrip(".").lower()):
+            matrix_detail += "; MANUAL_HOMESERVER_REQUIRED: identity-domain discovery is unverified; use the displayed client homeserver URL in Element"
     if matrix_status == "STARTING":
         matrix_detail += "; containers are still starting"
     elif matrix_status == "STOPPED":

@@ -26,7 +26,7 @@ try {
 
 function Write-InstallerPhaseLog([string]$Message) {
     if ($script:InstallerPhaseLogPath) {
-        try { Add-Content -LiteralPath $script:InstallerPhaseLogPath -Value ("{0:o} {1}" -f (Get-Date),$Message) -Encoding UTF8 } catch { }
+        try { Add-Content -LiteralPath $script:InstallerPhaseLogPath -Value ("{0:o} {1}" -f (Get-Date),(Protect-LatticeValeDiagnosticText $Message)) -Encoding UTF8 } catch { }
     }
 }
 
@@ -47,7 +47,7 @@ function Start-LatticeValeRemoteAccessLog {
 function Write-RemoteAccessLog([string]$Message) {
     if ([string]::IsNullOrWhiteSpace($script:RemoteAccessLogPath)) { return }
     try {
-        Add-Content -LiteralPath $script:RemoteAccessLogPath -Value ("{0:o} {1}" -f (Get-Date),$Message) -Encoding UTF8
+        Add-Content -LiteralPath $script:RemoteAccessLogPath -Value ("{0:o} {1}" -f (Get-Date),(Protect-LatticeValeDiagnosticText $Message)) -Encoding UTF8
     } catch { }
 }
 
@@ -3784,9 +3784,20 @@ function Get-SupportedUbuntuVersions {
     return @((Get-LatticeValeCompatibility).SupportedUbuntuVersions)
 }
 
+function Protect-LatticeValeDiagnosticText([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    # Redact before collapsing newlines or truncating. Only presentation/logging
+    # calls use this helper; machine-readable probe data remains unchanged.
+    $Text = [regex]::Replace($Text, '(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]+', '$1 [REDACTED]')
+    $Text = [regex]::Replace($Text, '(?i)([a-z][a-z0-9+.-]*://)[^/\s\x40]+(\x40)', '$1[REDACTED]$2')
+    $Text = [regex]::Replace($Text, '(?i)([?&;](?:access_token|api_key|token|password|secret|signature|sig)=)[^&#;\s]+', '$1[REDACTED]')
+    $Text = [regex]::Replace($Text, '(?i)(\b[A-Za-z0-9_.-]*(?:api[_-]?key|password|passwd|access[_-]?token|refresh[_-]?token|bearer[_-]?token|client[_-]?secret|registration[_-]?shared[_-]?secret|auth[_-]?secret|recovery[_-]?key)[A-Za-z0-9_.-]*["'']?\s*[:=]\s*)(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s,;]+)', '$1[REDACTED]')
+    return $Text
+}
+
 function Get-SafeDiagnosticExcerpt([string]$Text, [int]$MaxLength = 220) {
     if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
-    $clean = (ConvertFrom-WslCliOutput @($Text)) -replace '[\r\n\t]+', ' '
+    $clean = (Protect-LatticeValeDiagnosticText (ConvertFrom-WslCliOutput @($Text))) -replace '[\r\n\t]+', ' '
     $clean = [regex]::Replace($clean, '\s{2,}', ' ').Trim()
     if ($clean.Length -gt $MaxLength) { return ($clean.Substring(0, $MaxLength - 3) + '...') }
     return $clean
@@ -7524,6 +7535,14 @@ function Show-WindowsRecoveryAudit([string]$Name, [string]$User, [object]$Option
         @{ Label='Matrix'; Selected=[bool](Get-OptionValue $Options 'tailscaleMatrix' $false); OptionPort=(Get-OptionTcpPort $Options 'tailscaleMatrixPort' 443); Meta='MATRIX_HTTPS_PORT'; BridgeMeta='MATRIX_BRIDGE_PORT'; Bridge=(Get-OptionTcpPort $Options 'matrixBridgePort' 18008) }
     )) {
         if (-not $mapping.Selected) { Write-Info "Tailscale $($mapping.Label): DISABLED"; continue }
+        try {
+            $bridgeListeners = @(Get-NetTCPConnection -State Listen -LocalPort $mapping.Bridge -ErrorAction Stop)
+            $nonLoopback = @($bridgeListeners | Where-Object {
+                $address = $null
+                -not [System.Net.IPAddress]::TryParse([string]$_.LocalAddress,[ref]$address) -or -not [System.Net.IPAddress]::IsLoopback($address)
+            })
+            if ($nonLoopback.Count -gt 0) { Write-Warning "Windows bridge port $($mapping.Bridge) has a non-loopback listener. Review listener ownership; external reachability is not established." }
+        } catch { Write-Info "Windows bridge port $($mapping.Bridge) listener inventory unavailable or no listener (advisory)." }
         $tracked = 0
         if ($tsInfo.ContainsKey($mapping.Meta)) { [void][int]::TryParse($tsInfo[$mapping.Meta], [ref]$tracked) }
         if ($tracked -le 0 -or $tracked -ne $mapping.OptionPort) {
@@ -7639,6 +7658,7 @@ $requiredBundleFiles = @(
     'linux\cleanup-storage.sh',
     'stack\compose.yaml',
     'stack\Dockerfile.qmd',
+    'stack\Dockerfile.qmd.dockerignore',
     'stack\configure-stack.sh',
     'stack\gateway-multiplex-verify.py',
     'stack\gateway-park-policy.py',
@@ -9132,11 +9152,31 @@ $matrixTailscaleStatusForIdentity = $null
 $identityTailscaleExe = $null
 $existingSynapseConfig = $null
 $hasExistingSynapseConfig = $false
-if ($hadPriorStackOptions -and $matrix -and $linuxHome) {
-    $existingSynapseConfig = Invoke-WslDirectCapture $DistroName $linuxUser 'cat' @("$linuxHome/hermes-stack/data/synapse/homeserver.yaml") 15
+$matrixConfigConfirmedAbsent = $false
+$priorMatrixSelected = [bool](Get-OptionValue $old 'matrix' $false)
+if ($matrix -and $linuxHome) {
+    $synapseConfigPath = "$linuxHome/hermes-stack/data/synapse/homeserver.yaml"
+    # The file can be container-owned or mode 0600. Read as root; never infer
+    # a fresh identity from a failed unprivileged read or an invalid config.
+    $existingSynapseConfig = Invoke-WslDirectCapture $DistroName 'root' 'cat' @($synapseConfigPath) 15
     if ($existingSynapseConfig.Success -and $existingSynapseConfig.Text -match '(?m)^server_name:\s*["'']?([^\s#"'']+)') { $hasExistingSynapseConfig = $true }
+    if (-not $hasExistingSynapseConfig) {
+        $absent = Invoke-WslDirectCapture $DistroName 'root' 'test' @('!', '-e', $synapseConfigPath) 15
+        $notLink = Invoke-WslDirectCapture $DistroName 'root' 'test' @('!', '-L', $synapseConfigPath) 15
+        $matrixConfigConfirmedAbsent = $absent.Success -and $notLink.Success
+        if (-not $matrixConfigConfirmedAbsent) {
+            throw 'Existing Synapse identity could not be read safely. Restore or inspect homeserver.yaml before repairing Matrix; no new identity was selected.'
+        }
+        # An interrupted fresh install may not yet have a config. An existing
+        # database must never be assigned a new server_name by this fallback.
+        $noDatabase = Invoke-WslDirectCapture $DistroName 'root' 'test' @('!', '-e', "$linuxHome/hermes-stack/data/synapse-db/PG_VERSION") 15
+        if (-not $noDatabase.Success) {
+            throw 'Synapse configuration is absent or unverified while its database may already exist. Restore the original configuration before repair.'
+        }
+    }
 }
-if ($tailscaleMatrix -and $tailscale -and -not $hasExistingSynapseConfig) {
+$matrixNeedsNewIdentity = $matrixConfigConfirmedAbsent -and (-not $priorMatrixSelected -or -not (Get-OptionValue $old 'matrixServerName' ''))
+if ($tailscaleMatrix -and $tailscale -and $matrixNeedsNewIdentity) {
     $identityTailscaleExe = Get-WindowsTailscaleExe
     if (-not $identityTailscaleExe -and $installWindowsTailscale) { $identityTailscaleExe = Install-WindowsTailscale }
     if ($identityTailscaleExe) { $matrixTailscaleStatusForIdentity = Ensure-WindowsTailscaleConnected $identityTailscaleExe }
@@ -9158,7 +9198,10 @@ if ($hadPriorStackOptions -and (Get-OptionValue $old 'matrixServerName' '')) { $
 if ($hasExistingSynapseConfig -and $existingSynapseConfig.Text -match '(?m)^server_name:\s*["'']?([^\s#"'']+)') {
     $matrixIdentityDomain = [string]$Matches[1]
 }
-if (-not $hasExistingSynapseConfig -and $tailscaleMatrix -and $matrixTailscaleHostname) { $matrixIdentityDomain = $matrixTailscaleHostname }
+if ($matrixNeedsNewIdentity) {
+    $matrixIdentityDomain = 'hermes.local'
+    if ($tailscaleMatrix -and $matrixTailscaleHostname) { $matrixIdentityDomain = $matrixTailscaleHostname }
+}
 $matrixClientHomeserverUrl = if ($tailscaleMatrix -and $matrixTailscaleHostname) { (Get-TailscaleHttpsUrl $matrixTailscaleHostname $tailscaleMatrixPort).TrimEnd('/') + '/' } elseif ($tailscaleMatrix -and $priorMatrixClientUrl.StartsWith('https://')) { $priorMatrixClientUrl } else { 'http://localhost:' + [string]$matrixLocalPort + '/' }
 
 $options = [ordered]@{
@@ -9585,7 +9628,7 @@ if (-not $mkdirProbe.Success) {
 try {
     Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'compatibility.conf') "$stageLinux/compatibility.conf" '0600'
     Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'linux\bootstrap.sh') "$stageLinux/linux/bootstrap.sh" '0600'
-    foreach ($file in @('compose.yaml','Dockerfile.qmd','configure-stack.sh','gateway-multiplex-verify.py','gateway-park-policy.py','manage.sh','managed-upstreams.py','latticevale_image_identity.py','managed-plugins.py','state-audit.py','latticevale_readonly.py','latticevale_arch.py','hardware-capabilities.py','backend-capabilities.py','runtime-policy.py','resource-burst-controller.py','diagnostics.py','repair-plan.py','audit-free.py','checkpoint-metadata.json','qmd-index-cycle.sh','native-ollama-relay.py','native-ollama-relay.sh','directml-gateway.py','directml-gateway.sh','directml-requirements.txt')) {
+    foreach ($file in @('compose.yaml','Dockerfile.qmd','Dockerfile.qmd.dockerignore','configure-stack.sh','gateway-multiplex-verify.py','gateway-park-policy.py','manage.sh','managed-upstreams.py','latticevale_image_identity.py','managed-plugins.py','state-audit.py','latticevale_readonly.py','latticevale_arch.py','hardware-capabilities.py','backend-capabilities.py','runtime-policy.py','resource-burst-controller.py','diagnostics.py','repair-plan.py','audit-free.py','checkpoint-metadata.json','qmd-index-cycle.sh','native-ollama-relay.py','native-ollama-relay.sh','directml-gateway.py','directml-gateway.sh','directml-requirements.txt')) {
         Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot "stack\$file") "$stageLinux/stack/$file" '0600'
     }
     $optionsJson = $options | ConvertTo-Json -Depth 8 -Compress
@@ -9601,6 +9644,17 @@ try {
     Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg, $scopedSearchImages) 14400 30 20 4
 } finally {
     [void](Invoke-WslDirectCapture $DistroName 'root' 'rm' @('-rf', $stageLinux))
+}
+
+# Re-read the authoritative live config before any Windows endpoint writes or
+# autodiscovery assessment. The Linux bootstrap may have recovered an old identity.
+if ($matrix -and $linuxHome) {
+    $liveSynapseConfig = Invoke-WslDirectCapture $DistroName 'root' 'cat' @("$linuxHome/hermes-stack/data/synapse/homeserver.yaml") 15
+    if (-not $liveSynapseConfig.Success -or $liveSynapseConfig.Text -notmatch '(?m)^server_name:\s*["'']?([^\s#"'']+)') {
+        throw 'The configured Synapse identity could not be verified after Linux recovery. Existing data was left intact; Windows endpoint metadata was not rewritten.'
+    }
+    $matrixIdentityDomain = [string]$Matches[1]
+    $options.matrixServerName = $matrixIdentityDomain
 }
 
 # If an older repair used the NAT-style Windows scheduled relay and the newly verified
@@ -9901,6 +9955,16 @@ if ($tailscale) {
                 $dashboardPublicUrl = Get-TailscaleHttpsUrl $dnsName $tailscaleDashboardPort
                 $dashboardListener = Test-WindowsTailscaleServeListener $tailscaleDashboardPort $tsStatus.IPv4 $tsStatus.IPv6
                 $dashboardProbe = Invoke-TailscaleHttpsProbeViaIpv4 $dnsName $tsStatus.IPv4 $tailscaleDashboardPort '/' $tsStatus.IPv6
+                # A just-created listener may not yet accept TLS connections.
+                # Retry only transient transport/server errors, with bounded
+                # attempts and current ownership/backend checks before each retry.
+                for ($retry = 0; $retry -lt 2 -and -not $dashboardProbe.Success; $retry++) {
+                    if ($dashboardProbe.HttpStatus -ne 0 -and $dashboardProbe.HttpStatus -lt 500) { break }
+                    Start-Sleep -Seconds 3
+                    $currentRoute = Get-WindowsTailscaleServePortState $tailscaleExe $tailscaleDashboardPort $dashboardBridgePort
+                    if (-not $currentRoute.Known -or -not $currentRoute.MatchesExpected -or -not (Test-LocalTcpPort $dashboardBridgePort)) { break }
+                    $dashboardProbe = Invoke-TailscaleHttpsProbeViaIpv4 $dnsName $tsStatus.IPv4 $tailscaleDashboardPort '/' $tsStatus.IPv6
+                }
                 if ($dashboardProbe.Success -and -not $dashboardListener.Pass) {
                     Write-RemoteAccessLog 'Dashboard HTTPS validation passed; Windows listener inventory was inconclusive and is advisory only.'
                 }
@@ -9926,6 +9990,13 @@ if ($tailscale) {
                     $matrixListener = Test-WindowsTailscaleServeListener $tailscaleMatrixPort $tsStatus.IPv4 $tsStatus.IPv6
                     $matrixListenerReady = $matrixListener.Pass
                     $matrixPath = Test-MatrixTailscaleClientPathViaIpv4 $matrixPublicUrl $dnsName $tsStatus.IPv4 $tailscaleMatrixPort $matrixIdentityDomain $tsStatus.IPv6
+                    if (-not $matrixPath.Transport) {
+                        Start-Sleep -Seconds 3
+                        $currentMatrixRoute = Get-WindowsTailscaleServePortState $tailscaleExe $tailscaleMatrixPort $matrixBridgePort
+                        if ($currentMatrixRoute.Known -and $currentMatrixRoute.MatchesExpected -and (Test-LocalTcpPort $matrixBridgePort)) {
+                            $matrixPath = Test-MatrixTailscaleClientPathViaIpv4 $matrixPublicUrl $dnsName $tsStatus.IPv4 $tailscaleMatrixPort $matrixIdentityDomain $tsStatus.IPv6
+                        }
+                    }
                     Write-Info ("Matrix remote diagnostics: transport={0}; client API={1}; MXID autodiscovery={2}." -f $matrixPath.Transport,$matrixPath.ClientApi,$matrixPath.MxidAutodiscovery)
                     $matrixVersionsReady = $matrixPath.Versions
                     $matrixDiscoveryReady = $matrixPath.Discovery
@@ -10270,8 +10341,11 @@ if ($dashboard) {
 if ($matrix) {
     Write-Host "Matrix ID domain:       $matrixIdentityDomain"
     Write-Host "Element homeserver URL: $matrixClientHomeserverUrl"
-    if ($tailscaleMatrix -and $matrixIdentityDomain.EndsWith('.local',[StringComparison]::OrdinalIgnoreCase)) {
-        Write-Warning 'MANUAL_HOMESERVER_REQUIRED: Matrix IDs keep the existing .local domain; enter the Tailscale HTTPS homeserver URL shown above in Element.'
+    if ($tailscaleMatrix -and $matrixClientHomeserverUrl -match '^https://') {
+        $clientHost = ([uri]$matrixClientHomeserverUrl).Host
+        if ($matrixIdentityDomain -ine $clientHost -or $matrixIdentityDomain.EndsWith('.local',[StringComparison]::OrdinalIgnoreCase)) {
+            Write-Warning 'MANUAL_HOMESERVER_REQUIRED: Existing Matrix IDs retain their original identity domain. Discovery through that domain is unverified; enter the HTTPS homeserver URL shown above in Element.'
+        }
     }
 }
 if ($obsidian) {

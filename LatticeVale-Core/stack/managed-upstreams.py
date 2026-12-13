@@ -791,7 +791,10 @@ def managed_qmd_build_inputs(stack: Path) -> dict | None:
         if opts.get("qmd") is not True or any((stack / n).exists() or (stack / n).is_symlink() for n in ("compose.override.yaml", "compose.override.yml")):
             return None
         env = stack / ".env"; recipe = stack / "Dockerfile.qmd"
-        if any(p.is_symlink() or p.stat().st_uid != os.geteuid() for p in (env, recipe)):
+        context_policy = stack / "Dockerfile.qmd.dockerignore"
+        if any(p.is_symlink() or not p.is_file() or p.stat().st_uid != os.geteuid() for p in (env, recipe, context_policy)):
+            return None
+        if hashlib.sha256(context_policy.read_bytes()).hexdigest() != "a8a534f7b2dc9376400aecd90f075da4fa86319a92af588a2aaf7bf6c8b6dd15":
             return None
         lines = env_lines(env)
         version = get_env(lines, "QMD_VERSION")

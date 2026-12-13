@@ -35,6 +35,16 @@ pairs = re.findall(r'(?m)^install -m (0[0-7]{3}) -o "\$linux_uid" -g "\$linux_gi
 assert len(pairs) >= 25, pairs
 assert ('0755','stack/gateway-multiplex-verify.py','gateway-multiplex-verify.py') in pairs
 assert ('0755','stack/gateway-park-policy.py','gateway-park-policy.py') in pairs
+# The privacy policy must be staged even on repair and cover the entire
+# existing build context, without adding a COPY/ADD dependency to the recipe.
+assert ('0644','stack/Dockerfile.qmd.dockerignore','Dockerfile.qmd.dockerignore') in pairs
+ignore = ROOT/'stack/Dockerfile.qmd.dockerignore'
+assert [line for line in ignore.read_text().splitlines() if line and not line.startswith('#')]==['*']
+assert not re.search(r'(?im)^\s*(COPY|ADD)\s', (ROOT/'stack/Dockerfile.qmd').read_text())
+import hashlib
+assert hashlib.sha256(ignore.read_bytes()).hexdigest() in (ROOT/'stack/managed-upstreams.py').read_text()
+installer=(ROOT/'Install-LatticeVale.ps1').read_text()
+assert "'stack\\Dockerfile.qmd.dockerignore'" in installer and "'Dockerfile.qmd.dockerignore','configure-stack.sh'" in installer
 with tempfile.TemporaryDirectory() as td:
     target = Path(td)
     for mode, source, relative in pairs:

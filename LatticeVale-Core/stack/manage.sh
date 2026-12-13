@@ -1477,6 +1477,8 @@ refresh_adaptive_resource_policy() {
 }
 
 backup() {
+  # This command runs in its own process; do not change the user shell umask.
+  umask 077
   local stamp target matrix_dumped=false honcho_dumped=false started=$SECONDS
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"; target="$PWD/backups/$stamp"; install -d -m 0700 "$target"
   if [[ "$(opt_bool matrix)" == true ]] && docker compose ps --status running synapse-db | grep -q synapse-db; then
@@ -1501,7 +1503,7 @@ backup() {
   fi
   local -a items=()
   for p in .env install-options.json .installer-state.json state-audit.py .install-info .configured .provider-configured .installer-gateway-multiplex-owned .installer-managed-profiles .installer-owned-gateway-parks.json .matrix-configured .matrix-info .matrix-profiles .tailscale-info .windows-native-info \
-    compose.yaml compose.override.yaml compatibility.conf latticevale_arch.py hardware-capabilities.py backend-capabilities.py runtime-policy.py diagnostics.py directml-gateway.py directml-gateway.sh directml-requirements.txt config secrets logs data/hermes data/latticevale data/directml data/qmd data/synapse data/tailscale data/tailscale-matrix data/searxng-valkey data/honcho-redis data/ollama vault workspace; do
+    compose.yaml compose.override.yaml Dockerfile.qmd Dockerfile.qmd.dockerignore compatibility.conf latticevale_arch.py hardware-capabilities.py backend-capabilities.py runtime-policy.py diagnostics.py directml-gateway.py directml-gateway.sh directml-requirements.txt config secrets logs data/hermes data/latticevale data/directml data/qmd data/synapse data/tailscale data/tailscale-matrix data/searxng-valkey data/honcho-redis data/ollama vault workspace; do
     [[ -e "$p" ]] && items+=("$p")
   done
   [[ "$matrix_dumped" == false && -e data/synapse-db ]] && items+=(data/synapse-db)

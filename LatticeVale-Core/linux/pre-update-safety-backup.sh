@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+# Keep dumps, logs and incomplete archives private from the moment of creation.
+umask 077
 
 # Bundle-owned pre-install safety backup for LatticeVale existing-stack changes.
 # This deliberately does not call the currently installed manage.sh: repair
@@ -167,7 +169,7 @@ for p in \
   .env install-options.json .installer-state.json compatibility.conf state-audit.py latticevale_image_identity.py latticevale_readonly.py latticevale_arch.py hardware-capabilities.py backend-capabilities.py runtime-policy.py diagnostics.py repair-plan.py audit-free.py checkpoint-metadata.json .install-info \
   .configured .provider-configured .installer-gateway-multiplex-owned .installer-managed-profiles .matrix-configured \
   .matrix-info .matrix-profiles .tailscale-info .windows-native-info \
-  compose.yaml compose.override.yaml config secrets logs \
+  compose.yaml compose.override.yaml Dockerfile.qmd Dockerfile.qmd.dockerignore config secrets logs \
   data/hermes data/qmd data/synapse data/tailscale data/tailscale-matrix \
   data/searxng-valkey data/honcho-redis data/ollama data/latticevale vault workspace backups/.keep; do
   [[ -e "$p" ]] && items+=("$p")

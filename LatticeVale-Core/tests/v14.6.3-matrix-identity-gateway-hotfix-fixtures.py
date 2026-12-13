@@ -72,6 +72,14 @@ except ValueError:
     pass
 else:
     raise AssertionError("unsafe Matrix client URL was accepted")
+checks.update({
+    "authoritative config is read through the distro root transport": "Invoke-WslDirectCapture $DistroName 'root' 'cat' @($synapseConfigPath)" in installer,
+    "a read failure cannot select a new remote identity": "$matrixNeedsNewIdentity = $matrixConfigConfirmedAbsent" in installer and "if (-not $matrixConfigConfirmedAbsent)" in installer and "data/synapse-db/PG_VERSION" in installer,
+    "post-bootstrap identity is verified before endpoint reconciliation": installer.index("$liveSynapseConfig = Invoke-WslDirectCapture") < installer.index("$matrixPath = Test-MatrixTailscaleClientPathViaIpv4 $matrixPublicUrl"),
+    "manual client URL guidance covers hostname changes": "$matrixIdentityDomain -ine $clientHost" in installer and "matrix_domain.rstrip" in audit,
+    "dashboard retry preserves ownership and direct HTTPS verification": "$retry -lt 2 -and -not $dashboardProbe.Success" in installer and "$currentRoute.MatchesExpected" in installer and "if (-not $dashboardProbe.Success)" in installer,
+    "matrix retry checks current route ownership": "$currentMatrixRoute.MatchesExpected" in installer,
+})
 failed = [name for name, ok in checks.items() if not ok]
 for name, ok in checks.items():
     print(f"{'PASS' if ok else 'FAIL'} {name}")

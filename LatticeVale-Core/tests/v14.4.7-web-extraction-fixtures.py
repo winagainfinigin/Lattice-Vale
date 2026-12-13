@@ -413,5 +413,13 @@ with tempfile.TemporaryDirectory() as td:
             extracted, calls = simulate({end: Response()}, ["https://example.com/?token=secret", end])
             assert len(extracted) == 2 and extracted[0].get("error") and "Public text." in extracted[1]["content"]
             assert calls == [end]
+            assert extracted[0]["url"] == "[redacted URL]"
+            assert "secret" not in json.dumps(extracted[0])
+            class CredentialErrorResponse(Response):
+                def raise_for_status(self):
+                    raise RuntimeError("upstream diagnostic included fixture-secret")
+            extracted, calls = simulate({start: CredentialErrorResponse()}, [start])
+            assert extracted[0]["error"] == "extraction failed (RuntimeError)"
+            assert "fixture-secret" not in json.dumps(extracted[0])
 
 print("v14.4.7+ web extraction fixtures: PASS (generated provider, profile repair, registration, safety, extraction, redirects)")
