@@ -144,9 +144,25 @@ for text in (
     '/run/user/$uid/docker.sock',
     'Rootless Docker is already',
     'Verifying Windows localhost access to WSL services',
-    'healthy inside WSL but Windows cannot currently reach',
 ):
     assert text in ps, text
+
+# The 14.7.3 networking hotfix distinguishes HTTP readiness from TCP reachability.
+# Preserve the original Windows-facing verification contract without requiring
+# the superseded TCP-only warning text or treating a listening socket as success.
+localhost_check = ps.split("Write-Step 'Verifying Windows localhost access to WSL services'", 1)[1].split('$windowsAppsState =', 1)[0]
+for text in (
+    'Get-LatticeValeLocalHttpStatus ([int]$endpoint.Port) ([string]$endpoint.Path)',
+    'if (Test-LatticeValeLocalHttpStatus $httpStatus ([string]$endpoint.Key)) { $reachable = $true; break }',
+    '$windowsReachability[$endpoint.Key] = $reachable',
+    'Windows localhost returned unexpected HTTP',
+    'Windows localhost TCP accepted a connection but the HTTP route did not respond',
+    'Linux verification completed but Windows localhost TCP/HTTP did not verify',
+    'the Linux stack is preserved',
+):
+    assert text in localhost_check, text
+assert localhost_check.count('$reachable = $true') == 1
+assert localhost_check.index('elseif ($httpStatus -ne 0)') < localhost_check.index('elseif (Test-LocalTcpPort')
 
 # Documentation must describe the actual conservative boundary.
 for text in ('Windows 10/11 client', 'Linux-native filesystem', 'Docker Desktop WSL integration', 'fresh/unmanaged install', 'Resume / repair', 'Local ports and Docker namespace'):
