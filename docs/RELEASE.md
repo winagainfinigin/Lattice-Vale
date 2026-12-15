@@ -10,6 +10,8 @@
 
 Apply the version-upgrade source overlay only to its exact reviewed source baseline, manifest SHA-256 `a829a6811574139e0bb82e3560a5480713f9fb55a6e1afed67c0307bf97e6785`. This is a source overlay; package the complete verified repository after applying it.
 
+- **14.7.3 Hotfix — WSL networking compatibility:** accept Consomme (the current WSL name for VirtioProxy) in installer and relay detection, retain the compatible `virtioproxy` metadata spelling, and distinguish requested/saved policy from observed networking mode. Audits recognize NAT fallback, disconnected or unverified discovery without claiming transport success. Relay refresh avoids duplicate mode probes, invalidates cached targets on observed topology changes and suspends new forwarding when the backend is unverified or WSL reports disconnected networking. Prefer interface IPv4 addresses, use the hostname fallback only when necessary, exclude broadcast/invalid addresses, and constrain discovery probes to the remaining retry window. The installer now verifies selected Windows localhost HTTP routes rather than reporting a TCP listener as application readiness. Existing firewall, service-binding and host-recovery policies are unchanged. Microsoft WSL 3.0.5 Docker/socket issues require separate live qualification; this does not repair upstream WSL networking failures. The hotfix source overlay targets the 14.7.3 security/reliability release manifest SHA-256 `528652ea671455add11edc72766f0029159f68f69ea86f9443b13a94924a8059`. Do not move a published release tag.
+
 ## Historical v14.7.2 release candidate
 
 > **14.7.2 corrective candidate:** See [final qualification checklist](RELEASE-14.7.2-QUALIFICATION.md). This is not a qualified public release.

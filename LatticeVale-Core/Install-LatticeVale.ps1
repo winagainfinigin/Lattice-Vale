@@ -1439,17 +1439,27 @@ function Resolve-WindowsNativeOllamaForQuestionnaire([object]$State) {
     return $updated
 }
 
+function ConvertTo-LatticeValeWslNetworkingMode([string]$OutputText) {
+    # Consomme is the current name for VirtioProxy. Keep the established
+    # persisted spelling so existing options, relays and audit records agree.
+    $detected = ''
+    foreach ($line in @($OutputText -split "`r?`n")) {
+        $mode = ([string]$line).Trim().ToLowerInvariant()
+        if ($mode -eq 'consomme') { $mode = 'virtioproxy' }
+        if ($mode -notin @('nat','mirrored','virtioproxy','bridged','none')) { continue }
+        if ($detected -and $detected -ne $mode) { return '' }
+        $detected = $mode
+    }
+    return $detected
+}
+
 function Get-WslNetworkingMode([string]$Name) {
     if ([string]::IsNullOrWhiteSpace($Name)) { return '' }
     # Keep machine-readable network discovery free of nested bash/awk quoting. Current
     # WSL exposes wslinfo directly, and older builds simply return a normal command error.
     $probe = Invoke-WslDirectCapture $Name '' 'wslinfo' @('--networking-mode') 10
     if (-not $probe.Success -or [string]::IsNullOrWhiteSpace($probe.StdOut)) { return '' }
-    foreach ($line in @($probe.StdOut -split "`r?`n")) {
-        $mode = ([string]$line).Trim().ToLowerInvariant()
-        if ($mode -in @('nat','mirrored','virtioproxy','bridged','none')) { return $mode }
-    }
-    return ''
+    return (ConvertTo-LatticeValeWslNetworkingMode ([string]$probe.StdOut))
 }
 
 function Test-WslHttpEndpointDirect([string]$Name, [string]$HostAddress, [int]$Port, [string]$Path = '/api/version') {
@@ -2079,7 +2089,7 @@ function Get-LatticeValeNativeBridgeCapability([string]$Name, [object]$OllamaSta
 
     $modeText = if ($state.NetworkingMode) { " Current WSL networking mode: $($state.NetworkingMode)." } else { ' The active WSL networking mode could not be queried with wslinfo.' }
     if ($state.NetworkingMode -eq 'virtioproxy') {
-        $state.Detail = "The selected WSL distro '$Name' is using VirtioProxy and did not expose either a verified NAT-style Windows-host path or a functional Windows localhost path.$modeText $gatewayFailure Use managed WSL/Docker Ollama, or change WSL networking only if you independently want a topology that exposes a verified host path; LatticeVale will not change it automatically for native Ollama."
+        $state.Detail = "The selected WSL distro '$Name' is using Consomme (legacy VirtioProxy) and did not expose either a verified NAT-style Windows-host path or a functional Windows localhost path.$modeText $gatewayFailure Use managed WSL/Docker Ollama, or change WSL networking only if you independently want a topology that exposes a verified host path; LatticeVale will not change it automatically for native Ollama."
     } else {
         $modeHint = if ($state.NetworkingMode -eq 'nat') { " NAT is a supported topology for this feature. LatticeVale will not switch the host to mirrored networking; use the explicit scoped native-Ollama fallback or LatticeVale-managed WSL/Docker Ollama when no verified host path exists." } else { '' }
         $state.Detail = "The selected WSL distro '$Name' did not expose a verified Windows-host path usable for native Ollama.$modeText $gatewayFailure$modeHint"
@@ -5508,38 +5518,62 @@ function Test-RemoteTcpEndpoint([string]$Address, [int]$Port, [int]$TimeoutMilli
     }
 }
 
-function Get-LatticeValeWslIpv4Candidates([string]$Name) {
+function ConvertFrom-LatticeValeWslIpv4Candidates([string]$OutputText, [string]$ProbeKind) {
     $result = [System.Collections.Generic.List[string]]::new()
-    $probes = @(
-        (Invoke-WslDirectCapture $Name '' 'ip' @('-4','-o','addr','show','dev','eth0','scope','global') 15),
-        (Invoke-WslDirectCapture $Name '' 'hostname' @('-I') 15)
-    )
-    foreach ($probe in $probes) {
-        if (-not $probe.Success -or [string]::IsNullOrWhiteSpace($probe.Text)) { continue }
-        foreach ($match in [regex]::Matches([string]$probe.Text, '(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')) {
+    foreach ($line in @($OutputText -split "`r?`n")) {
+        $tokens = @(($line.Trim()) -split '\s+')
+        if ($ProbeKind -eq 'eth0') {
+            $inetIndex = [Array]::IndexOf($tokens, 'inet')
+            if ($inetIndex -lt 0 -or $inetIndex + 1 -ge $tokens.Count) { continue }
+            $tokens = @(([string]$tokens[$inetIndex + 1] -split '/', 2)[0])
+        }
+        foreach ($token in $tokens) {
+            # IPAddress.TryParse also accepts shorthand and integer forms. WSL emits dotted quads.
+            if ($token -notmatch '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$') { continue }
             $address = $null
-            if (-not [System.Net.IPAddress]::TryParse($match.Value, [ref]$address)) { continue }
-            if ($address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
-            if ([System.Net.IPAddress]::IsLoopback($address)) { continue }
+            if (-not [System.Net.IPAddress]::TryParse($token, [ref]$address)) { continue }
+            if ($address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or [System.Net.IPAddress]::IsLoopback($address)) { continue }
+            $bytes = $address.GetAddressBytes()
+            if ($bytes[0] -eq 0 -or $bytes[0] -ge 224 -or ($bytes[0] -eq 169 -and $bytes[1] -eq 254)) { continue }
             $text = $address.ToString()
-            if ($text.StartsWith('169.254.')) { continue }
             if (-not $result.Contains($text)) { $result.Add($text) }
         }
     }
     return $result.ToArray()
 }
 
+function Get-LatticeValeWslIpv4Candidates([string]$Name, [string]$ProbeKind, [int]$TimeoutSeconds = 15) {
+    $probe = if ($ProbeKind -eq 'eth0') {
+        Invoke-WslDirectCapture $Name '' 'ip' @('-4','-o','addr','show','dev','eth0','scope','global') $TimeoutSeconds
+    } else {
+        Invoke-WslDirectCapture $Name '' 'hostname' @('-I') $TimeoutSeconds
+    }
+    if (-not $probe.Success) { return @() }
+    return (ConvertFrom-LatticeValeWslIpv4Candidates ([string]$probe.Text) $ProbeKind)
+}
+
 function Resolve-LatticeValeReachableWslIpv4([string]$Name, [int[]]$BackendPorts, [int]$TimeoutSeconds = 20) {
+    if (@($BackendPorts).Count -eq 0) { return '' }
     $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(1,$TimeoutSeconds))
     do {
-        foreach ($ip in @(Get-LatticeValeWslIpv4Candidates $Name)) {
-            $allReady = $true
-            foreach ($port in @($BackendPorts)) {
-                if ($port -le 0 -or -not (Test-RemoteTcpEndpoint $ip $port 1500)) { $allReady = $false; break }
+        $seen = @{}
+        # Prefer the actual WSL interface. Avoid invoking hostname when eth0 works.
+        foreach ($kind in @('eth0','hostname')) {
+            $remaining = ($deadline - [DateTime]::UtcNow).TotalSeconds
+            if ($remaining -lt 1) { return '' }
+            $probeSeconds = [int][Math]::Min(5,[Math]::Floor($remaining))
+            foreach ($ip in @(Get-LatticeValeWslIpv4Candidates $Name $kind $probeSeconds)) {
+                if ($seen.ContainsKey($ip)) { continue }
+                $seen[$ip] = $true
+                $allReady = $true
+                foreach ($port in @($BackendPorts)) {
+                    if ([DateTime]::UtcNow -ge $deadline) { return '' }
+                    if ($port -le 0 -or -not (Test-RemoteTcpEndpoint $ip $port 1500)) { $allReady = $false; break }
+                }
+                if ($allReady) { return $ip }
             }
-            if ($allReady) { return $ip }
         }
-        Start-Sleep -Seconds 1
+        if ([DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 500 }
     } while ([DateTime]::UtcNow -lt $deadline)
     return ''
 }
@@ -6091,7 +6125,8 @@ function Write-LatticeValeBridgeConfig(
         # so multiple remote tailnet clients can coexist without sharing Dashboard's gate.
         $services += [ordered]@{ label='Matrix'; enabled=$true; backendPort=$MatrixBackendPort; bridgePort=$MatrixBridgePort; probePath='/_matrix/client/versions'; maxConnections=512 }
     }
-    $normalizedMode = ([string]$NetworkingMode).Trim().ToLowerInvariant()
+    $normalizedMode = ConvertTo-LatticeValeWslNetworkingMode ([string]$NetworkingMode)
+    if (-not $normalizedMode) { $normalizedMode = 'unknown' }
     $targetMode = if ($normalizedMode -eq 'mirrored') { 'mirrored-localhost' } else { 'wsl-ip' }
     $initialTarget = if ($targetMode -eq 'mirrored-localhost') { '127.0.0.1' } else { $lastIp }
     $config = [ordered]@{
@@ -6490,7 +6525,8 @@ function Get-LatticeValeBridgeLastTargetAddress([object]$Paths) {
     try {
         if (Test-Path -LiteralPath $Paths.Config -PathType Leaf) {
             $cfg = Get-Content -LiteralPath $Paths.Config -Raw | ConvertFrom-Json
-            if ($cfg.PSObject.Properties.Name -contains 'lastTargetAddress' -and -not [string]::IsNullOrWhiteSpace([string]$cfg.lastTargetAddress)) {
+            # An explicitly empty target means forwarding is suspended; legacy files alone use lastWslIp.
+            if ($cfg.PSObject.Properties.Name -contains 'lastTargetAddress') {
                 return [string]$cfg.lastTargetAddress
             }
             return [string]$cfg.lastWslIp
@@ -6670,6 +6706,32 @@ function Test-HttpEndpointNoProxy([string]$Url, [int]$Attempts = 3) {
     }
     return $false
 }
+function Get-LatticeValeLocalHttpStatus([int]$Port, [string]$Path) {
+    if ($Port -lt 1 -or $Port -gt 65535 -or -not $Path.StartsWith('/')) { return 0 }
+    $response = $null
+    try {
+        $request = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$Port$Path")
+        $request.Method = 'GET'
+        $request.Timeout = 2500
+        $request.ReadWriteTimeout = 2500
+        $request.AllowAutoRedirect = $false
+        $request.Proxy = $null
+        $response = [System.Net.HttpWebResponse]$request.GetResponse()
+        return [int]$response.StatusCode
+    } catch [System.Net.WebException] {
+        $response = $_.Exception.Response
+        if ($response -is [System.Net.HttpWebResponse]) { return [int]$response.StatusCode }
+        return 0
+    } catch { return 0 }
+    finally { if ($response) { $response.Close() } }
+}
+
+function Test-LatticeValeLocalHttpStatus([int]$Status, [string]$Service) {
+    if ($Service -eq 'Dashboard') { return (($Status -ge 200 -and $Status -lt 400) -or $Status -in @(401,403)) }
+    if ($Service -eq 'SearXNG') { return ($Status -ge 200 -and $Status -lt 400) }
+    return ($Status -eq 200)
+}
+
 function Get-TailscaleHttpsUrl([string]$DnsName, [int]$Port) {
     if ([string]::IsNullOrWhiteSpace($DnsName) -or $Port -le 0) { return '' }
     if ($Port -eq 443) { return "https://$DnsName" }
@@ -9109,6 +9171,17 @@ if (-not $script:PreserveExistingRelayDuringRepair) {
 
 $wslNetworking = Get-WslGlobalNetworkingMode
 $activeWslNetworkingMode = Get-WslNetworkingMode $DistroName
+$requestedWslNetworkingMode = ConvertTo-LatticeValeWslNetworkingMode ([string]$wslNetworking.Mode)
+$requestedModeLabel = if ($requestedWslNetworkingMode) { $requestedWslNetworkingMode } elseif ($wslNetworking.Mode -eq 'default') { 'default (NAT preferred)' } else { 'unknown' }
+$activeModeLabel = if ($activeWslNetworkingMode) { $activeWslNetworkingMode } else { 'unverified' }
+Write-Info "WSL networking: configured=$requestedModeLabel; observed=$activeModeLabel (Consomme is recorded as virtioproxy). Transport checks remain authoritative."
+if (-not $activeWslNetworkingMode) {
+    Write-Warning 'Effective WSL networking mode is unverified. A configured mode or compatibility relay policy is not evidence of live connectivity.'
+} elseif ($activeWslNetworkingMode -eq 'none') {
+    Write-Warning 'WSL reports disconnected networking (none). Selected network-dependent features may fail their transport checks; inspect host WSL networking separately. No automatic networking-mode change is authorized.'
+} elseif (($requestedWslNetworkingMode -or $wslNetworking.Mode -eq 'default') -and $activeWslNetworkingMode -ne $(if ($requestedWslNetworkingMode) { $requestedWslNetworkingMode } else { 'nat' })) {
+    Write-Warning 'Observed WSL networking differs from the requested/default mode. Using the observed topology, subject to live transport verification; no host networking change is required by this observation alone.'
+}
 $wslLifetime = Get-WslGlobalInstanceIdleTimeout
 $wslVmLifetime = Get-WslGlobalVmIdleTimeout
 # Remote Tailscale endpoints can become unavailable if WSL is allowed to terminate,
@@ -9119,7 +9192,7 @@ if ($wslLifetimeSupported -and ($tailscaleDashboard -or $tailscaleMatrix) -and -
 
 $applyWslLifetimePolicy = ($keepWslServicesRunning -and ((-not $wslLifetime.Explicit -or $wslLifetime.Value -ne '-1') -or (-not $wslVmLifetime.Explicit -or $wslVmLifetime.Value -ne '-1')))
 $wslNetworkingModeOwner = 'user'
-$wslNetworkingModePolicy = if ($activeWslNetworkingMode) { $activeWslNetworkingMode } elseif ($wslNetworking.Mode) { $wslNetworking.Mode } else { 'unknown' }
+$wslNetworkingModePolicy = if ($activeWslNetworkingMode) { $activeWslNetworkingMode } elseif ($requestedWslNetworkingMode) { $requestedWslNetworkingMode } else { 'unknown' }
 $sharedNativeTailscale = (($tailscaleDashboard -or $tailscaleMatrix) -and ($honcho -or $hermesLocalAI) -and $ollamaBackend -eq 'windows-native')
 
 # One observed networking policy coordinates native Windows Ollama and Windows Tailscale
@@ -9146,9 +9219,9 @@ if ($sharedNativeTailscale) {
         Write-Info 'Shared WSL networking policy: existing mirrored mode (externally/user configured). LatticeVale is consuming the verified topology without taking ownership of or rewriting .wslconfig.'
     } else {
         $wslNetworkingModeOwner = 'shared-native-ollama-tailscale'
-        $wslNetworkingModePolicy = if ($activeWslNetworkingMode) { $activeWslNetworkingMode } elseif ($wslNetworking.Explicit -and $wslNetworking.Mode -in @('nat','virtioproxy')) { $wslNetworking.Mode } else { 'nat' }
+        $wslNetworkingModePolicy = if ($activeWslNetworkingMode) { $activeWslNetworkingMode } elseif ($wslNetworking.Explicit -and $requestedWslNetworkingMode -in @('nat','virtioproxy')) { $requestedWslNetworkingMode } else { 'nat' }
         if ($sharedBridgeReady) {
-            Write-Info "Shared WSL networking policy: $wslNetworkingModePolicy. Native Ollama and Tailscale use verified scoped/dynamic relay paths; no global WSL networking change is required."
+            Write-Info "Shared WSL networking policy: $wslNetworkingModePolicy. Native Ollama bridge capability is verified; Tailscale requires its own later transport checks. no global WSL networking change is required."
         } else {
             Write-Warning "Shared WSL networking policy remains '$wslNetworkingModePolicy'. No verified native-Ollama bridge is available, and LatticeVale will not change global WSL networking to create one."
         }
@@ -9732,23 +9805,32 @@ if ($keepWslServicesRunning) {
 Write-Step 'Verifying Windows localhost access to WSL services'
 $windowsReachability = @{}
 foreach ($endpoint in @(
-    @{ Key='Hermes API'; Selected=$true; Port=$hermesApiPort },
-    @{ Key='Dashboard'; Selected=$dashboard; Port=$dashboardLocalPort },
-    @{ Key='Matrix'; Selected=$matrix; Port=$matrixLocalPort },
-    @{ Key='SearXNG'; Selected=$searxng; Port=$searxngLocalPort },
-    @{ Key='Honcho'; Selected=$honcho; Port=$honchoLocalPort }
+    @{ Key='Hermes API'; Selected=$true; Port=$hermesApiPort; Path='/health' },
+    @{ Key='Dashboard'; Selected=$dashboard; Port=$dashboardLocalPort; Path='/' },
+    @{ Key='Matrix'; Selected=$matrix; Port=$matrixLocalPort; Path='/_matrix/client/versions' },
+    @{ Key='SearXNG'; Selected=$searxng; Port=$searxngLocalPort; Path='/' },
+    @{ Key='Honcho'; Selected=$honcho; Port=$honchoLocalPort; Path='/health' }
 )) {
     if (-not $endpoint.Selected) { continue }
     $reachable = $false
-    for ($attempt = 0; $attempt -lt 10; $attempt++) {
-        if (Test-LocalTcpPort ([int]$endpoint.Port)) { $reachable = $true; break }
-        Start-Sleep -Milliseconds 500
-    }
+    $httpStatus = 0
+    # A listening TCP socket (including an upstream WSL localhost proxy) does not
+    # prove the application responds. Use the same read-only routes as live audit.
+    $probeDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $httpStatus = Get-LatticeValeLocalHttpStatus ([int]$endpoint.Port) ([string]$endpoint.Path)
+        if (Test-LatticeValeLocalHttpStatus $httpStatus ([string]$endpoint.Key)) { $reachable = $true; break }
+        if ([DateTime]::UtcNow -lt $probeDeadline) { Start-Sleep -Milliseconds 500 }
+    } while ([DateTime]::UtcNow -lt $probeDeadline)
     $windowsReachability[$endpoint.Key] = $reachable
     if ($reachable) {
-        Write-Info "$($endpoint.Key): Windows 127.0.0.1:$($endpoint.Port) - OK"
+        Write-Info "$($endpoint.Key): Windows 127.0.0.1:$($endpoint.Port) - OK (HTTP $httpStatus; transport only)"
+    } elseif ($httpStatus -ne 0) {
+        Write-Warning "$($endpoint.Key): Windows localhost returned unexpected HTTP $httpStatus on $($endpoint.Path). TCP/HTTP transport responded, but the selected application route did not verify. No host networking change is justified by this result alone."
+    } elseif (Test-LocalTcpPort ([int]$endpoint.Port)) {
+        Write-Warning "$($endpoint.Key): Windows localhost TCP accepted a connection but the HTTP route did not respond. Inspect WSL forwarding and application readiness separately; the Linux stack is preserved."
     } else {
-        Write-Warning "$($endpoint.Key) is healthy inside WSL but Windows cannot currently reach 127.0.0.1:$($endpoint.Port). WSL localhost forwarding/networking appears customized or unavailable. The Linux stack is preserved; fix WSL networking and rerun before relying on Windows/Tailscale access."
+        Write-Warning "$($endpoint.Key): Linux verification completed but Windows localhost TCP/HTTP did not verify. Inspect WSL localhost forwarding, host networking and selected service bindings separately; the Linux stack is preserved."
     }
 }
 

@@ -70,6 +70,45 @@ def run(cmd: list[str], cwd: Path | None = None, timeout: int = 8) -> tuple[int,
             print(f'Audit probe finished: {label} exit={rc} elapsed={time.monotonic()-started:.2f}s', file=sys.stderr, flush=True)
 
 
+def normalize_wsl_networking_mode(value: Any) -> str:
+    """Keep the persisted VirtioProxy spelling; never equate NAT with fallback."""
+    modes = set()
+    for line in str(value or "").splitlines():
+        mode = line.strip().lower()
+        if mode == "consomme":
+            mode = "virtioproxy"
+        if mode in {"nat", "mirrored", "virtioproxy", "bridged", "none"}:
+            modes.add(mode)
+    return next(iter(modes)) if len(modes) == 1 else ""
+
+
+def observe_wsl_networking(saved: Any, offline: bool, find=shutil.which, probe=run) -> dict:
+    mode = normalize_wsl_networking_mode(saved)
+    result = {"savedPolicy": mode or "unknown", "effectiveMode": "unknown",
+              "status": "UNVERIFIED", "detail": "offline; effective mode not probed"}
+    if offline:
+        return result
+    executable = find("wslinfo")
+    if not executable:
+        result["detail"] = "wslinfo unavailable; transport not inferred"
+        return result
+    rc, output = probe([executable, "--networking-mode"], timeout=5)
+    live = normalize_wsl_networking_mode(output) if rc == 0 else ""
+    if not live:
+        result["detail"] = f"effective mode unavailable or unrecognized (probe exit={rc}); transport not inferred"
+        return result
+    result["effectiveMode"] = live
+    if live == "none":
+        result.update(status="DISCONNECTED", detail="WSL reports no networking; check actual transport and host state")
+    elif not mode:
+        result["detail"] = "effective mode observed; saved topology unknown; transport not inferred"
+    elif live != mode:
+        result.update(status="MISMATCH", detail="effective mode differs from saved policy; transport not inferred")
+    else:
+        result.update(status="OBSERVED", detail="mode agrees with saved policy; not a transport test")
+    return result
+
+
 def read_json(path: Path, default: Any) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -1630,9 +1669,9 @@ def main() -> int:
                     policy_issues.append(f"native Windows Ollama relay transport is invalid: {transport}")
                 if transport in {"wsl-localhost-relay", "wsl-host-relay"} and not (root / "native-ollama-relay.sh").is_file():
                     policy_issues.append("WSL-local native Ollama transport is selected but relay helper is missing")
-                saved_network_mode = str(opts.get("wslNetworkingMode", "") or "").strip()
+                saved_network_mode = normalize_wsl_networking_mode(opts.get("wslNetworkingMode")) or str(opts.get("wslNetworkingMode", "") or "").strip()
                 saved_network_owner = str(opts.get("wslNetworkingModeOwner", "") or "").strip()
-                info_network_mode = native_info.get("WSL_NETWORKING_MODE", "")
+                info_network_mode = normalize_wsl_networking_mode(native_info.get("WSL_NETWORKING_MODE")) or native_info.get("WSL_NETWORKING_MODE", "")
                 info_network_owner = native_info.get("WSL_NETWORKING_MODE_OWNER", "")
                 if info_network_mode and saved_network_mode and info_network_mode != saved_network_mode:
                     policy_issues.append("native Ollama networking metadata disagrees with install-options.json")
@@ -2033,6 +2072,9 @@ def main() -> int:
         kanban_detail = f"board list command exited {kanban_rc}; root cause unverified"
     c["kanban"] = {"status": kanban_status, "detail": kanban_detail}
 
+    networking_observation = (observe_wsl_networking(opts.get("wslNetworkingMode"), args.offline)
+                              if native_ollama or selected("tailscale") else {"status": "NOT_SELECTED"})
+    report["wslNetworkingObservation"] = networking_observation
     tailscale_meta = (root / ".tailscale-info").is_file()
     if not selected("tailscale"):
         tailscale_status = "DISABLED"
@@ -2042,7 +2084,7 @@ def main() -> int:
         tailscale_detail = "Windows-side state must be verified by PowerShell"
     else:
         tailscale_status = "CONFIGURED"
-        networking_mode = str(opts.get("wslNetworkingMode", "") or "").strip().lower()
+        networking_mode = normalize_wsl_networking_mode(opts.get("wslNetworkingMode"))
         networking_owner = str(opts.get("wslNetworkingModeOwner", "") or "").strip()
         topology = f"; WSL networking={networking_mode or 'unknown'}"
         if networking_owner:
@@ -2052,13 +2094,12 @@ def main() -> int:
         # install-options.json is the canonical shared networking policy.  A live mode
         # mismatch is actionable because the Windows relay can adapt its target, but the
         # saved policy should still be reconciled on the next Windows repair run.
-        if not args.offline and networking_mode in {"nat", "mirrored", "virtioproxy", "none"}:
-            wslinfo = shutil.which("wslinfo")
-            if wslinfo:
-                rc_mode, live_mode = run([wslinfo, "--networking-mode"], timeout=5)
-                live_mode = live_mode.strip().lower() if rc_mode == 0 else ""
-                if live_mode in {"nat", "mirrored", "virtioproxy", "none"} and live_mode != networking_mode:
-                    degraded.append(f"live WSL networking mode is {live_mode}, saved shared policy is {networking_mode}; Windows relay will adapt but Windows repair should reconcile saved policy")
+        live_mode = networking_observation.get("effectiveMode", "unknown")
+        tailscale_detail += f"; effective WSL mode={live_mode} ({networking_observation['status']}; not a transport test)"
+        if networking_observation["status"] == "MISMATCH":
+            degraded.append(f"live WSL networking mode is {live_mode}, saved shared policy is {networking_mode}; Windows relay will adapt but Windows repair should reconcile saved policy")
+        elif networking_observation["status"] == "DISCONNECTED":
+            degraded.append("WSL reports disconnected networking; verify host and selected service transport before repair")
         if bool(opts.get("tailscaleDashboard")) and c.get("dashboard", {}).get("status") in {"BROKEN", "PARTIAL", "UNKNOWN", "NOT_INSTALLED"}:
             degraded.append("Dashboard dependency is not healthy")
         if bool(opts.get("tailscaleMatrix")) and c.get("matrix", {}).get("status") in {"BROKEN", "PARTIAL", "UNKNOWN", "NOT_INSTALLED"}:
@@ -2203,7 +2244,8 @@ def main() -> int:
     if any(item["status"] in ("OUTDATED","PARTIAL") for item in report["maintenanceFindings"]) and report["overall"] == "HEALTHY":
         report["overall"] = "NEEDS_REPAIR"
         bad.append("managedMaintenance")
-    report["verificationPending"] = (report["deployment"]["status"] == "UNVERIFIED" or
+    report["verificationPending"] = (networking_observation["status"] in {"UNVERIFIED", "DISCONNECTED", "MISMATCH"} or
+        report["deployment"]["status"] == "UNVERIFIED" or
         any(item.get("status") == "UNVERIFIED" for item in report["deployment"].get("services",{}).values()) or
         any(item["status"] == "UNKNOWN" for item in report["maintenanceFindings"]) or
         (selected("qmd") and report["qmdIndexObservation"]["status"] != "RECORDED_SUCCESS") or
@@ -2289,6 +2331,8 @@ def main() -> int:
             print("Dependency/worker readiness (queue execution not asserted): " + json.dumps(report["workerReadiness"],sort_keys=True))
         if any(report["inferenceVerification"][key] == "NOT_TESTED" for key in ("ollama", "honchoEmbedding", "directml")):
             print("Inference verification (separate from service health): " + json.dumps(report["inferenceVerification"], sort_keys=True))
+        if networking_observation["status"] != "NOT_SELECTED":
+            print("WSL networking observation (not transport proof): " + json.dumps(networking_observation, sort_keys=True))
         if report["verificationPending"]:
             print("Verification scope incomplete; service health does not establish managed software convergence.")
         if counts:

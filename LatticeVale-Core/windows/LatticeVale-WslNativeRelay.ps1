@@ -112,21 +112,35 @@ function Test-WslDistroRunning([string]$DistroName) {
     # executed inside the distro, it does not start a stopped distribution. Passive
     # relay mode uses this gate so a Tailscale bridge cannot silently recreate
     # full-stack auto-start semantics.
+    $script:WslDistroRunningObservation = 'unknown'
     $probe = Invoke-WslBounded @('--list','--running','--quiet') 10
     if (-not $probe.Success) { return $false }
-    foreach ($line in ([string]$probe.Text -split "`r?`n")) {
-        if ($line.Trim().Equals($DistroName, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    foreach ($line in ([string]$probe.StdOut -split "`r?`n")) {
+        if ($line.Trim().Equals($DistroName, [System.StringComparison]::OrdinalIgnoreCase)) { $script:WslDistroRunningObservation = 'running'; return $true }
     }
+    $script:WslDistroRunningObservation = 'stopped'
     return $false
+}
+
+function ConvertTo-LatticeValeWslNetworkingMode([string]$OutputText) {
+    # Consomme is the current name for VirtioProxy. Keep the established
+    # persisted spelling so existing options, relays and audit records agree.
+    $detected = ''
+    foreach ($line in @($OutputText -split "`r?`n")) {
+        $mode = ([string]$line).Trim().ToLowerInvariant()
+        if ($mode -eq 'consomme') { $mode = 'virtioproxy' }
+        if ($mode -notin @('nat','mirrored','virtioproxy','bridged','none')) { continue }
+        if ($detected -and $detected -ne $mode) { return '' }
+        $detected = $mode
+    }
+    return $detected
 }
 
 function Get-ActiveWslNetworkingMode([string]$DistroName) {
     if (-not (Test-WslDistroRunning $DistroName)) { return '' }
     $probe = Invoke-WslDistroCommand $DistroName '' 'wslinfo' @('--networking-mode') 5
     if (-not $probe.Success) { return '' }
-    $mode = (([string]$probe.Text).Trim().ToLowerInvariant() -split '\s+')[0]
-    if ($mode -in @('mirrored','nat','virtioproxy','none')) { return $mode }
-    return ''
+    return (ConvertTo-LatticeValeWslNetworkingMode ([string]$probe.Text))
 }
 
 function Test-TcpEndpoint([string]$Address, [int]$Port, [int]$TimeoutMilliseconds = 1500) {
@@ -176,33 +190,42 @@ function Start-HermesStack([string]$DistroName) {
     return $true
 }
 
-function Get-WslIpv4Candidates([string]$DistroName) {
+function ConvertFrom-LatticeValeWslIpv4Candidates([string]$OutputText, [string]$ProbeKind) {
     $result = [System.Collections.Generic.List[string]]::new()
-    $diagnostics = [System.Collections.Generic.List[string]]::new()
-    $probes = @(
-        [pscustomobject]@{ Label='eth0'; Result=(Invoke-WslDistroCommand $DistroName '' 'ip' @('-4','-o','addr','show','dev','eth0','scope','global') 15) },
-        [pscustomobject]@{ Label='hostname'; Result=(Invoke-WslDistroCommand $DistroName '' 'hostname' @('-I') 15) }
-    )
-    foreach ($item in $probes) {
-        $probe = $item.Result
-        if (-not $probe.Success) {
-            $detail = if ($probe.TimedOut) { 'timed out' } elseif ($probe.Text) { $probe.Text } else { 'no output' }
-            $diagnostics.Add("$($item.Label): $detail")
-            continue
+    foreach ($line in @($OutputText -split "`r?`n")) {
+        $tokens = @(($line.Trim()) -split '\s+')
+        if ($ProbeKind -eq 'eth0') {
+            $inetIndex = [Array]::IndexOf($tokens, 'inet')
+            if ($inetIndex -lt 0 -or $inetIndex + 1 -ge $tokens.Count) { continue }
+            $tokens = @(([string]$tokens[$inetIndex + 1] -split '/', 2)[0])
         }
-        foreach ($match in [regex]::Matches([string]$probe.Text, '(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')) {
-            $token = $match.Value
+        foreach ($token in $tokens) {
+            # IPAddress.TryParse also accepts shorthand and integer forms. WSL emits dotted quads.
+            if ($token -notmatch '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$') { continue }
             $address = $null
             if (-not [System.Net.IPAddress]::TryParse($token, [ref]$address)) { continue }
-            if ($address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
-            if ([System.Net.IPAddress]::IsLoopback($address)) { continue }
+            if ($address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or [System.Net.IPAddress]::IsLoopback($address)) { continue }
+            $bytes = $address.GetAddressBytes()
+            if ($bytes[0] -eq 0 -or $bytes[0] -ge 224 -or ($bytes[0] -eq 169 -and $bytes[1] -eq 254)) { continue }
             $text = $address.ToString()
-            if ($text.StartsWith('169.254.')) { continue }
             if (-not $result.Contains($text)) { $result.Add($text) }
         }
     }
-    $script:LastWslIpProbeDiagnostic = ($diagnostics -join ' | ')
     return $result.ToArray()
+}
+
+function Get-WslIpv4Candidates([string]$DistroName, [string]$ProbeKind, [int]$TimeoutSeconds = 15) {
+    $probe = if ($ProbeKind -eq 'eth0') {
+        Invoke-WslDistroCommand $DistroName '' 'ip' @('-4','-o','addr','show','dev','eth0','scope','global') $TimeoutSeconds
+    } else {
+        Invoke-WslDistroCommand $DistroName '' 'hostname' @('-I') $TimeoutSeconds
+    }
+    if (-not $probe.Success) {
+        $detail = if ($probe.TimedOut) { 'timed out' } else { "exit=$($probe.ExitCode)" }
+        $script:LastWslIpProbeDiagnostic = "$($ProbeKind): $detail"
+        return @()
+    }
+    return (ConvertFrom-LatticeValeWslIpv4Candidates ([string]$probe.Text) $ProbeKind)
 }
 
 function Test-WslIpForServices([string]$Ip, [object[]]$Services) {
@@ -236,14 +259,23 @@ function Find-ReachableWslIp([string]$DistroName, [object[]]$Services, [int]$Tim
     $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(1,$TimeoutSeconds))
     do {
         if (-not $EnsureDistroRunning -and -not (Test-WslDistroRunning $DistroName)) { return '' }
-        foreach ($ip in @(Get-WslIpv4Candidates $DistroName)) {
-            $ok = $true
-            foreach ($service in $Services) {
-                if (-not (Test-TcpEndpoint $ip ([int]$service.backendPort) 1500)) { $ok = $false; break }
+        $seen = @{}
+        foreach ($kind in @('eth0','hostname')) {
+            $remaining = ($deadline - [DateTime]::UtcNow).TotalSeconds
+            if ($remaining -lt 1) { return '' }
+            $probeSeconds = [int][Math]::Min(5,[Math]::Floor($remaining))
+            foreach ($ip in @(Get-WslIpv4Candidates $DistroName $kind $probeSeconds)) {
+                if ($seen.ContainsKey($ip)) { continue }
+                $seen[$ip] = $true
+                $ok = $true
+                foreach ($service in $Services) {
+                    if ([DateTime]::UtcNow -ge $deadline) { return '' }
+                    if (-not (Test-TcpEndpoint $ip ([int]$service.backendPort) 1500)) { $ok = $false; break }
+                }
+                if ($ok) { return $ip }
             }
-            if ($ok) { return $ip }
         }
-        Start-Sleep -Seconds 2
+        if ([DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 500 }
     } while ([DateTime]::UtcNow -lt $deadline)
     return ''
 }
@@ -252,7 +284,7 @@ function Get-ReachableWslIp([string]$DistroName, [object[]]$Services, [int]$Time
     # Mirrored mode uses the stable Windows<->WSL localhost path documented by Microsoft,
     # avoiding DHCP-assigned VM addresses. NAT/other modes retain WSL IPv4 discovery.
     if ($script:RelayTargetMode -eq 'mirrored-localhost') {
-        if (Test-RelayTargetForServices '127.0.0.1' $Services) { return '127.0.0.1' }
+        if ($script:WslDistroRunningObservation -ne 'stopped' -and (Test-RelayTargetForServices '127.0.0.1' $Services)) { return '127.0.0.1' }
         if (-not $EnsureDistroRunning) { return '' }
         Write-RelayLog 'Mirrored localhost backend is not reachable; invoking installer-owned stack recovery once.'
         if (Start-HermesStack $DistroName) {
@@ -343,7 +375,7 @@ using System.Threading.Tasks;
 
 public static class HermesWslRelay
 {
-    public static volatile string TargetAddress = "127.0.0.1";
+    public static volatile string TargetAddress = "";
     public static readonly ConcurrentDictionary<int, int> PortMap = new ConcurrentDictionary<int, int>();
     private static readonly ConcurrentDictionary<int, TcpListener> Listeners = new ConcurrentDictionary<int, TcpListener>();
     private static readonly ConcurrentDictionary<int, SemaphoreSlim> Gates = new ConcurrentDictionary<int, SemaphoreSlim>();
@@ -435,7 +467,9 @@ public static class HermesWslRelay
             {
                 upstream.NoDelay = true;
                 client.NoDelay = true;
-                var connect = upstream.ConnectAsync(TargetAddress, targetPort);
+                var target = TargetAddress;
+                if (String.IsNullOrWhiteSpace(target)) return;
+                var connect = upstream.ConnectAsync(target, targetPort);
                 if (await Task.WhenAny(connect, Task.Delay(ConnectTimeoutMs)).ConfigureAwait(false) != connect)
                     throw new TimeoutException("upstream connect timeout");
                 await connect.ConfigureAwait(false);
@@ -463,10 +497,17 @@ Add-Type -TypeDefinition $source -Language CSharp
 $chosenIp = ''
 $seedTarget = if ($config.PSObject.Properties.Name -contains 'lastTargetAddress') { [string]$config.lastTargetAddress } else { [string]$config.lastWslIp }
 if ($script:RelayTargetMode -eq 'mirrored-localhost') { $seedTarget = '127.0.0.1' }
-if (Test-RelayTargetForServices $seedTarget $services) {
+# A mode change invalidates a cached target of the other transport family.
+$lastObservedMode = $liveNetworkingMode
+if ($script:WslDistroRunningObservation -eq 'stopped' -or $liveNetworkingMode -eq 'none' -or ($liveNetworkingMode -and $liveNetworkingMode -ne 'mirrored' -and $seedTarget -in @('127.0.0.1','localhost'))) { $seedTarget = '' }
+if ($liveNetworkingMode -eq 'none') {
+    if ($SelfTest) { throw 'WSL reports disconnected networking; relay readiness is not established.' }
+    Write-RelayLog 'WSL reports disconnected networking; listeners will wait without forwarding.'
+} elseif (Test-RelayTargetForServices $seedTarget $services) {
     $chosenIp = $seedTarget.Trim()
     Write-RelayLog "Using verified relay target $chosenIp; all selected backends are reachable."
 } elseif ($SelfTest) {
+    if ($script:WslDistroRunningObservation -eq 'stopped' -and -not $EnsureDistroRunning) { throw 'The selected WSL distro is stopped; passive relay self-test cannot verify its backend.' }
     $chosenIp = Get-ReachableWslIp $distro $services $WaitSeconds
     if (-not $chosenIp) {
         $probeDetail = if ($script:LastWslIpProbeDiagnostic) { " WSL probe detail: $script:LastWslIpProbeDiagnostic" } else { '' }
@@ -474,16 +515,11 @@ if (Test-RelayTargetForServices $seedTarget $services) {
         throw "No reachable WSL backend target was found for '$distro' during relay self-test.$modeDetail$probeDetail"
     }
 } elseif ($script:RelayTargetMode -eq 'mirrored-localhost') {
-    $chosenIp = '127.0.0.1'
-    Write-RelayLog "Starting passive mirrored relay listeners on Windows localhost; waiting for '$distro' services."
-} elseif (Test-UsableWslIpv4 $seedTarget) {
-    $chosenIp = $seedTarget.Trim()
-    Write-RelayLog "Starting passive relay listeners with cached WSL IPv4 $chosenIp; backend is not reachable yet."
+    Write-RelayLog "Starting passive mirrored relay listeners without forwarding; waiting for '$distro' services."
 } else {
     $chosenIp = Find-ReachableWslIp $distro $services 3
     if (-not $chosenIp) {
-        $chosenIp = '127.0.0.1'
-        Write-RelayLog "Starting relay listeners without a live WSL target; waiting for '$distro' to be started manually."
+        Write-RelayLog "Starting relay listeners without a live WSL target; waiting for '$distro' services."
     }
 }
 [HermesWslRelay]::TargetAddress = $chosenIp
@@ -504,7 +540,7 @@ foreach ($service in $services) {
     Write-RelayLog ("Relay listener {0} on 127.0.0.1:{1} -> {2} allows up to {3} concurrent sessions." -f [string]$service.label,[int]$service.bridgePort,[int]$service.backendPort,$maxConnections)
 }
 
-$initialStateTarget = if (-not [string]::IsNullOrWhiteSpace($chosenIp)) { $chosenIp } else { $seedTarget }
+$initialStateTarget = $chosenIp
 $initialDetail = if (Test-RelayTargetForServices $chosenIp $services) { '' } else { 'Relay listeners are ready; waiting for the WSL backend.' }
 Write-RelayState $config $initialStateTarget $initialDetail
 Write-RelayLog "Started native relay listeners for $distro; current target=$chosenIp; mode=$script:RelayTargetMode"
@@ -519,18 +555,36 @@ while ($true) {
         $currentIp = [HermesWslRelay]::TargetAddress
         $newIp = ''
 
-        # Healthy cached targets require no wsl.exe invocation. Only after the target
-        # fails do we consult the live networking mode of an already-running distro.
+        # One effective-mode observation per refresh (previously a second WSL probe
+        # was made before saving state). Known topology changes invalidate the seed.
+        $liveMode = Get-ActiveWslNetworkingMode $distro
+        $modeChanged = ($liveMode -and $lastObservedMode -and $liveMode -ne $lastObservedMode) -or ($liveMode -eq 'mirrored' -and $script:RelayTargetMode -ne 'mirrored-localhost') -or ($liveMode -and $liveMode -ne 'mirrored' -and $script:RelayTargetMode -ne 'wsl-ip')
+        if ($liveMode) { $lastObservedMode = $liveMode }
+        $stopped = $script:WslDistroRunningObservation -eq 'stopped'
+        if ($liveMode -eq 'none' -or $modeChanged -or $stopped) { [HermesWslRelay]::TargetAddress = ''; $currentIp = '' }
+        if ($stopped -and -not $EnsureDistroRunning) {
+            $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+            Write-RelayState $config '' 'Selected WSL distro is stopped; passive relay forwarding suspended.'
+            continue
+        }
+        if ($liveMode -eq 'none') {
+            # A Docker restart cannot restore WSL networking. Keep passive listeners
+            # but do not route traffic to an old address or replay stack recovery.
+            $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+            $config.networkingMode = $liveMode
+            Write-RelayState $config '' 'WSL reports disconnected networking; forwarding suspended.'
+            continue
+        }
         if (Test-RelayTargetForServices $currentIp $services) {
             $newIp = $currentIp
         } else {
-            $liveMode = Get-ActiveWslNetworkingMode $distro
-            if ($liveMode -eq 'mirrored') {
+            [HermesWslRelay]::TargetAddress = ''
+            if ($liveMode -eq 'mirrored' -or (-not $liveMode -and $script:RelayTargetMode -eq 'mirrored-localhost')) {
                 if ($script:RelayTargetMode -ne 'mirrored-localhost') {
                     Write-RelayLog "Live WSL networking changed to mirrored; switching relay target policy to localhost."
                     $script:RelayTargetMode = 'mirrored-localhost'
                 }
-                if (Test-RelayTargetForServices '127.0.0.1' $services) { $newIp = '127.0.0.1' }
+                if (-not $stopped -and (Test-RelayTargetForServices '127.0.0.1' $services)) { $newIp = '127.0.0.1' }
             } else {
                 if ($liveMode -and $script:RelayTargetMode -ne 'wsl-ip') {
                     Write-RelayLog "Live WSL networking changed to $liveMode; switching relay target policy to WSL IPv4 discovery."
@@ -557,15 +611,16 @@ while ($true) {
                 Write-RelayLog "WSL target changed $oldIp -> $newIp"
             }
             $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
-            $liveModeForState = Get-ActiveWslNetworkingMode $distro
-            if ($liveModeForState) { $config.networkingMode = $liveModeForState }
+            if ($liveMode) { $config.networkingMode = $liveMode }
             $config.targetMode = $script:RelayTargetMode
             Write-RelayState $config $newIp ''
         } else {
             $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
             $unreachableDetail = if ($EnsureDistroRunning) { 'WSL backend temporarily unreachable; recovery will retry.' } else { 'WSL backend temporarily unreachable; passive relay is waiting for the user to start Hermes.' }
-            $lastKnownTarget = if (-not [string]::IsNullOrWhiteSpace([HermesWslRelay]::TargetAddress)) { [HermesWslRelay]::TargetAddress } elseif ($config.PSObject.Properties.Name -contains 'lastTargetAddress') { [string]$config.lastTargetAddress } else { [string]$config.lastWslIp }
-            Write-RelayState $config $lastKnownTarget $unreachableDetail
+            [HermesWslRelay]::TargetAddress = ''
+            if ($liveMode) { $config.networkingMode = $liveMode }
+            $config.targetMode = $script:RelayTargetMode
+            Write-RelayState $config '' $unreachableDetail
         }
     } catch {
         Write-RelayLog ("Refresh warning: " + $_.Exception.Message)

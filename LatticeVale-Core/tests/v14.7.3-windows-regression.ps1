@@ -80,3 +80,47 @@ try {
     }
 } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
 Write-Host '14.7.3 isolated WinGet, maintenance upgrade and relay behavior: PASS'
+
+# Run both actual normalization functions in isolation under Windows PowerShell and pwsh.
+foreach ($relative in @('Install-LatticeVale.ps1','windows/LatticeVale-WslNativeRelay.ps1')) {
+    $file = Join-Path (Split-Path -Parent $PSScriptRoot) $relative
+    $tokens = $null; $errors = $null
+    $tree = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw "Parser errors in $relative" }
+    $nodes = @($tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'ConvertTo-LatticeValeWslNetworkingMode' }, $true))
+    if ($nodes.Count -ne 1) { throw "Missing or duplicate mode classifier in $relative" }
+    . ([scriptblock]::Create($nodes[0].Extent.Text))
+    foreach ($case in @(
+        @{ Raw='nat'; Expected='nat' }, @{ Raw=' MIRRORED '; Expected='mirrored' },
+        @{ Raw='virtioproxy'; Expected='virtioproxy' }, @{ Raw='Consomme'; Expected='virtioproxy' },
+        @{ Raw="warning`nconsomme"; Expected='virtioproxy' }, @{ Raw="nat`nconsomme"; Expected='' },
+        @{ Raw='none'; Expected='none' }, @{ Raw='bridged'; Expected='bridged' },
+        @{ Raw='future-mode'; Expected='' }, @{ Raw=''; Expected='' }
+    )) { Assert-Equal (ConvertTo-LatticeValeWslNetworkingMode $case.Raw) $case.Expected "$relative $($case.Raw)" }
+}
+Write-Host '14.7.3 WSL networking normalization: PASS'
+
+foreach ($relative in @('Install-LatticeVale.ps1','windows/LatticeVale-WslNativeRelay.ps1')) {
+    $file = Join-Path (Split-Path -Parent $PSScriptRoot) $relative
+    $tokens = $null; $errors = $null
+    $tree = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw "Parser errors in $relative" }
+    $nodes = @($tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'ConvertFrom-LatticeValeWslIpv4Candidates' }, $true))
+    if ($nodes.Count -ne 1) { throw "Missing IP classifier in $relative" }
+    . ([scriptblock]::Create($nodes[0].Extent.Text))
+    $ips = @(ConvertFrom-LatticeValeWslIpv4Candidates '2: eth0 inet 172.19.10.4/20 brd 172.19.15.255 scope global eth0' 'eth0')
+    Assert-Equal ($ips -join ',') '172.19.10.4' "$relative inet only"
+    $ips = @(ConvertFrom-LatticeValeWslIpv4Candidates '127.0.0.1 0.0.0.0 169.254.2.1 224.0.0.1 255.255.255.255 172.19.10.4 172.19.10.4 172.18.0.1' 'hostname')
+    Assert-Equal ($ips -join ',') '172.19.10.4,172.18.0.1' "$relative exact usable addresses"
+}
+$nodes = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-LatticeValeLocalHttpStatus' }, $true))
+if ($nodes.Count -ne 1) { throw 'Missing local HTTP classifier' }
+. ([scriptblock]::Create($nodes[0].Extent.Text))
+foreach ($case in @(
+    @{ Code=200; Service='Hermes API'; Expected=$true }, @{ Code=401; Service='Hermes API'; Expected=$false },
+    @{ Code=302; Service='Dashboard'; Expected=$true }, @{ Code=401; Service='Dashboard'; Expected=$true },
+    @{ Code=404; Service='Dashboard'; Expected=$false }, @{ Code=200; Service='Matrix'; Expected=$true },
+    @{ Code=302; Service='Matrix'; Expected=$false }, @{ Code=503; Service='Honcho'; Expected=$false },
+    @{ Code=0; Service='SearXNG'; Expected=$false }
+)) { Assert-Equal (Test-LatticeValeLocalHttpStatus $case.Code $case.Service) $case.Expected "HTTP $($case.Service)/$($case.Code)" }
+Write-Host '14.7.3 WSL IPv4 and HTTP status classifiers: PASS'
