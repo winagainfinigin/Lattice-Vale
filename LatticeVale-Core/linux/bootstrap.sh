@@ -99,7 +99,49 @@ linux_gid="$(id -g "$linux_user")"
 # unrelated packages. Full JSON validation happens after python3 is guaranteed available.
 tmp_options="$(mktemp)"
 tmp_windows_hardware="$(mktemp)"
-trap 'rm -f "$tmp_options" "$tmp_windows_hardware"' EXIT
+burst_timer_was_active=false
+burst_timer_suspended=false
+resource_timer_unit_matches() {
+  local actual_user actual_dir service_fragment timer_fragment service_dropins timer_dropins trigger_unit
+  actual_user="$(systemctl show -p User --value latticevale-resource-burst.service 2>/dev/null)" || return 1
+  actual_dir="$(systemctl show -p WorkingDirectory --value latticevale-resource-burst.service 2>/dev/null)" || return 1
+  service_fragment="$(systemctl show -p FragmentPath --value latticevale-resource-burst.service 2>/dev/null)" || return 1
+  timer_fragment="$(systemctl show -p FragmentPath --value latticevale-resource-burst.timer 2>/dev/null)" || return 1
+  service_dropins="$(systemctl show -p DropInPaths --value latticevale-resource-burst.service 2>/dev/null)" || return 1
+  timer_dropins="$(systemctl show -p DropInPaths --value latticevale-resource-burst.timer 2>/dev/null)" || return 1
+  trigger_unit="$(systemctl show -p Unit --value latticevale-resource-burst.timer 2>/dev/null)" || return 1
+  [[ "$actual_user" == "$linux_user" && "$actual_dir" == "$stack_dir" &&
+     "$service_fragment" == /etc/systemd/system/latticevale-resource-burst.service &&
+     "$timer_fragment" == /etc/systemd/system/latticevale-resource-burst.timer &&
+     "$trigger_unit" == latticevale-resource-burst.service &&
+     -z "$service_dropins" && -z "$timer_dropins" ]] || return 1
+  grep -Fxq -- "ExecStart=/usr/bin/python3 $stack_dir/resource-burst-controller.py --stack $stack_dir" "$service_fragment"
+}
+bootstrap_cleanup() {
+  local rc="$1"
+  rm -f -- "$tmp_options" "$tmp_windows_hardware" || true
+  if [[ "$rc" -ne 0 && "$burst_timer_was_active" == true && "$burst_timer_suspended" == true ]]; then
+    # Do not resume scheduling over an incomplete, stale or unverified allocation.
+    # The exact owned systemd unit must still match the selected stack identity;
+    # verification executes as the normal Linux user, never as root.
+    if resource_timer_unit_matches &&
+       [[ -d "$stack_dir" && ! -L "$stack_dir" && -f "$stack_dir/resource-burst-controller.py" && ! -L "$stack_dir/resource-burst-controller.py" &&
+          -f "$stack_dir/runtime-policy.py" && ! -L "$stack_dir/runtime-policy.py" ]] &&
+       timeout --kill-after=2s 35s runuser -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" DOCKER_HOST=unix:///var/run/docker.sock \
+         python3 "$stack_dir/runtime-policy.py" verify --stack "$stack_dir" >/dev/null 2>&1 &&
+       timeout --kill-after=2s 35s runuser -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" DOCKER_HOST=unix:///var/run/docker.sock \
+         python3 "$stack_dir/resource-burst-controller.py" --verify --stack "$stack_dir" >/dev/null 2>&1 &&
+       systemctl start latticevale-resource-burst.timer >/dev/null 2>&1 &&
+       systemctl is-active --quiet latticevale-resource-burst.timer; then
+      echo 'Repair failed; previously active resource timer restored after verified live allocation.' >&2
+    else
+      echo 'Repair failed; resource timer remains suspended because safe live allocation or unit ownership could not be verified. Resume / repair must reconcile before scheduling resumes.' >&2
+    fi
+  fi
+  trap - EXIT
+  exit "$rc"
+}
+trap 'bootstrap_cleanup "$?"' EXIT
 printf '%s' "$options_b64" | base64 -d > "$tmp_options"
 if [[ -n "$windows_hardware_b64" ]]; then
   printf '%s' "$windows_hardware_b64" | base64 -d > "$tmp_windows_hardware"
@@ -117,8 +159,17 @@ if [[ -f "$stack_dir/install-options.json" || -f "$stack_dir/.installer-state.js
 # Suspend only LatticeVale's own controller during repair; restore canonical
 # limits before generating or verifying Compose, leaving data and identities intact.
 if [[ "$repair_run" == true && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+  if systemctl is-active --quiet latticevale-resource-burst.timer; then burst_timer_was_active=true; fi
+  burst_timer_suspended=true
   systemctl stop latticevale-resource-burst.timer >/dev/null 2>&1 || true
   systemctl stop latticevale-resource-burst.service >/dev/null 2>&1 || true
+  for burst_unit in latticevale-resource-burst.timer latticevale-resource-burst.service; do
+    burst_unit_state="$(systemctl show -p ActiveState --value "$burst_unit" 2>/dev/null)" || burst_unit_state=unknown
+    case "$burst_unit_state" in
+      inactive|failed) ;;
+      *) echo "Cannot safely suspend the LatticeVale resource scheduler for repair ($burst_unit: $burst_unit_state)." >&2; exit 1 ;;
+    esac
+  done
 fi
 if [[ ( "$force_managed_update" == true || "$refresh_prerequisites_only" == true ) && "$repair_run" != true ]]; then
   echo 'Update / repair is valid only for an existing installer-managed LatticeVale stack.' >&2
@@ -1082,7 +1133,7 @@ install -m 0600 -o "$linux_uid" -g "$linux_gid" "$tmp_options" "$stack_dir/insta
 install -d -m 0750 -o "$linux_uid" -g "$linux_gid" "$stack_dir/data/latticevale"
 install -m 0600 -o "$linux_uid" -g "$linux_gid" "$tmp_windows_hardware" "$stack_dir/data/latticevale/windows-hardware.json"
 rm -f "$tmp_options" "$tmp_windows_hardware"
-trap - EXIT
+# Keep the EXIT handler through configuration and scheduler reconciliation.
 
 # Fail early with a useful path instead of letting a later Python/Docker command surface an
 # opaque EACCES. Only paths that the selected user/UID-mapped containers are expected to
@@ -1201,6 +1252,8 @@ EOF_BURST_TIMER
 else
   echo 'Resource burst controller scheduling unavailable; static Compose resource safety remains active.'
 fi
+
+burst_timer_suspended=false
 
 # A container entrypoint must not be allowed to make a successful fresh install unrepairable.
 # Reclaim only the roots/files that LatticeVale deliberately owns after the services have started.

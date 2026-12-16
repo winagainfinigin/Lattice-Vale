@@ -437,7 +437,7 @@ for invalid in ('-1', '0', 'invalid', '1.1b'):
 
 def fixture(running=True, owner='hermesstack', *, dynamic=False, pending=False, initial=1073741824,
             expected=1124073472, second_old=1_200_000_000, second_expected=1_200_000_000,
-            break_after=None, low_headroom=False, old_cpu=150000000, target_cpu=150000000):
+            break_after=None, low_headroom=False, old_cpu=150000000, target_cpu=150000000, charge_mib=900):
     with tempfile.TemporaryDirectory(prefix='lv-resource-wsl-') as temp:
         root = Path(temp)
         desired = {'hermes': {'name': 'hermes-agent', 'memory': expected, 'cpu': target_cpu},
@@ -479,7 +479,7 @@ def fixture(running=True, owner='hermesstack', *, dynamic=False, pending=False, 
         with (patch.object(module, 'load_expected', return_value=(canonical, {'POLICY_FINGERPRINT':'demo'})),
               patch.object(module, 'run', side_effect=fake_run),
               patch.object(module, 'verify_snapshot', side_effect=(None if dynamic else RuntimeError('no lease'))),
-              patch.object(module, 'cgroup_event_counters', return_value={'memory_current_mib': 1000 if not low_headroom else 2000})):
+              patch.object(module, 'cgroup_event_counters', return_value={'memory_current_mib': charge_mib if not low_headroom else 2000})):
             error = None
             try:
                 module.reconcile_static_limits(root)
@@ -509,6 +509,12 @@ error,live,updates,_ = fixture(initial=1073741824, second_old=1200000000, second
 assert 'injected docker update failure' in error
 assert live['hermes']['memory'] == 1073741824  # rollback after second change failed
 assert updates[-1][3] == 1073741824
+# A rollback is itself a hard-limit reduction, not permission to risk an OOM.
+error,live,updates,_ = fixture(initial=1073741824, second_old=1200000000, second_expected=1400000000,
+                               break_after=1, charge_mib=1000)
+assert 'insufficient rollback memory headroom' in error and 'rollback incomplete' in error
+assert live['hermes']['memory'] == 1124073472  # leave the increased safe limit in place
+assert len(updates) == 1
 print('V14.6.7 DOCKER STATIC RESOURCE RECOVERY FIXTURES: PASS')
 
 
@@ -2158,3 +2164,208 @@ for entry in ('timer','prepare'):
 for case in ('exact','interrupt','later-replacement','high-charge','no-headroom'):
     ordinary_recreated_donor_fixture(case,compact=True,workload='observed')
 print('PASS live-charge-aware ordinary pending recovery: alternate verified donor, preserved swap, entry points, interruption and no-headroom refusal')
+
+# Dec 16 live audit: hardware identity changed but all twelve live IDs,
+# memory, CPU and swap still match the prior complete controller snapshot.
+# The old lease is bounded by the new policy; Ollama cannot shrink to its
+# static baseline (5991 MiB charged versus 5936 MiB target).
+from contextlib import redirect_stdout
+from io import StringIO
+
+def generation_transition_fixture(case='exact', entry='static'):
+    rows = {
+        # canonical RAM, floor, canonical CPU, live RAM, live CPU, cgroup charge
+        'hermes': (1232,1024,850,1232,600,1033),
+        'synapse-db': (208,160,150,192,150,188),
+        'synapse': (240,192,150,240,150,236),
+        'searxng-valkey': (80,64,100,80,100,34),
+        'searxng': (240,192,150,224,50,189),
+        'qmd': (1072,1024,150,1024,100,71),
+        'qmd-indexer': (1088,1024,150,1024,50,11),
+        'ollama': (5936,5632,1350,6102,1950,5991),
+        'honcho-db': (240,192,150,224,150,219),
+        'honcho-redis': (80,64,100,80,100,76),
+        'honcho-api': (480,384,150,480,150,466),
+        'honcho-deriver': (320,256,150,320,50,271),
+    }
+    expected = {k:{'name':module.PAIRS[k],'mem':v[0],'floor':v[1],'cpu':v[2]} for k,v in rows.items()}
+    live = {k:{'id':'owned-'+k,'mem':v[3],'cpu':v[4],
+               'swap':(v[0]+v[3])*module.MIB,'memory_current_mib':v[5],
+               'oom':False,'oom_kill':0} for k,v in rows.items()}
+    # Exact observed swap totals differ slightly from static quota + live RAM
+    # for some roles; adoption must preserve whatever Docker actually reports.
+    for k, combined in {'searxng':464,'qmd':2096,'qmd-indexer':2112,
+                        'honcho-db':432,'synapse-db':416,'ollama':12038}.items():
+        live[k]['swap']=combined*module.MIB
+    state = {'POLICY_FINGERPRINT':'5cc28efb960dabb5b0548164cf0891f5a67ac933811ddeddb8807f30aafb2480',
+             'BUDGET_MIB':'11222','MEM_MIB':'12468','CPUS':'4',
+             'CPU_DOCKER_ENVELOPE_MILLI':'3600','CPU_DIRECTML_RESERVE_MILLI':'0','DIRECTML_SELECTED':'false'}
+    old = {'policyFingerprint':'6c221f7caa55f16bebf2863359786715c664194659a1751e373aca8f356ace56',
+           'services':{k:{**v,'idle':5,'cpuIdle':5,'up':5} for k,v in live.items()},
+           'pending':None,'lastSample':1,'lastUpdate':1,
+           'decisionHistory':[{'status':'committed','policyFingerprint':'old'}],
+           'directmlCpuTelemetry':{'busy':False}}
+    desired = {k:{'name':v['name'],'memory':v['mem']*module.MIB,'cpu':v['cpu']*10**6} for k,v in expected.items()}
+    assert sum(v['mem'] for v in live.values()) == 11222
+    assert sum(v['mem'] for v in expected.values()) == 11216
+    assert sum(v['cpu'] for v in live.values()) == 3600
+    assert live['ollama']['memory_current_mib'] > expected['ollama']['mem']
+    if case == 'identity': live['ollama']['id']='replacement'
+    elif case == 'swap': live['ollama']['swap']+=module.MIB
+    elif case == 'drift': live['ollama']['mem']+=1
+    elif case == 'legacy': old['services']['ollama'].pop('swap')
+    elif case == 'memory-budget': state['BUDGET_MIB']='11221'
+    elif case == 'cpu-budget': state['CPU_DOCKER_ENVELOPE_MILLI']='3550'
+    elif case == 'floor': expected['ollama']['floor']=6103
+    elif case == 'ceiling':
+        live['ollama']['cpu']=old['services']['ollama']['cpu']=2450
+        live['hermes']['cpu']=old['services']['hermes']['cpu']=100
+    elif case == 'compose': desired['ollama']['memory']+=module.MIB
+    elif case == 'pending': old['pending']={}
+    elif case == 'recovery': old['rebindBudgetRecovery']={}
+    elif case == 'duplicate':
+        live['hermes']['id']=old['services']['hermes']['id']=live['ollama']['id']
+    elif case == 'bad-fingerprint': old['policyFingerprint']='untrusted'
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp); path=root/'data/latticevale/resource-burst-state.json'
+        module.write_json(path,old); before=path.read_bytes(); observed=deepcopy(live)
+        calls=[0]
+        def inspect(*_):
+            calls[0]+=1
+            result=deepcopy(live)
+            if case=='race' and calls[0]>=2: result['ollama']['id']='racing-container'
+            return result
+        with (patch.object(module,'load_expected',return_value=(expected,state)),
+              patch.object(module,'inspect_containers',side_effect=inspect),
+              patch.object(module,'_static_compose_limits',return_value=desired),
+              patch.object(module,'override_eligible',return_value=case!='override'),
+              patch.object(module,'perform',side_effect=AssertionError('transition must not update Docker')),
+              patch.object(module,'_static_update_limit',side_effect=AssertionError('transition must not update Docker')),
+              patch.object(module,'run',side_effect=AssertionError('unexpected Docker mutation or request'))):
+            if case=='exact':
+                if entry=='static': assert module.reconcile_static_limits(root)==0
+                elif entry=='timer': assert module.run_once(root)==0
+                elif entry=='prepare': assert module.run_once(root,restore=True,prepare_repair=True)==0
+                else: raise AssertionError(entry)
+                assert module.verify_snapshot(root)
+                record=module.read_json(path)
+                assert record['policyFingerprint']==state['POLICY_FINGERPRINT']
+                assert record['policyTransition']['previousFingerprint']==old['policyFingerprint']
+                assert record['pending'] is None and record['lastSample']==0
+                assert 'directmlCpuTelemetry' not in record and 'decisionHistory' not in record
+                assert all(v['idle']==v['up']==v['cpuIdle']==0 for v in record['services'].values())
+                assert module._same_limits(record['services'],observed)
+                assert module.reconcile_static_limits(root)==0
+                assert module.read_json(path)==record
+            elif case in ('pending','recovery','race'):
+                try: module.adopt_compatible_policy_generation(root,expected,state,old)
+                except RuntimeError: pass
+                else: raise AssertionError('unsafe transition accepted: '+case)
+                assert path.read_bytes()==before
+            elif case=='write-failure':
+                with patch.object(module,'write_json',side_effect=PermissionError('atomic write failed')):
+                    try: module.adopt_compatible_policy_generation(root,expected,state,old)
+                    except PermissionError: pass
+                    else: raise AssertionError('write failure ignored')
+                assert path.read_bytes()==before
+            elif case=='explain':
+                stream=StringIO()
+                with redirect_stdout(stream): assert module.explain_resources(root,as_json=True)==2
+                report=json.loads(stream.getvalue())
+                assert report['status']=='unverified-live-limits' and report['reason']=='policy-generation-mismatch'
+                assert report['services']['ollama']['canonicalHeadroomMiB']==-55
+                assert path.read_bytes()==before
+            else:
+                assert module.adopt_compatible_policy_generation(root,expected,state,old) is False,case
+                assert path.read_bytes()==before
+        assert live==observed
+
+for entry in ('static','timer','prepare'):
+    generation_transition_fixture(entry=entry)
+for case in ('identity','swap','drift','legacy','memory-budget','cpu-budget','floor','ceiling','compose',
+             'pending','recovery','duplicate','bad-fingerprint','override','race','write-failure','explain'):
+    generation_transition_fixture(case)
+
+# A stale pending journal is not disposable even when all containers happen
+# to be at the current canonical limits; --verify remains strictly read-only.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp); p=root/'data/latticevale/resource-burst-state.json'
+    cfg={'hermes':{'name':'hermes-agent','mem':1024,'cpu':500,'floor':1024}}
+    actual={'hermes':{'id':'owned','mem':1024,'cpu':500,'swap':2048*module.MIB}}
+    module.write_json(p,{'policyFingerprint':'a'*64,'services':actual,'pending':{}})
+    before=p.read_bytes()
+    try: module.safe_state(root,cfg,{'POLICY_FINGERPRINT':'b'*64},actual)
+    except RuntimeError as exc: assert 'fingerprint mismatch' in str(exc)
+    else: raise AssertionError('stale pending journal accepted as canonical')
+    assert p.read_bytes()==before
+
+# Normal, fully stopped owned stack: timer tick stays quiet. Partial or
+# explicitly requested audits must still expose the underlying failure.
+for flags, rc, quiet in (([],0,True),(['--verify'],2,False),(['--explain-json'],2,False)):
+    from contextlib import redirect_stderr
+    err=StringIO()
+    with patch.object(sys,'argv',['resource-burst-controller.py',*flags]), \
+         patch.object(module,'run_once',side_effect=module.SelectedStackStopped('all selected managed containers are not running')), \
+         patch.object(module,'verify_snapshot',side_effect=module.SelectedStackStopped('all selected managed containers are not running')), \
+         patch.object(module,'explain_resources',side_effect=module.SelectedStackStopped('all selected managed containers are not running')), \
+         redirect_stderr(err):
+        assert module.main()==rc
+    assert (not err.getvalue())==quiet
+print('PASS Dec 16 policy generation transition: audited 12-role vector, exact swap and identity proof, budget/floor/ceiling/override gates, journal preservation, read-only diagnostics, race/atomic failure and quiet stopped timer')
+
+# Execute the real bootstrap exit-handler functions in a temporary shell,
+# mocking only systemd and the bounded user-context verification commands.
+# No actual system unit, root command or application container is changed.
+import subprocess
+boot = (ROOT/'linux/bootstrap.sh').read_text()
+cleanup_code = boot[boot.index('resource_timer_unit_matches() {'):boot.index("trap 'bootstrap_cleanup \"$?\"' EXIT")]
+for case in ('restore','bad-policy','bad-lease','wrong-unit','dropin','unknown-unit','inactive','success','start-failure'):
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        for n in ('resource-burst-controller.py','runtime-policy.py','options','hardware'): (root/n).touch()
+        script=r'''
+set -Eeuo pipefail
+stack_dir="$1"; user_home="$1"; linux_user=tester; scenario="$2"
+tmp_options="$stack_dir/options"; tmp_windows_hardware="$stack_dir/hardware"
+burst_timer_was_active=true; burst_timer_suspended=true
+[[ "$scenario" != inactive ]] || burst_timer_was_active=false
+systemctl() {
+  case "$1" in
+    show)
+      case "$3" in
+        User) echo tester ;;
+        WorkingDirectory) echo "$stack_dir" ;;
+        FragmentPath) echo "/etc/systemd/system/$5" ;;
+        DropInPaths) if [[ "$scenario" == unknown-unit ]]; then return 1; elif [[ "$scenario" == dropin ]]; then echo /custom.conf; fi ;;
+        Unit) if [[ "$scenario" == wrong-unit ]]; then echo other.service; else echo latticevale-resource-burst.service; fi ;;
+        *) return 1 ;;
+      esac ;;
+    start) echo started >> "$stack_dir/actions"; [[ "$scenario" != start-failure ]] ;;
+    is-active) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+grep() { return 0; }
+timeout() {
+  case "$*" in
+    *runtime-policy.py*) echo policy >> "$stack_dir/actions"; [[ "$scenario" != bad-policy ]] ;;
+    *resource-burst-controller.py*) echo lease >> "$stack_dir/actions"; [[ "$scenario" != bad-lease ]] ;;
+    *) return 1 ;;
+  esac
+}
+'''+cleanup_code+r'''
+trap 'bootstrap_cleanup "$?"' EXIT
+if [[ "$scenario" == success ]]; then exit 0; fi
+exit 17
+'''
+        result=subprocess.run(['bash','-c',script,'fixture',str(root),case],capture_output=True,text=True,timeout=10)
+        assert result.returncode==(0 if case=='success' else 17),(case,result.stderr,result.returncode)
+        actions=(root/'actions').read_text().splitlines() if (root/'actions').exists() else []
+        if case=='restore':
+            assert actions==['policy','lease','started'] and 'timer restored' in result.stderr
+        elif case=='bad-policy': assert actions==['policy'] and 'remains suspended' in result.stderr
+        elif case=='bad-lease': assert actions==['policy','lease'] and 'remains suspended' in result.stderr
+        elif case=='start-failure': assert actions==['policy','lease','started'] and 'remains suspended' in result.stderr
+        else: assert actions==[],(case,actions,result.stderr)
+        assert not (root/'options').exists() and not (root/'hardware').exists()
+print('PASS bootstrap failure recovery: exact unit identity, canonical policy and lease verification, previous activity and original exit code')

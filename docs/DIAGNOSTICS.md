@@ -130,6 +130,22 @@ For QMD indexer OOM findings, compare `docker inspect` live `State.OOMKilled`, `
 
 A QMD indexer that reports `Indexed: ... unchanged` followed by `Run 'qmd embed' ... need vectors`, `Model: embeddinggemma-300M-Q8_0.gguf`, and `Killed` has **not** finished semantic embedding. An `OOMKilled=true` Docker flag together with repeatable killed embedding attempts is evidence of cgroup memory exhaustion. The 14.6.5 QMD resource correction raises both managed QMD-role minima; run normal Resume / repair to generate and apply a new Compose memory limit. Confirm the effective value with `docker inspect -f '{{.HostConfig.Memory}}' hermes-qmd-indexer` inside the selected WSL distro and check `docker logs --tail 100 hermes-qmd-indexer` for a later successful embed. Docker OOM markers without timestamps do not establish whether an event occurred before or after reconciliation. A user-owned Compose override can supersede installer allocations. Do not remove indexes, models, vault notes or authentication data just to recover from this memory ceiling.
 
+### Resource-policy generation mismatch
+
+Run `./manage.sh resources --json` after a failed repair. If all selected
+containers are running but the controller record cannot be verified, the
+read-only explanation can return `unverified-live-limits` with a classified
+reason, canonical/saved policy fingerprints, actual CPU/RAM ceilings and
+cgroup charge versus the static target. It exits nonzero and does not claim
+that a stale lease is valid. After a verified transition the report includes
+the prior fingerprint and observation time, plus canonical assigned/unassigned
+memory. A stopped timer after a failed repair is not automatically a crash:
+the installer may deliberately keep it suspended when the current generation
+or allocation cannot be verified. Check the original repair log and the unit
+status; do not manually resume borrowing over an unresolved journal or force
+Ollama below charged memory. CPU pressure and small service headroom warrant
+workload measurements, not automatic quota changes.
+
 ### Bounded resource-burst diagnostics
 
 A live Docker limit differing from Compose is valid only when

@@ -1693,7 +1693,7 @@ def main() -> int:
                             elif saved.get('pending') is not None:
                                 evidence = "saved controller transaction pending"
                             elif saved.get('policyFingerprint') != values.get('POLICY_FINGERPRINT'):
-                                evidence = "saved snapshot policy fingerprint differs"
+                                evidence = "saved snapshot policy fingerprint differs (generation transition requires exact live identity/limit and new envelope verification)"
                             else:
                                 evidence = "saved snapshot exists but full live identity/limit proof unavailable"
                             policy_issues.append(evidence + "; dynamic allocation vs actual drift not established; Resume / repair must verify live limits. Observations: " + "; ".join(limit_observations))

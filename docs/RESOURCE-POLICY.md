@@ -106,6 +106,46 @@ weights alone cannot guarantee the 3.6-core example host reserve.
 
 
 
+## v14.7.3 Hotfix — resource-policy generation transitions
+
+A changed hardware/backend fingerprint may regenerate policy metadata even
+when the effective service quotas are unchanged. A completed old controller
+record is not automatically invalid live state. Under the controller's
+exclusive lock, the transition verifies the selected service roster, owned
+Docker identities, exact live CPU/RAM/combined swap values, canonical effective
+Compose, allowed overrides, and the **new** aggregate budgets and per-service
+floors/ceilings. Only a compatible unchanged vector is adopted by one atomic
+metadata replacement; no Docker updates occur. Idle and pressure history is
+reset so historical evidence cannot authorize new transfers. A previous
+DirectML-idle loan is not carried into a new generation. Old pending or
+replacement-recovery journals are never relabeled or discarded.
+
+The Dec 16 regression exercised a 12-service allocation of 11,222 MiB and
+3,600m. Ollama held a 6,102-MiB live ceiling with 5,991 MiB of cgroup charge;
+its new static target was 5,936 MiB, so reducing it was unsafe. The compatible
+vector can be preserved without reducing Ollama. An incompatible vector still
+requires guarded reconciliation; an unsafe or unmeasured reduction is deferred
+and repair reports failure rather than certifying a bad state. The existing
+64-MiB margin remains mandatory, including rollback reductions. No model
+unload, forced restart, budget enlargement or relaxation is introduced.
+
+The canonical service-memory plan allocates in 16-MiB increments (or stops
+at service caps). The difference between budget and assigned baseline is
+intentional unallocated capacity, not missing memory. In this case 11,216 of
+11,222 MiB was assigned statically; the 6-MiB remainder is valid. High CPU PSI
+may include quota throttling, and low per-container headroom alone is not an
+OOM or host-memory shortage. Use current cgroup charge, event deltas and
+workload evidence, not Docker stats alone, before changing a quota.
+
+After failed repair, a previously active installer-owned timer is restored
+only after checking its unit identity, the canonical policy and the live
+allocation in the selected normal Linux user context. Otherwise it remains
+suspended with an explicit reason, and the installer retains the original
+failure exit status. Fully stopped owned stacks no longer print repeated
+controller-inactive messages on ordinary timer ticks; systemd still records
+the tick and partial or unverified failures remain visible. Live WSL/systemd
+qualification remains required.
+
 ## v14.7.0 same-version resource explanations and qualification
 
 Run `./manage.sh resources --explain` in the installed WSL stack for read-only

@@ -370,10 +370,21 @@ def cgroup_event_counters(pid):
         return {}
 
 
+class SelectedStackStopped(RuntimeError):
+    """Every selected container exists, is owned, and is stopped."""
+
+
 def inspect_containers(root, expected):
     args = ['docker', 'inspect'] + [e['name'] for e in expected.values()]
     raw = json.loads(run(args, root, timeout=18))
     byname = {x.get('Name', '').lstrip('/'): x for x in raw}
+    if expected and all(
+            isinstance(byname.get(e['name']), dict) and
+            byname[e['name']].get('State', {}).get('Running') is False and
+            (byname[e['name']].get('Config', {}).get('Labels') or {}).get('com.docker.compose.project') == 'hermesstack' and
+            (byname[e['name']].get('Config', {}).get('Labels') or {}).get('com.docker.compose.service') == service
+            for service, e in expected.items()):
+        raise SelectedStackStopped('all selected managed containers are not running')
     result = {}
     for service, e in expected.items():
         obj = byname.get(e['name'])
@@ -413,6 +424,9 @@ def safe_state(root, expected, state, actual):
     record = read_json(root / 'data/latticevale/resource-burst-state.json', {})
     if not isinstance(record, dict):
         record = {}
+    if (record.get('policyFingerprint') != state['POLICY_FINGERPRINT'] and
+            (record.get('pending') is not None or record.get('rebindBudgetRecovery') is not None)):
+        raise RuntimeError('pending controller transaction fingerprint mismatch; belongs to a different policy generation')
     matching = (record.get('policyFingerprint') == state['POLICY_FINGERPRINT'] and
                 set(record.get('services', {})) == set(expected))
     if matching:
@@ -423,6 +437,8 @@ def safe_state(root, expected, state, actual):
                 ('swap' in saved and saved['swap'] != actual[name].get('swap'))):
                 matching = False
                 break
+    if record.get('rebindBudgetRecovery') is not None and record.get('pending') is None:
+        raise RuntimeError('replacement recovery marker without pending transaction')
     if record.get('pending') is not None and record.get('policyFingerprint') == state['POLICY_FINGERPRINT']:
         planned = record['pending']
         previous = record.get('services', {})
@@ -1613,6 +1629,8 @@ def run_once(root, restore=False, *, prepare_repair=False):
                 if prepare_repair:
                     verify_snapshot(root)
                     return 0
+        if (not restore or prepare_repair) and adopt_compatible_policy_generation(root, expected, state, record):
+            return 0
         snapshot = safe_state(root, expected, state, actual)
         if snapshot.get('_requires_restore'):
             raise RuntimeError('pending controller transaction changed while being recovered')
@@ -1801,6 +1819,76 @@ def _static_update_limit(root, name, metric, value):
     run(['docker', 'update', option, argument, name], root, timeout=20)
 
 
+def adopt_compatible_policy_generation(root, expected, state, record):
+    """Revalidate an unchanged, completed live lease against a new policy.
+
+    Called only under the controller lock. A changed fingerprint is not itself
+    authorization to reduce live memory or to replay an old transaction. No
+    Docker writes occur here; incompatible vectors remain on the existing
+    guarded reconciliation path. Reset sampling/idle evidence at the boundary.
+    """
+    if not isinstance(record, dict):
+        return False
+    old_fp, new_fp = record.get('policyFingerprint'), state['POLICY_FINGERPRINT']
+    if old_fp == new_fp:
+        return False
+    if record.get('pending') is not None or record.get('rebindBudgetRecovery') is not None:
+        raise RuntimeError('pending controller transaction fingerprint mismatch; belongs to a different policy generation')
+    saved = record.get('services')
+    if (not isinstance(old_fp, str) or not re.fullmatch(r'[0-9a-f]{64}', old_fp) or
+            not isinstance(new_fp, str) or not re.fullmatch(r'[0-9a-f]{64}', new_fp) or
+            not isinstance(saved, dict) or set(saved) != set(expected)):
+        return False
+    if not override_eligible(root):
+        return False
+    desired = _static_compose_limits(root, expected)
+    if any(desired[k]['memory'] != expected[k]['mem'] * MIB or
+           desired[k]['cpu'] != expected[k]['cpu'] * 10**6 for k in expected):
+        return False
+    actual = inspect_containers(root, expected)
+    if set(actual) != set(expected) or len({v['id'] for v in actual.values()}) != len(expected):
+        return False
+    budget, cpus = int(state['BUDGET_MIB']), int(state['CPUS'])
+    host = int(state.get('MEM_MIB', budget))
+    envelope = int(state['CPU_DOCKER_ENVELOPE_MILLI'])
+    for name, baseline in expected.items():
+        old, live = saved[name], actual[name]
+        # A legacy journal without exact swap evidence cannot authorize adoption.
+        if (not isinstance(old, dict) or not isinstance(old.get('id'), str) or
+                not old['id'] or old['id'] != live['id'] or
+                any(type(old.get(m)) is not int or type(live.get(m)) is not int or
+                    old[m] != live[m] for m in ('mem', 'cpu', 'swap'))):
+            return False
+        if (not baseline['floor'] <= live['mem'] <= memory_service_ceiling(name, baseline['mem'], host, budget) or
+                not 50 <= live['cpu'] <= cpu_service_ceiling(name, baseline['cpu'], cpus) or
+                (live['swap'] < -1 or 0 < live['swap'] < live['mem'] * MIB)):
+            return False
+    # No historical DirectML-idle evidence carries across a generation boundary.
+    if (sum(v['mem'] for v in actual.values()) > budget or
+            sum(v['cpu'] for v in actual.values()) > envelope):
+        return False
+    confirmed = inspect_containers(root, expected)
+    if not _same_limits(confirmed, actual):
+        raise RuntimeError('concurrent Docker identity/resource change during policy generation transition')
+    if _static_compose_limits(root, expected) != desired or load_expected(root) != (expected, state):
+        raise RuntimeError('canonical policy or effective Compose changed during policy generation transition')
+    path = root / 'data/latticevale/resource-burst-state.json'
+    if read_json(path, {}) != record:
+        raise RuntimeError('saved controller state changed during policy generation transition')
+    # A single atomic replacement; no pending transaction or Docker change is
+    # necessary when the already-live vector meets every new safety envelope.
+    now = time.time()
+    snapshot = {'policyFingerprint': new_fp,
+                'services': {k: {**confirmed[k], 'up': 0, 'idle': 0, 'cpuIdle': 0} for k in expected},
+                'pending': None, 'lastUpdate': now, 'lastSample': 0,
+                'policyTransition': {'previousFingerprint': old_fp, 'at': now,
+                                     'mode': 'verified-live-vector-preserved'}}
+    write_json(path, snapshot)
+    verify_snapshot(root)
+    print('Verified resource-policy generation transition; preserved all live CPU/RAM/swap allocations without Docker updates')
+    return True
+
+
 def reconcile_static_limits(root):
     # The systemd policy timer and installer must never independently mutate
     # the same Docker resources. Do not try to break a busy ownership lock.
@@ -1826,6 +1914,8 @@ def reconcile_static_limits(root):
         # load_expected without allow_override enforces the user-override gate.
         # Do not mask a rejected/unsafe replacement as a successful repair.
         saved = read_json(root / 'data/latticevale/resource-burst-state.json', {})
+        if adopt_compatible_policy_generation(root, managed, state, saved):
+            return 0
         rebind_candidate = (isinstance(saved, dict) and
                             saved.get('policyFingerprint') == state['POLICY_FINGERPRINT'] and
                             isinstance(saved.get('services'), dict) and
@@ -1884,7 +1974,7 @@ def reconcile_static_limits(root):
                     pid = current[service]['pid']
                     charged = cgroup_event_counters(pid).get('memory_current_mib') if pid > 0 else None
                     if charged is None or new <= (charged + 64) * MIB:
-                        raise RuntimeError(f'{service}: cannot safely lower live memory ceiling without adequate measured cgroup headroom')
+                        raise RuntimeError(f'{service}: cannot safely lower live memory ceiling without adequate measured cgroup headroom (target={new / MIB:g}MiB, charge={charged if charged is not None else "unavailable"}MiB, required margin>64MiB); reconciliation deferred; live limits retained')
         # Stable deterministic ordering supports exact rollback if a later
         # update or verification fails. Revalidate ownership and container IDs
         # before every mutation, including rollback.
@@ -1896,6 +1986,10 @@ def reconcile_static_limits(root):
                 before = _static_live_limits(root, desired)[service]
                 if before['id'] != current[service]['id'] or before[metric] != old:
                     raise RuntimeError(f'{service}: concurrent container or resource change detected')
+                if metric == 'memory' and new < old:
+                    charge = cgroup_event_counters(before['pid']).get('memory_current_mib') if before['pid'] > 0 else None
+                    if charge is None or new <= (charge + 64) * MIB:
+                        raise RuntimeError(f'{service}: memory headroom changed before static update')
                 _static_update_limit(root, desired[service]['name'], metric, new)
                 applied.append((service, metric, old, new))
                 after = _static_live_limits(root, desired)[service]
@@ -1912,6 +2006,11 @@ def reconcile_static_limits(root):
                     if before['id'] != current[service]['id'] or before[metric] != new:
                         failed_undos.append(f'{service}/{metric}: concurrent change')
                         continue
+                    if metric == 'memory' and old < new:
+                        charge = cgroup_event_counters(before['pid']).get('memory_current_mib') if before['pid'] > 0 else None
+                        if charge is None or old <= (charge + 64) * MIB:
+                            failed_undos.append(f'{service}/{metric}: insufficient rollback memory headroom')
+                            continue
                     _static_update_limit(root, desired[service]['name'], metric, old)
                     after = _static_live_limits(root, desired)[service]
                     if after[metric] != old:
@@ -1923,6 +2022,18 @@ def reconcile_static_limits(root):
         print(f'Reconciled {len(applied)} effective Compose hard-resource settings in place; managed containers were not restarted')
         return 0
 
+def _policy_transition_observation(saved):
+    row = saved.get('policyTransition')
+    if not isinstance(row, dict):
+        return None
+    fp, at = row.get('previousFingerprint'), row.get('at')
+    if (isinstance(fp, str) and re.fullmatch(r'[0-9a-f]{64}', fp) and
+            type(at) in (int, float) and math.isfinite(at) and at >= 0 and
+            row.get('mode') == 'verified-live-vector-preserved'):
+        return {'previousFingerprint': fp, 'at': at, 'mode': 'verified-live-vector-preserved'}
+    return None
+
+
 def explain_resources(root, as_json=False):
     """Inspect owned allocations and the last real controller decision, without changes.
 
@@ -1931,9 +2042,46 @@ def explain_resources(root, as_json=False):
     """
     expected, state = load_expected(root)
     actual = inspect_containers(root, expected)
-    saved = safe_state(root, expected, state, actual)
-    if saved.get('pending') is not None or saved.get('_requires_restore'):
-        raise RuntimeError('incomplete controller transaction; explanations require verified stable state')
+    try:
+        saved = safe_state(root, expected, state, actual)
+        if saved.get('pending') is not None or saved.get('_requires_restore'):
+            raise RuntimeError('incomplete controller transaction; explanations require verified stable state')
+    except RuntimeError:
+        # Useful observations even when a lease cannot be verified. Do not
+        # present stale controller decisions as current or certify any loan.
+        raw = read_json(root / 'data/latticevale/resource-burst-state.json', {})
+        raw = raw if isinstance(raw, dict) else {}
+        fp = raw.get('policyFingerprint')
+        fingerprint_valid = isinstance(fp, str) and bool(re.fullmatch(r'[0-9a-f]{64}', fp))
+        transition = fingerprint_valid and fp != state['POLICY_FINGERPRINT']
+        pending = raw.get('pending') is not None or raw.get('rebindBudgetRecovery') is not None
+        view = {'status': 'unverified-live-limits', 'source': 'read-only',
+                'reason': ('pending-controller-transaction' if pending else
+                           'policy-generation-mismatch' if transition else 'unverified-live-vector'),
+                'canonicalPolicyFingerprint': state['POLICY_FINGERPRINT'],
+                'savedPolicyFingerprint': fp if fingerprint_valid else None,
+                'dockerBudgetMiB': int(state['BUDGET_MIB']),
+                'canonicalAssignedMiB': sum(v['mem'] for v in expected.values()),
+                'dockerAssignedMiB': sum(v['mem'] for v in actual.values()),
+                'dockerCpuEnvelopeMilli': int(state['CPU_DOCKER_ENVELOPE_MILLI']),
+                'dockerAssignedCpuMilli': sum(v['cpu'] for v in actual.values()),
+                'services': {}}
+        for name, baseline in expected.items():
+            live = actual[name]
+            charge = live.get('memory_current_mib')
+            view['services'][name] = {'baselineMiB': baseline['mem'], 'limitMiB': live['mem'],
+                                      'cgroupChargeMiB': charge,
+                                      'canonicalHeadroomMiB': baseline['mem'] - charge if type(charge) is int else None,
+                                      'cpuBaselineMilli': baseline['cpu'], 'cpuLimitMilli': live['cpu']}
+        if as_json:
+            print(json.dumps(view, indent=2, sort_keys=True))
+        else:
+            print('Resource allocation unverified: ' + view['reason'] + '; no changes made.')
+            for name, row in view['services'].items():
+                print('{}: charge/limit/canonical={}/{}/{}MiB, CPU={}/{}m'.format(
+                    name, row['cgroupChargeMiB'], row['limitMiB'], row['baselineMiB'],
+                    row['cpuLimitMilli'], row['cpuBaselineMilli']))
+        return 2
     usage = read_usage(root, expected)
     history = saved.get('decisionHistory') or []
     committed = [row for row in history if isinstance(row, dict) and row.get('status') == 'committed']
@@ -1970,6 +2118,9 @@ def explain_resources(root, as_json=False):
         },
         'wslHostReservedMiB': int(state.get('RESERVE_MIB', int(state['MEM_MIB']) - int(state['BUDGET_MIB']))),
         'dockerBudgetMiB': int(state['BUDGET_MIB']),
+        'canonicalAssignedMiB': sum(v['mem'] for v in expected.values()),
+        'canonicalUnassignedMiB': int(state['BUDGET_MIB']) - sum(v['mem'] for v in expected.values()),
+        'policyTransition': _policy_transition_observation(saved),
         'dockerAssignedMiB': sum(v['mem'] for v in actual.values()),
         'dockerCpuEnvelopeMilli': int(state['CPU_DOCKER_ENVELOPE_MILLI']),
         'dockerAssignedCpuMilli': sum(v['cpu'] for v in actual.values()),
@@ -2023,6 +2174,7 @@ def explain_resources(root, as_json=False):
     print('WSL visible/available: {}/{} MiB; Docker assigned/budget: {}/{} MiB; CPU assigned/envelope: {}/{}m'.format(
         report['wslVisibleMiB'], report['wslAvailableMiB'], report['dockerAssignedMiB'],
         report['dockerBudgetMiB'], report['dockerAssignedCpuMilli'], report['dockerCpuEnvelopeMilli']))
+    print('Canonical allocation/unassigned: {}/{} MiB'.format(report['canonicalAssignedMiB'], report['canonicalUnassignedMiB']))
     print('WSL PSI avg10:', report['wslPressureAvg10'],
           'DirectML selected:', report['directmlSelected'],
           'reserved CPU:', report['directmlCpuReserveMilli'])
@@ -2078,11 +2230,13 @@ def main():
             return 0
         return run_once(root, restore=a.restore)
     except Exception as exc:
+        if isinstance(exc, SelectedStackStopped) and not any((a.restore, a.prepare_repair, a.reconcile_static, a.verify, a.explain, a.explain_json, a.check_override)):
+            return 0  # Normal stopped stack; systemd still records the successful tick.
         if a.reconcile_static:
             print(f'Static Docker resource reconciliation failed: {exc}', file=sys.stderr)
             return 2
         print(f'Resource burst controller inactive (canonical or last verified bounded limits retained): {exc}', file=sys.stderr)
-        return 2 if (a.restore or a.prepare_repair or a.verify or a.check_override) else 0  # Keep optional timer fail-safe.
+        return 2 if (a.restore or a.prepare_repair or a.verify or a.check_override or a.explain or a.explain_json) else 0  # Keep optional timer fail-safe.
 
 
 if __name__ == '__main__':
