@@ -27,6 +27,15 @@ function Write-RelayLog([string]$Message) {
     } catch { }
 }
 
+# This source-based relay requires full PowerShell language support. Respect
+# endpoint/application-control policy before reading configuration or touching WSL.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    $message = 'LV_RELAY_POLICY_BLOCKED: Relay requires FullLanguage; consult the endpoint administrator. No alternate execution path is attempted.'
+    Write-RelayLog $message
+    Write-Output $message
+    exit 77
+}
+
 function ConvertTo-WindowsProcessArgument([string]$Value) {
     if ($null -eq $Value) { return '""' }
     if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
@@ -307,15 +316,16 @@ if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "Native-se
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 $distro = [string]$config.distroName
 $services = @($config.services | Where-Object { $_.enabled -eq $true })
-if ([string]::IsNullOrWhiteSpace($distro) -or $services.Count -eq 0) { exit 0 }
+if ([string]::IsNullOrWhiteSpace($distro) -or $services.Count -eq 0) {
+    if ($SelfTest) { throw 'Relay self-test requires a configured distro and at least one enabled service.' }
+    exit 0
+}
 
 $gateway = Get-WindowsHostIpv4FromWsl $distro
 $wslIp = Get-WslIpv4 $distro
 $stackPath = if ($config.PSObject.Properties.Name -contains 'stackPath') { [string]$config.stackPath } else { '' }
 if (-not (Test-UsableIpv4 $gateway)) { throw "Could not determine the Windows-host IPv4 from inside WSL distro '$distro'." }
 if (-not (Test-UsableIpv4 $wslIp)) { throw "Could not determine a usable WSL IPv4 for distro '$distro'." }
-Write-WslHostAddressState $distro $stackPath $gateway
-
 foreach ($service in $services) {
     $listenPort = [int]$service.listenPort
     $targetPort = [int]$service.targetPort
@@ -324,8 +334,6 @@ foreach ($service in $services) {
     if (-not (Test-TcpEndpoint $targetAddress $targetPort 1500)) { throw "Windows-native target for $([string]$service.label) is not reachable at ${targetAddress}:$targetPort." }
     if (-not (Test-BindAvailable $gateway $listenPort)) { throw "WSL-only Windows relay endpoint ${gateway}:$listenPort is already in use." }
 }
-
-Set-RelayFirewall $config $gateway $wslIp
 
 $source = @'
 using System;
@@ -444,9 +452,25 @@ public static class LatticeValeWindowsNativeRelay
     }
 }
 '@
-Add-Type -TypeDefinition $source -Language CSharp
+try {
+    Add-Type -TypeDefinition $source -Language CSharp -ErrorAction Stop
+} catch {
+    # No alternate compiler, policy change, or execution mechanism is attempted.
+    # The precise scanner, if any, cannot be inferred from a compiler failure.
+    $message = 'LV_RELAY_COMPILATION_FAILED: Embedded relay compilation did not succeed; review local compiler and security evidence.'
+    if ($_.FullyQualifiedErrorId -match '^(CannotDefineNewType|CannotDefineNewTypeConstrainedLanguage)(,|$)') {
+        $message = 'LV_RELAY_POLICY_BLOCKED: Runtime type definition was refused; consult the endpoint administrator.'
+    }
+    Write-RelayLog $message
+    Write-Output $message
+    throw
+}
 
 [LatticeValeWindowsNativeRelay]::Configure(64, 5000, 7200000)
+
+# Compilation must succeed before publishing WSL state or creating firewall rules.
+Write-WslHostAddressState $distro $stackPath $gateway
+Set-RelayFirewall $config $gateway $wslIp
 
 function Start-NativeRelayListeners([string]$ListenAddress) {
     foreach ($service in $services) {
@@ -479,7 +503,11 @@ if (-not (Test-AllNativeRelayServices $gateway)) {
 }
 
 Write-RelayLog "Relay ready for '$distro': WSL=$wslIp WindowsHost=$gateway services=$($services.Count) maxConnections=64 refresh=${RefreshSeconds}s."
-if ($SelfTest) { [LatticeValeWindowsNativeRelay]::StopAll(); exit 0 }
+if ($SelfTest) {
+    [LatticeValeWindowsNativeRelay]::StopAll()
+    Write-Output 'LV_RELAY_SELFTEST_PASS'
+    exit 0
+}
 
 $currentGateway = $gateway
 $currentWslIp = $wslIp

@@ -4022,7 +4022,16 @@ function Invoke-NativeProcessCapture(
         $exitCode = [int]$process.ExitCode
         return [pscustomobject]@{ Success = ($exitCode -eq 0); ExitCode = $exitCode; TimedOut = $false; Text = $text; StdOut = $cleanStdOut; StdErr = $cleanStdErr; Arguments = $Arguments }
     } catch {
-        return [pscustomobject]@{ Success = $false; ExitCode = -1; TimedOut = $false; Text = $_.Exception.Message; StdOut = ''; StdErr = $_.Exception.Message; Arguments = $Arguments }
+        $nativeErrorCode = $null
+        $exception = $_.Exception
+        for ($depth = 0; $exception -and $depth -lt 8; $depth++) {
+            if ($exception -is [System.ComponentModel.Win32Exception]) {
+                $nativeErrorCode = $exception.NativeErrorCode
+                break
+            }
+            $exception = $exception.InnerException
+        }
+        return [pscustomobject]@{ Success = $false; ExitCode = -1; TimedOut = $false; Text = $_.Exception.Message; StdOut = ''; StdErr = $_.Exception.Message; Arguments = $Arguments; NativeErrorCode = $nativeErrorCode }
     } finally {
         if ($inputStream) { try { $inputStream.Dispose() } catch { } }
         if ($process) { try { $process.Dispose() } catch { } }
@@ -6102,7 +6111,10 @@ function Write-LatticeValeBridgeConfig(
 
     $source = Join-Path $PSScriptRoot 'windows\LatticeVale-WslNativeRelay.ps1'
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Installer bundle is missing windows\LatticeVale-WslNativeRelay.ps1.' }
-    Copy-Item -LiteralPath $source -Destination $paths.Script -Force
+    Copy-Item -LiteralPath $source -Destination $paths.Script -Force -ErrorAction Stop
+    if (-not (Test-LatticeValeRelaySourceIntegrity $paths $source)) {
+        throw 'Installed relay does not match its local bundle source. Review file integrity and endpoint security evidence before retrying.'
+    }
 
     $lastIp = ''
     if (Test-LatticeValeBridgeIpv4 $SeedWslIp) {
@@ -6255,16 +6267,59 @@ function Get-LatticeValeRelayArguments([object]$Paths, [bool]$EnsureStackRunning
     return [string[]]$relayArgs
 }
 
+function Test-LatticeValeRelaySourceIntegrity([object]$Paths, [string]$Source) {
+    # A local comparison detects missing, unreadable or altered deployments.
+    # It is not publisher authentication and never authorizes a security exception.
+    try {
+        $expected = (Get-FileHash -LiteralPath $Source -Algorithm SHA256 -ErrorAction Stop).Hash
+        $actual = (Get-FileHash -LiteralPath $Paths.Script -Algorithm SHA256 -ErrorAction Stop).Hash
+        return [bool]($expected -and $actual -and $expected -eq $actual)
+    } catch { return $false }
+}
+
+function Get-LatticeValeRelaySelfTestStatus([object]$Probe) {
+    if ($null -eq $Probe) { return 'UNVERIFIED' }
+    # Typed native errors: virus/PUA detected or removed, invalid image hash,
+    # and access disabled by policy. These do not identify the security vendor.
+    if ($Probe.PSObject.Properties.Name -contains 'NativeErrorCode' -and $Probe.NativeErrorCode -in @(225,226,577,1260)) { return 'SECURITY_REFUSED' }
+    if ([string]$Probe.Text -match '(?m)^LV_RELAY_POLICY_BLOCKED:' -or [string]$Probe.Text -match '\b(PSSecurityException|CannotDefineNewType|CannotDefineNewTypeConstrainedLanguage)\b') { return 'SECURITY_REFUSED' }
+    if ([string]$Probe.Text -match '(?m)^LV_RELAY_COMPILATION_FAILED:') { return 'COMPILATION_FAILED' }
+    if ($Probe.TimedOut) { return 'TIMED_OUT' }
+    if ($Probe.Success -and $Probe.ExitCode -eq 0) {
+        if ([string]$Probe.StdOut -match '(?m)^LV_RELAY_SELFTEST_PASS[ \t]*\r?$') { return 'PASSED' }
+        return 'UNVERIFIED'
+    }
+    return 'FAILED'
+}
+
 function Select-LatticeValeRelayPowerShell([object]$Paths, [bool]$EnsureStackRunning) {
+    $source = Join-Path $PSScriptRoot 'windows\LatticeVale-WslNativeRelay.ps1'
+    if (-not (Test-LatticeValeRelaySourceIntegrity $Paths $source)) {
+        Write-Warning 'Relay source integrity is unverified. No engine was started; inspect the bundle, deployed file and security report.'
+        return ''
+    }
     $failures = [System.Collections.Generic.List[string]]::new()
     foreach ($engine in @(Get-LatticeValeRelayPowerShellCandidates)) {
+        if (-not (Test-LatticeValeRelaySourceIntegrity $Paths $source)) {
+            Write-Warning 'Relay source became unverified during engine selection; no further engine will be started.'
+            return ''
+        }
         $probe = Invoke-NativeProcessCapture $engine (Get-LatticeValeRelayArguments $Paths $EnsureStackRunning -SelfTest) 45
-        if ($probe.Success) {
+        $status = Get-LatticeValeRelaySelfTestStatus $probe
+        if ($status -in @('SECURITY_REFUSED','COMPILATION_FAILED','UNVERIFIED')) {
+            Write-Warning "Relay self-test stopped: $status. Inspect the relay log, exact security detection and application-control policy. No alternate PowerShell engine will be tried for this result."
+            return ''
+        }
+        if ($status -eq 'PASSED') {
+            if (-not (Test-LatticeValeRelaySourceIntegrity $Paths $source)) {
+                Write-Warning 'Relay source became unverified after self-test; task registration is not authorized.'
+                return ''
+            }
             Add-Content -LiteralPath (Join-Path $Paths.Directory 'native-relay.log') -Value ("{0} Relay engine self-test passed: {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),$engine) -Encoding UTF8
             return $engine
         }
         $detail = if ($probe.TimedOut) { 'timed out' } elseif (-not [string]::IsNullOrWhiteSpace($probe.Text)) { $probe.Text.Trim() } else { "exit code $($probe.ExitCode)" }
-        if ($detail.Length -gt 500) { $detail = $detail.Substring(0,500) + '...' }
+        $detail = Get-SafeDiagnosticExcerpt $detail 500
         $failures.Add("$engine => $detail")
     }
     $joined = if ($failures.Count -gt 0) { $failures -join ' | ' } else { 'no PowerShell engine candidate was found' }
@@ -6372,7 +6427,10 @@ function Write-LatticeValeNativeOllamaBridgeConfig([string]$Name, [int]$BridgePo
     Protect-LatticeValePrivilegedRelayDirectory $paths.Directory
     $source = Join-Path $PSScriptRoot 'windows\LatticeVale-WindowsNativeServiceRelay.ps1'
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Native Windows service relay source is missing: $source" }
-    Copy-Item -LiteralPath $source -Destination $paths.Script -Force
+    Copy-Item -LiteralPath $source -Destination $paths.Script -Force -ErrorAction Stop
+    if (-not (Test-LatticeValeRelaySourceIntegrity $paths $source)) {
+        throw 'Installed relay does not match its local bundle source. Review file integrity and endpoint security evidence before retrying.'
+    }
     $config = [ordered]@{
         schema = 1
         distroName = $Name
@@ -6403,15 +6461,33 @@ function Get-LatticeValeNativeServiceRelayArguments([object]$Paths, [switch]$Sel
 }
 
 function Select-LatticeValeNativeServicePowerShell([object]$Paths) {
+    $source = Join-Path $PSScriptRoot 'windows\LatticeVale-WindowsNativeServiceRelay.ps1'
+    if (-not (Test-LatticeValeRelaySourceIntegrity $Paths $source)) {
+        Write-Warning 'Relay source integrity is unverified. No engine was started; inspect the bundle, deployed file and security report.'
+        return ''
+    }
     $failures = [System.Collections.Generic.List[string]]::new()
     foreach ($engine in @(Get-LatticeValeRelayPowerShellCandidates)) {
+        if (-not (Test-LatticeValeRelaySourceIntegrity $Paths $source)) {
+            Write-Warning 'Relay source became unverified during engine selection; no further engine will be started.'
+            return ''
+        }
         $probe = Invoke-NativeProcessCapture $engine (Get-LatticeValeNativeServiceRelayArguments $Paths -SelfTest) 45
-        if ($probe.Success) {
+        $status = Get-LatticeValeRelaySelfTestStatus $probe
+        if ($status -in @('SECURITY_REFUSED','COMPILATION_FAILED','UNVERIFIED')) {
+            Write-Warning "Relay self-test stopped: $status. Inspect the relay log, exact security detection and application-control policy. No alternate PowerShell engine will be tried for this result."
+            return ''
+        }
+        if ($status -eq 'PASSED') {
+            if (-not (Test-LatticeValeRelaySourceIntegrity $Paths $source)) {
+                Write-Warning 'Relay source became unverified after self-test; task registration is not authorized.'
+                return ''
+            }
             Add-Content -LiteralPath $Paths.Log -Value ("{0} Native-service relay engine self-test passed: {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),$engine) -Encoding UTF8
             return $engine
         }
         $detail = if ($probe.TimedOut) { 'timed out' } elseif (-not [string]::IsNullOrWhiteSpace($probe.Text)) { $probe.Text.Trim() } else { "exit code $($probe.ExitCode)" }
-        if ($detail.Length -gt 500) { $detail = $detail.Substring(0,500) + '...' }
+        $detail = Get-SafeDiagnosticExcerpt $detail 500
         $failures.Add("$engine => $detail")
     }
     $joined = if ($failures.Count -gt 0) { $failures -join ' | ' } else { 'no PowerShell engine candidate was found' }

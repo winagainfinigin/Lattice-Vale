@@ -28,6 +28,15 @@ function Write-RelayLog([string]$Message) {
     } catch { }
 }
 
+# This source-based relay requires full PowerShell language support. Respect
+# endpoint/application-control policy before reading configuration or touching WSL.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    $message = 'LV_RELAY_POLICY_BLOCKED: Relay requires FullLanguage; consult the endpoint administrator. No alternate execution path is attempted.'
+    Write-RelayLog $message
+    Write-Output $message
+    exit 77
+}
+
 function Invoke-WslBounded([string[]]$Arguments, [int]$TimeoutSeconds = 15) {
     $process = $null
     try {
@@ -342,14 +351,20 @@ $script:RelayTargetMode = if ($config.PSObject.Properties.Name -contains 'target
 $liveNetworkingMode = Get-ActiveWslNetworkingMode $distro
 if ($liveNetworkingMode -eq 'mirrored') { $script:RelayTargetMode = 'mirrored-localhost' }
 elseif ($liveNetworkingMode) { $script:RelayTargetMode = 'wsl-ip' }
-if ([string]::IsNullOrWhiteSpace($distro) -or $services.Count -eq 0) { exit 0 }
+if ([string]::IsNullOrWhiteSpace($distro) -or $services.Count -eq 0) {
+    if ($SelfTest) { throw 'Relay self-test requires a configured distro and at least one enabled service.' }
+    exit 0
+}
 
 Write-RelayLog ("Relay process entered under {0} {1}; pid={2}; selfTest={3}." -f [string]$PSVersionTable.PSEdition,[string]$PSVersionTable.PSVersion,$PID,[bool]$SelfTest)
 
 $mutexKey = ([regex]::Replace($ConfigPath.ToLowerInvariant(), '[^a-z0-9]', '_'))
 if ($mutexKey.Length -gt 160) { $mutexKey = $mutexKey.Substring($mutexKey.Length - 160) }
 $mutex = New-Object System.Threading.Mutex($false, "Local\HermesWslRelay_$mutexKey")
-if (-not $mutex.WaitOne(0)) { exit 0 }
+if (-not $mutex.WaitOne(0)) {
+    if ($SelfTest) { throw 'Relay self-test could not obtain its instance mutex; readiness was not established.' }
+    exit 0
+}
 
 # Fail synchronously if another process owns a requested listener. The installer
 # resolves ports before launching this task, but this catches races and stale manual
@@ -492,7 +507,19 @@ public static class HermesWslRelay
     }
 }
 '@
-Add-Type -TypeDefinition $source -Language CSharp
+try {
+    Add-Type -TypeDefinition $source -Language CSharp -ErrorAction Stop
+} catch {
+    # No alternate compiler, policy change, or execution mechanism is attempted.
+    # The precise scanner, if any, cannot be inferred from a compiler failure.
+    $message = 'LV_RELAY_COMPILATION_FAILED: Embedded relay compilation did not succeed; review local compiler and security evidence.'
+    if ($_.FullyQualifiedErrorId -match '^(CannotDefineNewType|CannotDefineNewTypeConstrainedLanguage)(,|$)') {
+        $message = 'LV_RELAY_POLICY_BLOCKED: Runtime type definition was refused; consult the endpoint administrator.'
+    }
+    Write-RelayLog $message
+    Write-Output $message
+    throw
+}
 
 $chosenIp = ''
 $seedTarget = if ($config.PSObject.Properties.Name -contains 'lastTargetAddress') { [string]$config.lastTargetAddress } else { [string]$config.lastWslIp }
@@ -528,6 +555,7 @@ if ($SelfTest) {
     Write-RelayState $config $chosenIp ''
     Write-RelayLog "SELFTEST PASS under $([string]$PSVersionTable.PSEdition) $([string]$PSVersionTable.PSVersion); WSL target=$chosenIp."
     try { $mutex.ReleaseMutex() } catch { }
+    Write-Output 'LV_RELAY_SELFTEST_PASS'
     exit 0
 }
 

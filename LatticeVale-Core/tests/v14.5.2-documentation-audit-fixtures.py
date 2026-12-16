@@ -30,10 +30,16 @@ if version in {"14.7.0", "14.7.1","14.7.2","14.7.3"}:
         f"not a v{version} installation requirement",
         "without an elapsed-day gate",
         "## Release history",
-        "What’s new in 14.7.2",
+        "What’s new in " + version,
         "current PowerShell session",
     ):
         assert marker in current_readme, marker
+    if version == "14.7.3":
+        intro = current_readme.split("## Release history", 1)[0]
+        assert re.findall(r"^## What’s new in ([0-9.]+)", intro, re.M) == [version]
+        assert "Recent major addition:" not in intro
+        history = current_readme.split("## Release history", 1)[1].split("\n## ", 1)[0]
+        assert "| v14.7.2 |" in history and "| v14.7.1 |" in history
     for stale in (
         "GitHub main now contains v14.6.7 source",
         "current 14.6.7 source",

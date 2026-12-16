@@ -54,3 +54,30 @@ for marker in ('sleep/wake', 'wsl --shutdown', '64 simultaneous relay connection
     assert marker in lower_matrix, marker
 
 print('v14.3.26 native relay stabilization fixtures: PASS')
+
+# The opt-in relay evidence path remains observational; runtime checks are separate.
+helper=(ROOT.parent/'tools/Audit-LatticeVale-Element-Adlice.ps1').read_text(encoding='utf-8')
+relay_only=helper.split('if ($RelayOnly) {',1)[1].split("Write-Host '=== LatticeVale | Element / Adlice read-only security triage ==='",1)[0]
+for marker in ('Get-FileHash', 'Get-AuthenticodeSignature', 'Get-ScheduledTaskInfo', 'Get-CimInstance', 'Get-WinEvent', '-MaxEvents 300', 'ReparsePoint', 'local manifest match', 'not causal attribution'):
+    assert marker in relay_only, marker
+for marker in ('Start-ScheduledTask', 'Register-ScheduledTask', 'Set-MpPreference', 'Add-MpPreference', 'Start-Process', 'Remove-Item', 'Set-Content', 'Invoke-Expression'):
+    assert marker not in relay_only, marker
+assert 'Write-Host $event.Message' not in relay_only and 'Write-Host $_.CommandLine' not in relay_only
+assert 'return' in relay_only
+print('PASS relay security evidence source boundaries')
+
+# Verify the order of startup actions and positive completion contracts.
+installer=(ROOT/'Install-LatticeVale.ps1').read_text(encoding='ascii')
+for text in (win,tail):
+    assert text.index("$ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage'") < text.index('$config = Get-Content -LiteralPath $ConfigPath -Raw')
+    assert 'LV_RELAY_POLICY_BLOCKED:' in text and 'LV_RELAY_COMPILATION_FAILED:' in text
+    assert "Write-Output 'LV_RELAY_SELFTEST_PASS'" in text
+assert win.index('Add-Type -TypeDefinition $source -Language CSharp -ErrorAction Stop') < win.index('Write-WslHostAddressState $distro $stackPath $gateway') < win.index('Set-RelayFirewall $config $gateway $wslIp')
+assert "if ($SelfTest) { throw 'Relay self-test could not obtain its instance mutex" in tail
+for name in ('Select-LatticeValeRelayPowerShell','Select-LatticeValeNativeServicePowerShell'):
+    body=installer.split('function '+name+'(',1)[1].split('\nfunction ',1)[0]
+    assert body.index('Test-LatticeValeRelaySourceIntegrity') < body.index('Invoke-NativeProcessCapture')
+    assert "@('SECURITY_REFUSED','COMPILATION_FAILED','UNVERIFIED')" in body
+    assert "if ($status -eq 'PASSED')" in body
+assert installer.count('if (-not (Test-LatticeValeRelaySourceIntegrity $paths $source))') == 2
+print('PASS relay startup safety and explicit self-test source contracts')
