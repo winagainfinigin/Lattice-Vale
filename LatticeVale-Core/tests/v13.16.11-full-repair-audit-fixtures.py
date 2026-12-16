@@ -102,9 +102,11 @@ assert 'while (( $(date +%s) < deadline ))' in local_repair
 # Informational repair sizing must be bounded and must not traverse a selected external
 # Obsidian vault. Bootstrap log sizing is likewise advisory and bounded.
 storage_report=CFG[CFG.index('show_repair_storage_report()'):CFG.index('\nprune_old_installer_config_backups()')]
-assert 'timeout --foreground --kill-after=2s 8s du -skx .' in storage_report
+assert "runpy.run_path('state-audit.py')['measure_allocated_storage']" in storage_report
+assert "[(('.',), 8), (tuple(sys.argv[1:]), 10)]" in storage_report
 assert '[[ "$(opt_bool obsidian)" == true ]] || report_paths+=(vault)' in storage_report
-assert 'timeout --foreground --kill-after=2s 10s du -shx --' in storage_report
+assert 'result = measure(root, paths, seconds)' in storage_report
+assert 'displayed figures are partial, not totals' in storage_report
 assert 'timeout --foreground --kill-after=2s 10s du -skx -- "$stack_dir/logs"' in BOOT
 
 # Per-stage revision bumps are explicit migrations, not ordinary repair. A live/healthy

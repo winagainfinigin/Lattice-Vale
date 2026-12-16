@@ -560,12 +560,39 @@ class ActivationGenerationTests(unittest.TestCase):
 
     def test_worker_selects_pm_generation_for_activation_and_update_not_check(self):
         pm=types.ModuleType('pm.environments'); pm.activate_dependencies=Mock()
-        with patch.dict(sys.modules, {'pm.environments':pm}), patch.dict(worker.os.environ, {'HERMES_HOME':'/opt/data'}), patch.object(worker,'maintain',return_value=response('current')), patch.object(worker,'verify_existing_activation',return_value=response('current')), contextlib.redirect_stdout(io.StringIO()):
+        with patch.dict(sys.modules, {'pm.environments':pm}), patch.dict(worker.os.environ, {'HERMES_HOME':'/opt/data'}), patch.object(worker,'dependency_write_readiness',return_value='ready'), patch.object(worker,'maintain',return_value=response('current')), patch.object(worker,'verify_existing_activation',return_value=response('current')), contextlib.redirect_stdout(io.StringIO()):
             for mode in ('check','activate','apply'):
                 with patch.object(worker.sys,'argv',['probe','default',mode]):
                     worker.main()
             self.assertEqual(pm.activate_dependencies.call_count,2)
             pm.activate_dependencies.assert_called_with(Path('/opt/hermes'))
+
+
+    def test_dependency_write_gate_defers_busy_and_unverified_without_mutation(self):
+        pm=types.ModuleType('pm.environments'); pm.activate_dependencies=Mock()
+        for states in [('busy',), ('unverified',), ('ready','busy'), ('ready','unverified')]:
+            with self.subTest(states=states), patch.dict(sys.modules, {'pm.environments':pm}), patch.dict(worker.os.environ, {'HERMES_HOME':'/opt/data'}), patch.object(worker,'dependency_write_readiness',side_effect=states), patch.object(worker,'maintain') as mutate, patch.object(worker.sys,'argv',['probe','default','apply']), contextlib.redirect_stdout(io.StringIO()) as out:
+                worker.main()
+                mutate.assert_not_called()
+                result=json.loads(out.getvalue().split('LATTICEVALE_PLUGIN_RESULT=')[1])
+                self.assertEqual(result['status'],'deferred')
+                self.assertTrue(result['no_change'])
+
+    def test_dependency_write_gate_uses_upstream_context_and_releases_it(self):
+        mod=types.ModuleType('hermes_cli.runtime_state')
+        for held in (True,False):
+            events=[]
+            @contextlib.contextmanager
+            def lock(project, *, timeout):
+                self.assertEqual(project,Path('/opt/hermes'))
+                self.assertEqual(timeout,1.0)
+                events.append('enter')
+                try: yield held
+                finally: events.append('exit')
+            mod.runtime_lock=lock
+            with patch.dict(sys.modules, {'hermes_cli.runtime_state':mod}):
+                self.assertEqual(worker.dependency_write_readiness(),'ready' if held else 'busy')
+            self.assertEqual(events,['enter','exit'])
 
 
 class ActivationRecoveryTests(unittest.TestCase):

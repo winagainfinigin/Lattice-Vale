@@ -855,10 +855,101 @@ def verify_honcho_embedding(root: Path, opts: dict, seconds: int, probe=run) -> 
     return {"status": "TRANSPORT_UNVERIFIED", "scope": scope}
 
 
+def storage_mounts(root: Path, mountinfo: str) -> tuple[str, ...]:
+    """Exclude nested mounts even when bind mounts share the same st_dev."""
+    mounts = set()
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if len(fields) < 6 or " - " not in line:
+            raise ValueError("invalid mount inventory")
+        target = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4]))
+        if target != root and root in target.parents:
+            mounts.add(str(target))
+    return tuple(sorted(mounts))
+
+
+def measure_allocated_storage(root: Path, paths: tuple[str, ...] = (".",), seconds: int = 20) -> dict:
+    """Bounded, same-filesystem allocated blocks; never elevate or follow symlinks.
+
+    Nested mounts, including same-device bind mounts, are excluded explicitly.
+    An unavailable or changing mount inventory makes the result unverified.
+    """
+    result = {"rows": {}, "exit": 127, "reason": "unavailable", "excludedMounts": 0, "absentPaths": 0}
+    if any(p not in {".", "data", "backups", "workspace", "vendor", "vault"} for p in paths):
+        return result
+    try:
+        root = root.resolve(strict=True)
+        before = storage_mounts(root, Path("/proc/self/mountinfo").read_text())
+        result["excludedMounts"] = len(before)
+        # GNU du matches shell patterns, not regular expressions. Escape every
+        # metacharacter so a mount name cannot widen the exclusion.
+        def literal_pattern(value):
+            return "".join({"*":"[*]", "?":"[?]", "[":"[[]", "\\":"[\\\\]"}.get(ch, ch) for ch in value)
+        targets = {}
+        for name in paths:
+            target = root / name
+            if str(target) in before:
+                continue
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                result["absentPaths"] += 1
+                continue
+            targets[str(target)] = name
+        if not targets:
+            result.update(exit=125 if "." in paths else 0, reason="selected paths unavailable" if "." in paths else "complete within selected scope")
+            return result
+        proc = subprocess.run(["/usr/bin/du", "-P", "-skx", "--null", *["--exclude="+literal_pattern(m) for m in before],
+                               "--", *targets], capture_output=True, text=True, timeout=seconds,
+                              env={**os.environ, "LC_ALL":"C"})
+        after = storage_mounts(root, Path("/proc/self/mountinfo").read_text())
+        if before != after:
+            result.update(exit=125, reason="mount inventory changed")
+            return result
+        result["exit"] = proc.returncode
+        result["reason"] = "complete within selected scope" if proc.returncode == 0 else (
+            "permission denied" if "Permission denied" in proc.stderr else "measurement error")
+        for row in proc.stdout.split("\0"):
+            count, sep, name = row.partition("\t")
+            if sep and count.isascii() and count.isdigit() and len(count) <= 15 and name in targets:
+                result["rows"][targets[name]] = int(count) * 1024
+        if proc.returncode == 0 and len(result["rows"]) != len(targets):
+            result.update(exit=125, reason="incomplete output")
+    except subprocess.TimeoutExpired:
+        result.update(exit=124, reason="timeout")
+    except (OSError, ValueError):
+        result.update(exit=125, reason="mount or measurement unavailable")
+    return result
+
+
+def authorized_storage_snapshot(raw: str, uid: int) -> dict:
+    """Validate the selected real user-owned stack before the root-only size probe."""
+    root = Path(raw)
+    try:
+        if os.geteuid() != 0 or not 1000 <= uid <= 65534 or not root.is_absolute() or root.name != "hermes-stack":
+            raise ValueError()
+        if root.resolve(strict=True) != root or not root.is_dir() or root.stat().st_uid != uid:
+            raise ValueError()
+        options = root / "install-options.json"
+        if options.is_symlink() or not options.is_file() or options.stat().st_uid != uid:
+            raise ValueError()
+        identity = root.stat()
+        result = measure_allocated_storage(root, (".",), 15)
+        # Recheck ownership and inode after traversal; never present a detected race as total.
+        after = root.stat()
+        if root.resolve(strict=True) != root or after.st_uid != uid or (after.st_dev, after.st_ino) != (identity.st_dev, identity.st_ino) or options.is_symlink() or options.stat().st_uid != uid:
+            raise ValueError()
+        return result
+    except (OSError, ValueError):
+        return {"rows": {}, "exit": 125, "reason": "selected stack ownership unverified", "excludedMounts": 0}
+
+
 def main() -> int:
     global AUDIT_TIMINGS
     ap = argparse.ArgumentParser()
     ap.add_argument("--stack", default=".")
+    ap.add_argument("--storage-only", action="store_true", help="Root bootstrap only: bounded read-only allocated-size snapshot")
+    ap.add_argument("--storage-owner-uid", type=int, default=-1, help="Expected Linux stack owner for root snapshot")
     ap.add_argument("--compat", default="", help="Optional bundled compatibility.conf used for read-only migration diagnostics")
     ap.add_argument("--windows-snapshot", default="", help="Optional fresh Windows hardware snapshot used without mutating the installed stack")
     ap.add_argument("--json", action="store_true")
@@ -871,6 +962,14 @@ def main() -> int:
     if args.verify_honcho_embedding and (args.offline or not 1 <= args.probe_timeout <= 900):
         ap.error("synthetic embedding verification requires online mode and a 1-900s timeout")
     AUDIT_TIMINGS = args.timings
+    if args.storage_only:
+        result = authorized_storage_snapshot(args.stack, args.storage_owner_uid)
+        total = result["rows"].get(".")
+        if result["exit"] == 0 and total is not None:
+            print(f"Root-authorized pre-repair storage snapshot: {total / 1024**3:.2f} GiB allocated; nested mounts excluded: {result['excludedMounts']}; point-in-time, not VHDX allocation.")
+            return 0
+        print(f"Root-authorized pre-repair storage snapshot unavailable/incomplete: {result['reason']} (exit={result['exit']}); no total asserted.")
+        return 2
 
     root = Path(args.stack).expanduser().resolve()
     compat_path = Path(args.compat).expanduser().resolve() if args.compat else (root / "compatibility.conf")
@@ -1091,27 +1190,18 @@ def main() -> int:
         usage = shutil.disk_usage(root)
         free_gib = usage.free / (1024 ** 3)
         total_gib = usage.total / (1024 ** 3)
-        stack_gib = None
-        rc, out, failure = 127, "", "unavailable"
-        try:
-            measured = subprocess.run(["du", "-skx", str(root)], text=True, capture_output=True,
-                                      timeout=20, env={**os.environ, "LC_ALL":"C"})
-            rc, out = measured.returncode, measured.stdout
-            failure = "permission denied" if "Permission denied" in measured.stderr else "measurement error"
-        except subprocess.TimeoutExpired:
-            rc, failure = 124, "timeout"
-        except OSError:
-            pass
-        if out.split():
-            try: stack_gib = int(out.split()[0]) / (1024 ** 2)
-            except (ValueError, TypeError): stack_gib = None
+        measured = measure_allocated_storage(root)
+        rc, failure = measured["exit"], measured["reason"]
+        stack_gib = measured["rows"].get(".")
+        if stack_gib is not None:
+            stack_gib /= 1024 ** 3
         if free_gib < 2:
             storage_status = "BROKEN"
         else:
             storage_status = "CONFIGURED"
         detail = f"WSL filesystem free={free_gib:.1f} GiB of {total_gib:.1f} GiB"
         if stack_gib is not None and rc == 0:
-            detail += f"; Hermes stack={stack_gib:.1f} GiB"
+            detail += f"; Hermes stack={stack_gib:.1f} GiB allocated (nested mounts excluded: {measured['excludedMounts']})"
         else:
             partial = f"; partial measured footprint={stack_gib:.1f} GiB (not total)" if stack_gib is not None else ""
             detail += f"; stack footprint unavailable/incomplete (du exit={rc}, {failure}){partial}; filesystem free-space measurement remains valid"
@@ -1299,11 +1389,13 @@ def main() -> int:
         matrix_detail += f"; Element homeserver URL={matrix_client_url}"
     if bool(opts.get("tailscaleMatrix")) and matrix_domain:
         try:
-            client_host = urlsplit(matrix_client_url).hostname or ""
+            client_uri = urlsplit(matrix_client_url)
+            client_host = client_uri.hostname or ""
+            standard_https = client_uri.scheme == "https" and client_uri.port in (None, 443)
         except ValueError:
-            client_host = ""
-        if matrix_domain.lower().endswith(".local") or (client_host and matrix_domain.rstrip(".").lower() != client_host.rstrip(".").lower()):
-            matrix_detail += "; MANUAL_HOMESERVER_REQUIRED: identity-domain discovery is unverified; use the displayed client homeserver URL in Element"
+            client_host, standard_https = "", False
+        if not standard_https or matrix_domain.lower().endswith(".local") or (client_host and matrix_domain.rstrip(".").lower() != client_host.rstrip(".").lower()):
+            matrix_detail += "; MANUAL_HOMESERVER_REQUIRED if identity-domain discovery has not been verified in the Windows installer; use the displayed client homeserver URL in Element"
     if matrix_status == "STARTING":
         matrix_detail += "; containers are still starting"
     elif matrix_status == "STOPPED":

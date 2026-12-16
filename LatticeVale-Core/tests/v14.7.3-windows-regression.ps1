@@ -217,3 +217,66 @@ try {
     Remove-Item -LiteralPath $selectorFixtureDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host '14.7.3 relay policy/integrity/self-test selection fixtures: PASS'
+
+
+# Test actual argument/ownership functions on disposable links, never Desktop links.
+foreach ($name in @('Test-LatticeValeShortcutArguments','Test-LatticeValeShortcutOwned','ConvertTo-WindowsProcessArgument','New-LatticeValeDesktopShortcut','Test-LatticeValeMatrixIdentityDiscovery','Test-MatrixTailscaleClientPathViaIpv4')) {
+    $nodes = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true))
+    if ($nodes.Count -ne 1) { throw "Missing or duplicate maintenance fixture function $name" }
+    . ([scriptblock]::Create($nodes[0].Extent.Text))
+}
+$shortcutFixtureDir = Join-Path ([IO.Path]::GetTempPath()) ('lv-shortcut-fixture-' + [guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $shortcutFixtureDir | Out-Null
+    $fixturePaths = [pscustomobject]@{
+        Directory=$shortcutFixtureDir; Helper=(Join-Path $shortcutFixtureDir 'helper file.ps1'); Config=(Join-Path $shortcutFixtureDir 'config file.json')
+        StartShortcut=(Join-Path $shortcutFixtureDir 'Start.lnk'); ShutdownShortcut=(Join-Path $shortcutFixtureDir 'Shutdown.lnk')
+    }
+    Assert-Equal (New-LatticeValeDesktopShortcut $fixturePaths.StartShortcut 'Start' $fixturePaths 'fixture') $true 'temporary start shortcut creation'
+    Assert-Equal (New-LatticeValeDesktopShortcut $fixturePaths.ShutdownShortcut 'Shutdown' $fixturePaths 'fixture') $true 'temporary shutdown shortcut creation'
+    Assert-Equal (Test-LatticeValeShortcutOwned $fixturePaths.StartShortcut $fixturePaths) $true 'exact shortcut owner'
+    $link=(New-Object -ComObject WScript.Shell).CreateShortcut($fixturePaths.StartShortcut)
+    $originalArgs=[string]$link.Arguments
+    Assert-Equal (Test-LatticeValeShortcutArguments $originalArgs $fixturePaths.Helper $fixturePaths.Config 'Start') $true 'complete correct args'
+    Assert-Equal (Test-LatticeValeShortcutArguments $originalArgs $fixturePaths.Helper $fixturePaths.Config 'Shutdown') $false 'wrong action'
+    Assert-Equal (Test-LatticeValeShortcutArguments ($originalArgs + ' -Action Shutdown') $fixturePaths.Helper $fixturePaths.Config 'Start') $false 'extra args rejected'
+    Assert-Equal (Test-LatticeValeShortcutArguments ($originalArgs.Replace($fixturePaths.Helper,$fixturePaths.Helper+'.other')) $fixturePaths.Helper $fixturePaths.Config 'Start') $false 'substring owner rejected'
+    $stamp=[DateTime]::UtcNow.AddDays(-1)
+    [IO.File]::SetLastWriteTimeUtc($fixturePaths.StartShortcut,$stamp)
+    $stamp=[IO.File]::GetLastWriteTimeUtc($fixturePaths.StartShortcut)
+    Assert-Equal (New-LatticeValeDesktopShortcut $fixturePaths.StartShortcut 'Start' $fixturePaths 'fixture') $true 'existing shortcut accepted'
+    Assert-Equal ([IO.File]::GetLastWriteTimeUtc($fixturePaths.StartShortcut)) $stamp 'no rewrite for valid shortcut'
+    $link.Arguments=$originalArgs.Replace('-Action Start','-Action Shutdown'); $link.Save()
+    Assert-Equal (Test-LatticeValeShortcutOwned $fixturePaths.StartShortcut $fixturePaths) $false 'misdirected action is not owned'
+    Assert-Equal (New-LatticeValeDesktopShortcut $fixturePaths.StartShortcut 'Start' $fixturePaths 'fixture') $false 'conflicting shortcut preserved'
+} finally { Remove-Item -LiteralPath $shortcutFixtureDir -Recurse -Force -ErrorAction SilentlyContinue }
+Write-Host '14.7.3 shortcut exact ownership and idempotence fixtures: PASS'
+
+function Get-Command { [CmdletBinding()] param([string]$Name) if ($Name -eq 'curl.exe') { [pscustomobject]@{Source='fixture-curl'} } }
+function Invoke-NativeProcessCapture {
+    param($FilePath,$Arguments,$TimeoutSeconds)
+    $script:DiscoveryCalls++
+    Assert-Equal $FilePath 'fixture-curl' 'curl fixture source'
+    Assert-Equal $TimeoutSeconds 12 'bounded identity probe'
+    Assert-Equal ($Arguments -contains '--disable') $true 'ignore ambient curl config'
+    Assert-Equal ($Arguments -contains '--insecure') $false 'TLS verification retained'
+    Assert-Equal ($Arguments -contains '--location') $false 'no unverified redirect'
+    Assert-Equal $Arguments[-1] 'https://old.tail123.ts.net/.well-known/matrix/client' 'identity-domain URL, standard port'
+    return $script:DiscoveryProbe
+}
+$script:DiscoveryCalls=0
+foreach ($case in @(
+    @{ Name='old.tail123.ts.net'; Status='200'; Url='https://new.tail123.ts.net/'; Expected=$true; Calls=1 },
+    @{ Name='old.tail123.ts.net'; Status='200'; Url='https://other.tail123.ts.net/'; Expected=$false; Calls=1 },
+    @{ Name='old.tail123.ts.net'; Status='302'; Url='https://new.tail123.ts.net/'; Expected=$false; Calls=1 },
+    @{ Name='old.tail999.ts.net'; Status='200'; Url='https://new.tail123.ts.net/'; Expected=$false; Calls=0 },
+    @{ Name='old.tail123.ts.net:444'; Status='200'; Url='https://new.tail123.ts.net/'; Expected=$false; Calls=0 },
+    @{ Name='hermes.local'; Status='200'; Url='https://new.tail123.ts.net/'; Expected=$false; Calls=0 }
+)) {
+    $script:DiscoveryCalls=0
+    $body=@{'m.homeserver'=@{base_url=$case.Url}} | ConvertTo-Json -Compress
+    $script:DiscoveryProbe=[pscustomobject]@{Success=$true; StdOut=($body + "`n__LATTICEVALE_MXID_STATUS__:" + $case.Status)}
+    Assert-Equal (Test-LatticeValeMatrixIdentityDiscovery $case.Name 'new.tail123.ts.net' 'https://new.tail123.ts.net/') $case.Expected 'delegated identity discovery'
+    Assert-Equal $script:DiscoveryCalls $case.Calls 'identity probe boundary'
+}
+Write-Host '14.7.3 Matrix identity delegation fixtures: PASS'

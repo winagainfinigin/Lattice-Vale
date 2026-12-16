@@ -76,7 +76,7 @@ checks.update({
     "authoritative config is read through the distro root transport": "Invoke-WslDirectCapture $DistroName 'root' 'cat' @($synapseConfigPath)" in installer,
     "a read failure cannot select a new remote identity": "$matrixNeedsNewIdentity = $matrixConfigConfirmedAbsent" in installer and "if (-not $matrixConfigConfirmedAbsent)" in installer and "data/synapse-db/PG_VERSION" in installer,
     "post-bootstrap identity is verified before endpoint reconciliation": installer.index("$liveSynapseConfig = Invoke-WslDirectCapture") < installer.index("$matrixPath = Test-MatrixTailscaleClientPathViaIpv4 $matrixPublicUrl"),
-    "manual client URL guidance covers hostname changes": "$matrixIdentityDomain -ine $clientHost" in installer and "matrix_domain.rstrip" in audit,
+    "manual client URL guidance covers hostname changes": "if (-not ($matrixPath -and $matrixPath.Pass -and $matrixPath.MxidAutodiscovery))" in installer and "matrix_domain.rstrip" in audit and "Test-LatticeValeMatrixIdentityDiscovery $MatrixServerName $DnsName $BaseUrl" in installer,
     "dashboard retry preserves ownership and direct HTTPS verification": "$retry -lt 2 -and -not $dashboardProbe.Success" in installer and "$currentRoute.MatchesExpected" in installer and "if (-not $dashboardProbe.Success)" in installer,
     "matrix retry checks current route ownership": "$currentMatrixRoute.MatchesExpected" in installer,
 })

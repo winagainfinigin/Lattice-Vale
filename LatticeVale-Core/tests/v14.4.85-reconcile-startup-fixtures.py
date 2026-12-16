@@ -95,3 +95,24 @@ timeout() {
     assert result.returncode==0,result.stderr
     assert ('compose-started' in result.stdout)==(running=='false'),result.stdout
 print('PASS stopped/running Hermes startup barrier')
+
+# Preserve the distinction between CLI availability and dependency synchronization.
+# Both the Docker client and the in-container process must have bounded lifetimes.
+assert 'docker exec -u hermes hermes-agent timeout --kill-after=2s' in cli
+assert 'outer_limit=$((probe_limit+4))' in cli
+warning_script = """set -eu
+docker() { echo true; }
+timeout() {
+  if [[ "$*" == *"hermes --version"* ]]; then
+    echo 'dependency lock still held after 10.0s; continuing without it (private path)' >&2
+    echo 'Hermes Agent fixture'
+    return 0
+  fi
+  return 1
+}
+""" + cli + '\nensure_hermes_cli_started\n'
+result = subprocess.run(['bash','-c',warning_script],capture_output=True,text=True)
+assert result.returncode==0,result.stderr
+assert 'CLI availability is not dependency synchronization' in result.stderr
+assert 'private path' not in result.stderr
+print('PASS bounded CLI startup and sanitized contention warning')

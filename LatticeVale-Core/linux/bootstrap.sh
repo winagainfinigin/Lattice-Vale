@@ -1134,6 +1134,13 @@ PY_WRITABLE
 
 verify_selected_user_writable
 
+# Already-authorized root bootstrap can measure container-owned directories
+# without changing permissions. Execute only the private staged bundle source,
+# never the user-writable installed copy. Ordinary audits remain unprivileged.
+if [[ "$repair_run" == true ]]; then
+  python3 -I -B "$bundle_root/stack/state-audit.py" --storage-only --storage-owner-uid "$linux_uid" --stack "$stack_dir" || true
+fi
+
 if [[ "$repair_refresh_pending" == true ]]; then
   # An interrupted explicit/full refresh must finish under its original contract.
   scoped_search_images=none

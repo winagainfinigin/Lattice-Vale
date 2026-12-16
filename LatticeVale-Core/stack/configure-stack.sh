@@ -3066,28 +3066,27 @@ root_free_bytes() {
 }
 
 show_repair_storage_report() {
-  local free_bytes stack_kib stack_output stack_rc=0 paths_output paths_rc=0
+  local free_bytes
   local -a report_paths=(data backups workspace vendor)
   free_bytes="$(root_free_bytes 2>/dev/null || echo 0)"
-  # Preserve du's own exit code rather than the status of awk/sort/head.
-  # Never walk external DrvFs/Obsidian mounts or print permission-error paths.
-  stack_output="$(timeout --foreground --kill-after=2s 8s du -skx . 2>/dev/null)" || stack_rc=$?
-  stack_kib="$(printf '%s\n' "$stack_output" | awk '$2 == "." {print $1}')"
   echo "WSL root free space: $(bytes_human "${free_bytes:-0}")"
-  if [[ "$stack_kib" =~ ^[0-9]+$ && ${#stack_kib} -le 15 ]]; then
-    if [[ "$stack_rc" -eq 0 ]]; then
-      echo "LatticeVale stack footprint on WSL filesystem (external mounts excluded): $(bytes_human "$((stack_kib*1024))")"
-    else
-      echo "LatticeVale stack footprint unavailable/incomplete (du exit=$stack_rc); partial measured footprint: $(bytes_human "$((stack_kib*1024))") (not total)"
-    fi
-  else
-    echo "LatticeVale stack footprint unavailable (du exit=$stack_rc); no valid total measured."
-  fi
-  echo 'Largest persistent LatticeVale paths on the WSL filesystem (informational; none are deleted by repair):'
   [[ "$(opt_bool obsidian)" == true ]] || report_paths+=(vault)
-  paths_output="$(timeout --foreground --kill-after=2s 10s du -shx -- "${report_paths[@]}" 2>/dev/null)" || paths_rc=$?
-  if [[ "$paths_rc" -ne 0 ]]; then echo "WARNING: Per-path sizes are incomplete (du exit=$paths_rc); displayed figures may be partial."; fi
-  printf '%s\n' "$paths_output" | sort -hr | head -n 12 || true
+  # Same bounded, mount-aware, unprivileged measurement as the passive audit.
+  python3 -B - "${report_paths[@]}" <<'PY_STORAGE_REPORT' || echo 'Storage measurement unavailable; free-space observation remains valid.'
+import runpy, sys
+from pathlib import Path
+measure = runpy.run_path('state-audit.py')['measure_allocated_storage']
+root = Path.cwd()
+for paths, seconds in [(('.',), 8), (tuple(sys.argv[1:]), 10)]:
+    if paths != ('.',):
+        print('Largest selected persistent LatticeVale paths (allocated bytes; informational only):')
+    result = measure(root, paths, seconds)
+    if result['exit'] != 0:
+        print(f"Storage measurement incomplete (du exit={result['exit']}; {result['reason']}); displayed figures are partial, not totals.")
+    for name, size in sorted(result['rows'].items(), key=lambda item: item[1], reverse=True):
+        print(f"{name}: {size / (1024**3):.2f} GiB allocated")
+    print(f"Nested mount exclusions: {result['excludedMounts']}; absent selected paths: {result['absentPaths']}")
+PY_STORAGE_REPORT
   echo 'Docker storage summary:'
   timeout --foreground --kill-after=2s 10s docker system df 2>/dev/null || true
 }
@@ -6189,9 +6188,7 @@ return 0
 
 stage_profiles() {
 # Start core Hermes first so profile management uses the official in-container s6 supervisor.
-timeout --foreground --kill-after=10s 180s docker compose up -d --pull never --no-build hermes
-for _ in $(seq 1 60); do timeout --foreground --kill-after=5s 15s docker exec -u hermes hermes-agent hermes --version >/dev/null 2>&1 && break; sleep 2; done
-timeout --foreground --kill-after=5s 15s docker exec -u hermes hermes-agent hermes --version >/dev/null
+ensure_hermes_cli_started || return 1
 
 if [[ "$(opt_bool matrix)" == true ]]; then
   # Current Hermes Docker releases bake the Matrix/E2EE dependencies into the image.
@@ -7429,10 +7426,21 @@ ensure_hermes_cli_started() {
     echo 'Starting required Hermes container from its existing local image before profile/runtime operations.'
     timeout --foreground --kill-after=10s 180s docker compose up -d --pull never --no-build hermes || return 1
   fi
-  local deadline=$((SECONDS+180))
+  local deadline=$((SECONDS+180)) cli_output remaining probe_limit outer_limit
   while (( SECONDS < deadline )); do
-    if timeout --foreground --kill-after=3s 10s docker exec -u hermes hermes-agent hermes --version >/dev/null 2>&1; then return 0; fi
-    sleep 2
+    remaining=$((deadline-SECONDS))
+    # Killing only the Docker client can strand a CLI dependency initializer.
+    # Bound the command inside the container as well; allow the inner timeout
+    # and its kill grace to finish before the outer client deadline.
+    (( remaining > 5 )) || break
+    probe_limit=$((remaining<25 ? remaining-5 : 20)); outer_limit=$((probe_limit+4))
+    if cli_output="$(timeout --foreground --kill-after=1s "${outer_limit}s" docker exec -u hermes hermes-agent timeout --kill-after=2s "${probe_limit}s" hermes --version 2>&1)"; then
+      if [[ "$cli_output" == *'dependency lock still held'* ]]; then
+        echo 'Hermes CLI is available; upstream dependency lock is contended. CLI availability is not dependency synchronization.' >&2
+      fi
+      return 0
+    fi
+    (( SECONDS < deadline )) && sleep 2
   done
   echo 'Hermes CLI did not become ready within its bounded startup window.' >&2
   return 1

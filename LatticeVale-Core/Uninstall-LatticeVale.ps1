@@ -266,18 +266,35 @@ function Remove-TaskIfOwned([string]$TaskName,[string[]]$Needles) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     Write-Info "Removed scheduled task '$TaskName'."
 }
-function Test-ShortcutOwned([string]$Path,[string]$Helper,[string]$Config) {
+function Test-LatticeValeShortcutArguments([string]$Arguments, [string]$Helper, [string]$Config, [string]$Action) {
+    if ($Action -notin @('Start','Shutdown') -or -not $Helper -or -not $Config) { return $false }
+    if ($Helper.Contains('"') -or $Config.Contains('"')) { return $false }
+    $parts = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$Helper,'-ConfigPath',$Config,'-Action',$Action)
+    $patterns = foreach ($part in $parts) {
+        $literal = [regex]::Escape([string]$part)
+        if ([string]$part -match '\s') { '"' + $literal + '"' }
+        else { '(?:' + $literal + '|"' + $literal + '")' }
+    }
+    return [regex]::IsMatch($Arguments, '\A[ \t]*' + ($patterns -join '[ \t]+') + '[ \t]*\z', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
+}
+
+function Test-ShortcutOwned([string]$Path,[string]$Helper,[string]$Config,[string]$Action) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-    try { $s=(New-Object -ComObject WScript.Shell).CreateShortcut($Path); return (([string]$s.Arguments).IndexOf($Helper,[StringComparison]::OrdinalIgnoreCase) -ge 0 -and ([string]$s.Arguments).IndexOf($Config,[StringComparison]::OrdinalIgnoreCase) -ge 0) } catch { return $false }
+    try {
+        $s=(New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+        $expected=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if ([string]$s.TargetPath -ine $expected) { return $false }
+        return (Test-LatticeValeShortcutArguments ([string]$s.Arguments) $Helper $Config $Action)
+    } catch { return $false }
 }
 function Test-AnyDesktopShortcutReferencesPath([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     $desktop=[Environment]::GetFolderPath('Desktop')
-    if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop -PathType Container)) { return $false }
+    if ([string]::IsNullOrWhiteSpace($desktop) -or -not (Test-Path -LiteralPath $desktop -PathType Container)) { return $true }
     try {
         $shell=New-Object -ComObject WScript.Shell
         $inspectionFailed=$false
-        foreach ($link in @(Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue)) {
+        foreach ($link in @(Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -File -Recurse -ErrorAction Stop)) {
             try {
                 $shortcut=$shell.CreateShortcut($link.FullName)
                 $blob=([string]$shortcut.TargetPath)+' '+([string]$shortcut.Arguments)
@@ -291,7 +308,8 @@ function Test-AnyDesktopShortcutReferencesPath([string]$Path) {
 function Remove-Shortcuts([object]$Paths) {
     foreach ($p in @($Paths.StartShortcut,$Paths.ShutdownShortcut)) {
         if (Test-Path -LiteralPath $p -PathType Leaf) {
-            if (Test-ShortcutOwned $p $Paths.ShortcutHelper $Paths.ShortcutConfig) { Remove-Item -LiteralPath $p -Force; Write-Info "Removed shortcut '$p'." }
+            $action = if ($p -ieq $Paths.StartShortcut) { 'Start' } else { 'Shutdown' }
+            if (Test-ShortcutOwned $p $Paths.ShortcutHelper $Paths.ShortcutConfig $action) { Remove-Item -LiteralPath $p -Force; Write-Info "Removed shortcut '$p'." }
             else { Write-Warning "Shortcut '$p' is not provably LatticeVale-owned; it was left untouched." }
         }
     }

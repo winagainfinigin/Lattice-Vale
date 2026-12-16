@@ -218,3 +218,53 @@ with patch('builtins.open',return_value=io.BytesIO(%r)), patch.object(http.clien
 slow = subprocess.run([sys.executable,'-B','-c',slow_script],capture_output=True,text=True,timeout=5)
 assert slow.returncode==3 and json.loads(slow.stdout)['status']=='TIMEOUT_UNVERIFIED', (slow.returncode,slow.stdout,slow.stderr)
 print('14.7.3 child wall-clock deadline fixture PASS')
+
+
+# The real shared measurement must exclude an in-tree mount even when st_dev
+# is unchanged (bind mount). Mock only the mount inventory, not GNU du.
+import os, runpy
+from unittest.mock import patch
+storage_module = runpy.run_path(str(AUDIT))
+measure = storage_module['measure_allocated_storage']
+mounts = storage_module['storage_mounts']
+with tempfile.TemporaryDirectory() as td:
+    root=Path(td).resolve()
+    mount=root/'data'/'external [*] mount'
+    mount.mkdir(parents=True)
+    (root/'data'/'local').write_bytes(b'x'*4096)
+    (mount/'large').write_bytes(b'x'*(2*1024*1024))
+    encoded=str(mount).replace(' ',r'\040')
+    inventory=f'1 0 8:1 / / rw - ext4 /dev/test rw\n2 1 8:1 / {encoded} rw - ext4 /dev/test rw\n'
+    assert mounts(root, inventory)==(str(mount),)
+    baseline=measure(root)
+    assert baseline['exit']==0 and baseline['rows']['.']>=2*1024*1024
+    with patch.dict(measure.__globals__, {'storage_mounts':lambda *_:(str(mount),)}):
+        scoped=measure(root)
+        assert scoped['exit']==0 and scoped['excludedMounts']==1
+        assert baseline['rows']['.']-scoped['rows']['.']>=2*1024*1024
+        per_path=measure(root,('data','backups'),8)
+        assert per_path['exit']==0 and per_path['absentPaths']==1 and 'backups' not in per_path['rows']
+    with patch.dict(measure.__globals__, {'storage_mounts':__import__('unittest.mock',fromlist=['Mock']).Mock(side_effect=[(),(str(mount),)])}):
+        raced=measure(root)
+        assert raced['exit']==125 and not raced['rows']
+    with patch('subprocess.run',return_value=subprocess.CompletedProcess([],1,'4\t'+str(root)+'\0','Permission denied')):
+        partial=measure(root)
+        assert partial['exit']==1 and partial['reason']=='permission denied' and partial['rows']['.']==4096
+    with patch('subprocess.run',side_effect=subprocess.TimeoutExpired(['du'],1)):
+        timed=measure(root)
+        assert timed['exit']==124 and not timed['rows']
+    # Refuse arbitrary paths and wrong owners before measuring as root.
+    assert measure(root,('../',))['exit']!=0
+    snapshot=storage_module['authorized_storage_snapshot']
+    stack=root/'hermes-stack';stack.mkdir();(stack/'install-options.json').write_text('{}')
+    uid=os.getuid() if 1000<=os.getuid()<=65534 else 1001
+    if os.geteuid()==0:
+        os.chown(stack,uid,-1);os.chown(stack/'install-options.json',uid,-1)
+    if stack.stat().st_uid==uid:
+        with patch('os.geteuid',return_value=0):
+            assert snapshot(str(stack),uid)['exit']==0
+            assert snapshot(str(stack),uid+1)['exit']!=0
+            assert snapshot(str(root),uid)['exit']!=0
+            (stack/'install-options.json').unlink();(stack/'install-options.json').symlink_to(root/'data'/'local')
+            assert snapshot(str(stack),uid)['exit']!=0
+print('14.7.3 mount exclusions, partial measurements, deadlines, ownership and root-snapshot scope: PASS')

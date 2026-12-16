@@ -613,6 +613,24 @@ def verify_existing_activation(home, profile):
             "restart_generation": restart[1] if isinstance(restart, tuple) else None}
 
 
+class DependencyWriteDeferred(Exception):
+    pass
+
+
+def dependency_write_readiness():
+    """Advisory upstream lock gate; never hold a lock across a PM transaction.
+
+    Upstream owns transaction serialization. A successful observation is not a
+    reservation, and a later competing writer must still be handled upstream.
+    """
+    try:
+        from hermes_cli.runtime_state import runtime_lock
+        with runtime_lock(Path("/opt/hermes"), timeout=1.0) as held:
+            return "ready" if held is True else "busy"
+    except Exception:
+        return "unverified"
+
+
 def main():
     profile, mode = sys.argv[1:3]
     home = Path(os.environ["HERMES_HOME"])
@@ -620,15 +638,25 @@ def main():
     try:
         # The Docker PATH points bare Python at the baked environment. Use the
         # same PM selection step as Hermes startup before importing plugin code.
+        if mode in {"apply", "review"}:
+            readiness = dependency_write_readiness()
+            if readiness != "ready":
+                raise DependencyWriteDeferred(readiness)
         if mode != "check":
             from pm.environments import activate_dependencies
             activate_dependencies(Path("/opt/hermes"))
+        if mode in {"apply", "review"}:
+            readiness = dependency_write_readiness()
+            if readiness != "ready":
+                raise DependencyWriteDeferred(readiness)
         if review:
             result = maintain(home, profile, True, review=True)
         else:
             with contextlib.redirect_stdout(sys.stderr):
                 result = (verify_existing_activation(home, profile) if mode == "activate" else
                           maintain(home, profile, mode == "apply"))
+    except DependencyWriteDeferred as exc:
+        result = {"status": "deferred", "reason": "upstream dependency lock " + str(exc) + "; catalog mutation deferred", "changed": False, "no_change": True}
     except Deferred as exc:
         result = {"status": "deferred", "reason": str(exc), "changed": False}
     except Exception:

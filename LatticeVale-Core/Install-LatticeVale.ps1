@@ -2315,12 +2315,27 @@ function Get-LatticeValeShortcutPaths([string]$Name, [string]$User, [string]$Sta
     $helper = Join-Path $dir ("LatticeVale-Shortcut-$safeName-$safeUser-$suffix.ps1")
     return [pscustomobject]@{
         Directory = $dir
+        DistroName = $Name
+        LinuxUser = $User
+        StackLinuxPath = $StackLinuxPath
         Helper = $helper
         Config = $config
         Log = $log
         StartShortcut = (Join-Path $desktop "Start LatticeVale - $safeName ($safeUser).lnk")
         ShutdownShortcut = (Join-Path $desktop "Shut Down LatticeVale - $safeName ($safeUser).lnk")
     }
+}
+
+function Test-LatticeValeShortcutArguments([string]$Arguments, [string]$Helper, [string]$Config, [string]$Action) {
+    if ($Action -notin @('Start','Shutdown') -or -not $Helper -or -not $Config) { return $false }
+    if ($Helper.Contains('"') -or $Config.Contains('"')) { return $false }
+    $parts = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$Helper,'-ConfigPath',$Config,'-Action',$Action)
+    $patterns = foreach ($part in $parts) {
+        $literal = [regex]::Escape([string]$part)
+        if ([string]$part -match '\s') { '"' + $literal + '"' }
+        else { '(?:' + $literal + '|"' + $literal + '")' }
+    }
+    return [regex]::IsMatch($Arguments, '\A[ \t]*' + ($patterns -join '[ \t]+') + '[ \t]*\z', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
 }
 
 function Test-LatticeValeShortcutOwned([string]$ShortcutPath, [object]$Paths) {
@@ -2332,12 +2347,26 @@ function Test-LatticeValeShortcutOwned([string]$ShortcutPath, [object]$Paths) {
         $arguments = [string]$shortcut.Arguments
         $expectedPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         if (-not $target.Equals($expectedPowerShell, [StringComparison]::OrdinalIgnoreCase)) { return $false }
-        if ($arguments.IndexOf([string]$Paths.Helper, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
-        if ($arguments.IndexOf([string]$Paths.Config, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
-        return $true
+        $action = if ($ShortcutPath -ieq $Paths.StartShortcut) { 'Start' } elseif ($ShortcutPath -ieq $Paths.ShutdownShortcut) { 'Shutdown' } else { return $false }
+        return (Test-LatticeValeShortcutArguments $arguments ([string]$Paths.Helper) ([string]$Paths.Config) $action)
     } catch {
         return $false
     }
+}
+
+function Test-LatticeValeDesktopShortcutReference([string]$Path) {
+    if (-not $Path) { return $true }
+    try {
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        if (-not $desktop -or -not (Test-Path -LiteralPath $desktop -PathType Container)) { return $true }
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($link in @(Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -File -Recurse -ErrorAction Stop)) {
+            $shortcut = $shell.CreateShortcut($link.FullName)
+            $reference = ([string]$shortcut.TargetPath) + ' ' + ([string]$shortcut.Arguments)
+            if ($reference.IndexOf($Path,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        }
+        return $false
+    } catch { return $true }
 }
 
 function Remove-LegacyV14DesktopShortcuts([string]$Name, [string]$User, [string]$StackLinuxPath) {
@@ -2350,9 +2379,10 @@ function Remove-LegacyV14DesktopShortcuts([string]$Name, [string]$User, [string]
     # Delete old helper/config/log only if no legacy shortcut still references them.
     $stillReferenced = $false
     foreach ($shortcutPath in @($paths.StartShortcut, $paths.ShutdownShortcut)) {
-        if ((Test-Path -LiteralPath $shortcutPath -PathType Leaf) -and (Test-LatticeValeShortcutOwned $shortcutPath $paths)) { $stillReferenced = $true }
+        if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) { $stillReferenced = $true }
     }
-    if (-not $stillReferenced) {
+    $supportExists = (Test-Path -LiteralPath $paths.Helper -PathType Leaf) -or (Test-Path -LiteralPath $paths.Config -PathType Leaf) -or (Test-Path -LiteralPath $paths.Log -PathType Leaf)
+    if ($supportExists -and -not $stillReferenced -and -not (Test-LatticeValeDesktopShortcutReference $paths.Helper) -and -not (Test-LatticeValeDesktopShortcutReference $paths.Config)) {
         foreach ($ownedPath in @($paths.Config, $paths.Helper, $paths.Log)) {
             if (Test-Path -LiteralPath $ownedPath -PathType Leaf) { Remove-Item -LiteralPath $ownedPath -Force -ErrorAction SilentlyContinue }
         }
@@ -2383,7 +2413,7 @@ function New-LatticeValeDesktopShortcut(
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($ShortcutPath)
     if ((Test-Path -LiteralPath $ShortcutPath -PathType Leaf) -and
-        $shortcut.TargetPath -ieq $powershellExe -and $shortcut.Arguments -ceq $argumentLine -and
+        $shortcut.TargetPath -ieq $powershellExe -and (Test-LatticeValeShortcutArguments ([string]$shortcut.Arguments) ([string]$Paths.Helper) ([string]$Paths.Config) $Action) -and
         $shortcut.WorkingDirectory -ieq [string]$Paths.Directory -and $shortcut.Description -ceq $Description) {
         return $true
     }
@@ -2472,13 +2502,16 @@ function Remove-LatticeValeDesktopShortcuts([string]$Name, [string]$User, [strin
             Write-Warning "Shortcut '$shortcutPath' is not provably LatticeVale-owned and was left untouched."
         }
     }
-    foreach ($ownedPath in @($paths.Config, $paths.Helper, $paths.Log)) {
-        if (Test-Path -LiteralPath $ownedPath -PathType Leaf) {
-            Remove-Item -LiteralPath $ownedPath -Force -ErrorAction SilentlyContinue
+    if ((Test-LatticeValeDesktopShortcutReference $paths.Helper) -or (Test-LatticeValeDesktopShortcutReference $paths.Config)) { $blocked = $true }
+    if (-not $blocked) {
+        foreach ($ownedPath in @($paths.Config, $paths.Helper, $paths.Log)) {
+            if (Test-Path -LiteralPath $ownedPath -PathType Leaf) {
+                Remove-Item -LiteralPath $ownedPath -Force -ErrorAction SilentlyContinue
+            }
         }
     }
     if ($blocked) {
-        return [pscustomobject]@{ Status='PARTIAL'; Detail='LatticeVale shortcut cleanup was requested, but at least one same-name unowned shortcut was preserved.'; Paths=$paths }
+        return [pscustomobject]@{ Status='PARTIAL'; Detail='LatticeVale shortcut cleanup was requested, but a conflicting or remaining shortcut reference could not be safely removed.'; Paths=$paths }
     }
     return [pscustomobject]@{ Status='DISABLED'; Detail='Desktop Start/Shutdown shortcuts are not selected.'; Paths=$paths }
 }
@@ -2502,6 +2535,17 @@ function Test-LatticeValeShortcutRuntimeContract([object]$Paths) {
             return [pscustomobject]$result
         }
 
+        if ([string]$config.distroName -cne [string]$Paths.DistroName -or [string]$config.linuxUser -cne [string]$Paths.LinuxUser -or
+            [string]$config.stackLinuxPath -cne [string]$Paths.StackLinuxPath -or [string]$config.logPath -ine [string]$Paths.Log) {
+            $result.Detail = 'shortcut configuration identity differs from the selected stack'
+            return [pscustomobject]$result
+        }
+        $helperSource = Join-Path $PSScriptRoot 'windows\LatticeVale-Shortcut.ps1'
+        if (-not (Test-Path -LiteralPath $helperSource -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $helperSource -Algorithm SHA256 -ErrorAction Stop).Hash -ne (Get-FileHash -LiteralPath $Paths.Helper -Algorithm SHA256 -ErrorAction Stop).Hash) {
+            $result.Detail = 'shortcut helper does not match the verified bundle'
+            return [pscustomobject]$result
+        }
         $raw = [IO.File]::ReadAllText($Paths.Helper)
         if ($raw -match '(?im)^\s*&\s*\$wslExe\s+--terminate\s+\$distro\s*$') {
             $result.Detail = 'shortcut helper still contains targeted wsl --terminate'
@@ -2540,8 +2584,8 @@ function Get-LatticeValeDesktopShortcutState([string]$Name, [string]$User, [stri
             return [pscustomobject]@{ Status='CONFIGURED'; Detail="Desktop Start/Shutdown shortcuts are configured for $Name / $User; $($runtime.Detail)."; Paths=$paths }
         }
         $failedPredicates = @()
-        if (-not $startOwned) { $failedPredicates += 'Start shortcut missing or ownership target/arguments differ' }
-        if (-not $shutdownOwned) { $failedPredicates += 'Shutdown shortcut missing or ownership target/arguments differ' }
+        if (-not $startOwned) { $failedPredicates += $(if (Test-Path -LiteralPath $paths.StartShortcut -PathType Leaf) { 'Start shortcut ownership/argument contract unverified' } else { 'Start shortcut missing' }) }
+        if (-not $shutdownOwned) { $failedPredicates += $(if (Test-Path -LiteralPath $paths.ShutdownShortcut -PathType Leaf) { 'Shutdown shortcut ownership/argument contract unverified' } else { 'Shutdown shortcut missing' }) }
         if (-not $configPresent) { $failedPredicates += 'configuration file missing' }
         if (-not $helperPresent) { $failedPredicates += 'helper file missing' }
         if (-not $runtime.Valid) { $failedPredicates += $runtime.Detail }
@@ -7502,6 +7546,31 @@ function Invoke-TailscaleHttpsProbeViaIpv4(
     return [pscustomobject]$result
 }
 
+function Test-LatticeValeMatrixIdentityDiscovery([string]$IdentityDomain, [string]$DnsName, [string]$BaseUrl) {
+    # The Matrix client starts at the identity domain, not the current Serve
+    # hostname or custom HTTPS port. Only probe a DNS hostname in this tailnet.
+    # External domains, ports, IP literals, and .local remain unverified.
+    $hostPattern = '\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net\z'
+    if ($IdentityDomain -notmatch $hostPattern -or $DnsName -notmatch $hostPattern) { return $false }
+    $suffix = $DnsName.Substring($DnsName.IndexOf('.'))
+    if (-not $IdentityDomain.EndsWith($suffix,[StringComparison]::OrdinalIgnoreCase)) { return $false }
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if (-not $curl) { return $false }
+    try {
+        $url = 'https://' + $IdentityDomain + '/.well-known/matrix/client'
+        $marker = '__LATTICEVALE_MXID_STATUS__:'
+        $probe = Invoke-NativeProcessCapture $curl.Source @('--disable','--silent','--show-error','--noproxy','*','--proto','=https','--connect-timeout','3','--max-time','8','--max-filesize','65536','--write-out',("`n$marker%{http_code}"),$url) 12
+        if (-not $probe.Success) { return $false }
+        $stdout = [string]$probe.StdOut
+        if ($stdout.Length -gt 65600) { return $false }
+        $status = [regex]::Match($stdout,[regex]::Escape($marker) + '200\s*\z')
+        if (-not $status.Success) { return $false }
+        $json = $stdout.Substring(0,$status.Index) | ConvertFrom-Json -ErrorAction Stop
+        $actual = $json.'m.homeserver'.base_url
+        return ($actual -is [string] -and $actual.TrimEnd('/') -ceq $BaseUrl.TrimEnd('/'))
+    } catch { return $false }
+}
+
 function Test-MatrixTailscaleClientPathViaIpv4(
     [string]$BaseUrl,
     [string]$DnsName,
@@ -7542,8 +7611,12 @@ function Test-MatrixTailscaleClientPathViaIpv4(
     # Matrix clients discover the homeserver from the MXID domain. A legacy .local
     # identity cannot resolve through another tailnet device even when its client URL
     # is reachable, so report that separately from the Client-Server API.
-    if ($MatrixServerName -and $MatrixServerName -notmatch '(?i)\.local$' -and $MatrixServerName -ieq $DnsName) {
-        $result.MxidAutodiscovery = $result.Discovery
+    if ($result.ClientApi -and $result.Discovery) {
+        if ($MatrixServerName -ieq $DnsName -and $HttpsPort -eq 443) {
+            $result.MxidAutodiscovery = $true
+        } else {
+            $result.MxidAutodiscovery = Test-LatticeValeMatrixIdentityDiscovery $MatrixServerName $DnsName $BaseUrl
+        }
     }
     $result.Pass = ($result.Versions -and $result.Discovery -and $result.Login)
     $result.Detail = "Matrix remote checks via Tailscale IPv4: transport=$($result.Transport); clientApi=$($result.ClientApi); mxidAutodiscovery=$($result.MxidAutodiscovery); versions=$($result.Versions); clientDiscovery=$($result.Discovery); login=$($result.Login)."
@@ -9966,6 +10039,7 @@ $tailscaleRemoteValidation = [pscustomobject]@{ Status='NOT_RUN'; Category='NOT_
 $tailscaleDnsValidation = [pscustomobject]@{ Status='UNKNOWN'; SystemResolution=$false; MagicDnsResolution=$false; Detail='DNS validation not run.' }
 $tsStatus = $null
 $tailscalePrerequisiteFailure = ''
+$matrixPath = $null
 $tailscaleFailureCategory = 'NONE'
 
 if ($tailscale) {
@@ -10519,8 +10593,7 @@ if ($matrix) {
     Write-Host "Matrix ID domain:       $matrixIdentityDomain"
     Write-Host "Element homeserver URL: $matrixClientHomeserverUrl"
     if ($tailscaleMatrix -and $matrixClientHomeserverUrl -match '^https://') {
-        $clientHost = ([uri]$matrixClientHomeserverUrl).Host
-        if ($matrixIdentityDomain -ine $clientHost -or $matrixIdentityDomain.EndsWith('.local',[StringComparison]::OrdinalIgnoreCase)) {
+        if (-not ($matrixPath -and $matrixPath.Pass -and $matrixPath.MxidAutodiscovery)) {
             Write-Warning 'MANUAL_HOMESERVER_REQUIRED: Existing Matrix IDs retain their original identity domain. Discovery through that domain is unverified; enter the HTTPS homeserver URL shown above in Element.'
         }
     }
