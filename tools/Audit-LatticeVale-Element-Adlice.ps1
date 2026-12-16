@@ -90,7 +90,7 @@ if ($RelayOnly) {
             $events = @(Get-WinEvent -FilterHashtable @{ LogName=$log; StartTime=$since } -MaxEvents 300 -ErrorAction Stop)
             $matched = @($events | Where-Object { $_.ToXml() -match 'LatticeVale-(WslNativeRelay\.ps1|WindowsNativeServiceRelay\.ps1|HiddenWslRelay-[^<\s]+\.vbs)' })
             Write-Host ("`n{0}: inspected={1}; matching relay-name references={2}" -f $log,$events.Count,$matched.Count)
-            foreach ($event in $matched) { Write-Host ("EventID={0}; RecordID={1}; Time={2}" -f $event.Id,$event.RecordId,$event.TimeCreated) }
+            foreach ($relayEvent in $matched) { Write-Host ("EventID={0}; RecordID={1}; Time={2}" -f $relayEvent.Id,$relayEvent.RecordId,$relayEvent.TimeCreated) }
         } catch {
             Write-Warning ("{0}: no matching time-window records or log unavailable; not evidence of absence." -f $log)
         }
