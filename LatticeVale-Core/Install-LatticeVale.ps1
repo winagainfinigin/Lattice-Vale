@@ -9882,7 +9882,32 @@ try {
     $forceManagedUpdateArg = if ($forceManagedUpdate) { 'true' } else { 'false' }
     $skipUbuntuAptRefreshArg = if ($skipUbuntuAptRefresh) { 'true' } else { 'false' }
     $refreshPrerequisitesOnlyArg = if ($refreshPrerequisitesOnly) { 'true' } else { 'false' }
-    Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg, $scopedSearchImages) 14400 30 20 4
+    $linuxInstallStarted = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    try {
+        Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg, $scopedSearchImages) 14400 30 20 4
+    } catch {
+        # Preserve the interactive WSL PTY. Read only fresh, bounded failure
+        # metadata from the selected user's stack, not the complete transcript.
+        try {
+            $failureProbe = @'
+import datetime,json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+if p.is_symlink() or not p.is_file() or p.stat().st_size>1048576: raise SystemExit(2)
+d=json.loads(p.read_text(encoding='utf-8'))
+started=datetime.datetime.fromisoformat(d.get('lastStartedAt','')).timestamp()
+if d.get('status')!='failed' or started<float(sys.argv[2])-2: raise SystemExit(2)
+for key in ('lastErrorStage','lastError'):
+    value=d.get(key)
+    if isinstance(value,str): print(key+': '+value[:500].replace('\n',' ').replace('\r',' '))
+'@
+            $linuxFailure = Invoke-WslDirectCapture $DistroName $linuxUser 'python3' @('-I','-B','-c',$failureProbe,"$stackLinuxPath/.installer-state.json",[string]$linuxInstallStarted) 15
+            if ($linuxFailure.Success -and $linuxFailure.Text) {
+                Write-InstallerPhaseLog ('Linux failure state: ' + (Get-SafeDiagnosticExcerpt $linuxFailure.Text 650))
+            } else { Write-InstallerPhaseLog 'Fresh Linux failure state unavailable; consult WSL installer-events.jsonl.' }
+        } catch { Write-InstallerPhaseLog 'Linux failure-state collection failed; original installer error retained.' }
+        throw
+    }
 } finally {
     [void](Invoke-WslDirectCapture $DistroName 'root' 'rm' @('-rf', $stageLinux))
 }

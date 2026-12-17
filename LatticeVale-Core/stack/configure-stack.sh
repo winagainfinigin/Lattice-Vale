@@ -3260,6 +3260,7 @@ PY_OPTIONS_HASH
 )"
 CURRENT_STAGE="startup"
 CURRENT_OPERATION="startup"
+CURRENT_FAILURE_DETAIL=""
 LV_INSTALLER_STATE_ACTIVE=false
 OPERATION_STARTED=$SECONDS
 
@@ -3458,6 +3459,7 @@ on_error() {
   local rc="$1" line="$2" fn="$3"
   trap - ERR
   local detail="operation=${CURRENT_OPERATION:-unknown}; function=$fn; configure-stack.sh:$line; exit=$rc; elapsed=$((SECONDS-${OPERATION_STARTED:-SECONDS}))s"
+  if [[ -n "${CURRENT_FAILURE_DETAIL:-}" ]]; then detail+="; cause=${CURRENT_FAILURE_DETAIL:0:350}"; fi
   if [[ "${LV_INSTALLER_STATE_ACTIVE:-false}" == true ]]; then state_mark "$CURRENT_STAGE" broken "$detail" || true; fi
   echo "Configuration failed during stage '$CURRENT_STAGE': $detail. Rerun the installer and choose Resume / repair." >&2
   exit "$rc"
@@ -7657,10 +7659,17 @@ if hermes_api_health_ok; then api_before_resource=verified; fi
 # installer-owned Docker hard limits in place, without restarting healthy
 # Hermes/Matrix services or disregarding a verified burst-controller lease.
 if [[ "$(opt_bool containerResourceLimits)" == true ]]; then
-  python3 resource-burst-controller.py --reconcile-static --stack "$PWD" || {
+  local resource_output
+  if resource_output="$(python3 resource-burst-controller.py --reconcile-static --stack "$PWD" 2>&1)"; then
+    [[ -z "$resource_output" ]] || printf '%s\n' "$resource_output"
+  else
+    printf '%s\n' "$resource_output" >&2
+    # Keep the resource controller's bounded final diagnostic in resumable state.
+    # Never capture the interactive installer transcript or provider credentials.
+    CURRENT_FAILURE_DETAIL="$(printf '%s\n' "$resource_output" | grep -E '^(Resource-policy transition not adopted:|Static Docker resource reconciliation failed:)' | tail -n 2 | tr '\r\n' '  ' | cut -c 1-350)" || true
     echo 'Effective Compose CPU/RAM limits could not be safely reconciled; live state was preserved or rollback attempted.' >&2
     return 1
-  }
+  fi
 fi
 verify_live_resource_policy_limits || {
   echo 'Reconcile completed but the live Docker CPU/RAM ceilings still do not match policy v13.' >&2

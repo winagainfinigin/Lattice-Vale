@@ -146,6 +146,20 @@ status; do not manually resume borrowing over an unresolved journal or force
 Ollama below charged memory. CPU pressure and small service headroom warrant
 workload measurements, not automatic quota changes.
 
+If the new policy and a canonical container replacement coincide, a
+verified combined recovery can reclaim excess CPU/RAM without resetting
+compatible live leases. `pending-combined-generation-recovery` means the
+controller must finish its journaled decreases before borrowing can resume.
+Do not delete the journal or manually increase limits. A further replacement
+or policy change during an unfinished recovery remains an explicit blocker.
+The resource controller now emits the rejected validation predicate; on
+resource-reconciliation failure the installer records a bounded cause in
+`.installer-state.json` and `logs/installer-events.jsonl`. The Windows
+`%LOCALAPPDATA%\LatticeVale\logs\installer-phases-*.log` captures fresh,
+redacted failure-stage metadata from the selected Linux user after a failed
+bootstrap, without redirecting interactive setup. A missing fresh state
+record is reported as unavailable rather than reusing a previous error.
+
 ### Bounded resource-burst diagnostics
 
 A live Docker limit differing from Compose is valid only when

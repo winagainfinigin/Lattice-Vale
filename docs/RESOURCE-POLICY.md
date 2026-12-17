@@ -114,8 +114,9 @@ record is not automatically invalid live state. Under the controller's
 exclusive lock, the transition verifies the selected service roster, owned
 Docker identities, exact live CPU/RAM/combined swap values, canonical effective
 Compose, allowed overrides, and the **new** aggregate budgets and per-service
-floors/ceilings. Only a compatible unchanged vector is adopted by one atomic
-metadata replacement; no Docker updates occur. Idle and pressure history is
+floors/ceilings. A compatible unchanged vector or authenticated canonical replacement vector
+within the new envelopes is adopted by one atomic metadata replacement;
+no Docker updates occur in that case. Idle and pressure history is
 reset so historical evidence cannot authorize new transfers. A previous
 DirectML-idle loan is not carried into a new generation. Old pending or
 replacement-recovery journals are never relabeled or discarded.
@@ -128,6 +129,22 @@ requires guarded reconciliation; an unsafe or unmeasured reduction is deferred
 and repair reports failure rather than certifying a bad state. The existing
 64-MiB margin remains mandatory, including rollback reductions. No model
 unload, forced restart, budget enlargement or relaxation is introduced.
+
+A follow-up failure combined the stale generation with restored canonical
+Hermes CPU quota: 600m became 850m while Ollama retained 1,950m. The observed
+aggregate was 3,850m against a 3,600m envelope. Recovery now authenticates
+unchanged leases by exact ID/CPU/RAM/swap evidence and replaced containers by
+new owned identity and canonical limits. Existing replacement-budget planners
+recover only excess explained by restored capacity, prefer the recreated donor,
+and preserve compatible memory. The test reproduces a 250m CPU reduction
+without touching Ollama's 6,102-MiB memory ceiling. Before mutation the
+controller persists the old observation, replacement evidence and bounded
+target under its exclusive lock. Interrupted decreases resume only against
+exact old/target values, with fresh cgroup headroom for every RAM decrease;
+no rollback into the over-budget vector is attempted. A later replacement,
+new fingerprint, independent drift, resource override or unsafe reduction
+leaves the journal pending and fails safely. No historical DirectML idle
+loan is inherited.
 
 The canonical service-memory plan allocates in 16-MiB increments (or stops
 at service caps). The difference between budget and assigned baseline is

@@ -437,6 +437,8 @@ def safe_state(root, expected, state, actual):
                 ('swap' in saved and saved['swap'] != actual[name].get('swap'))):
                 matching = False
                 break
+    if record.get('generationRecovery') is not None:
+        raise RuntimeError('combined policy generation recovery is pending; verify after reconciliation')
     if record.get('rebindBudgetRecovery') is not None and record.get('pending') is None:
         raise RuntimeError('replacement recovery marker without pending transaction')
     if record.get('pending') is not None and record.get('policyFingerprint') == state['POLICY_FINGERPRINT']:
@@ -970,6 +972,8 @@ def recover_pending_transaction(root, expected, state, actual, record):
     Replaced containers are admitted only at their canonical limits. Preserve
     the original journal until a complete, verified rollback is possible.
     """
+    if record.get('generationRecovery') is not None:
+        raise RuntimeError('combined generation recovery requires its dedicated forward recovery path')
     old, pending = record.get('services'), record.get('pending')
     if (record.get('policyFingerprint') != state['POLICY_FINGERPRINT'] or
         not isinstance(old, dict) or not isinstance(pending, dict) or
@@ -1611,6 +1615,14 @@ def run_once(root, restore=False, *, prepare_repair=False):
         expected, state = load_expected(root, allow_override=restore)
         actual = inspect_containers(root, expected)
         record = read_json(root / 'data/latticevale/resource-burst-state.json', {})
+        if isinstance(record, dict) and record.get('generationRecovery') is not None:
+            _finish_generation_recovery(root, expected, state, record)
+            if not restore or prepare_repair:
+                return 0
+            # An explicit --restore retains its original canonical-reset
+            # semantics, but only after the pending decrease has converged.
+            actual = inspect_containers(root, expected)
+            record = read_json(root / 'data/latticevale/resource-burst-state.json', {})
         if (isinstance(record, dict) and record.get('policyFingerprint') == state['POLICY_FINGERPRINT'] and
             record.get('pending') is not None and record.get('rebindBudgetRecovery') is None):
             record = recover_pending_transaction(root, expected, state, actual, record)
@@ -1819,70 +1831,208 @@ def _static_update_limit(root, name, metric, value):
     run(['docker', 'update', option, argument, name], root, timeout=20)
 
 
-def adopt_compatible_policy_generation(root, expected, state, record):
-    """Revalidate an unchanged, completed live lease against a new policy.
+def _generation_rejection(reason):
+    print('Resource-policy transition not adopted: ' + reason, file=sys.stderr)
+    return False
 
-    Called only under the controller lock. A changed fingerprint is not itself
-    authorization to reduce live memory or to replay an old transaction. No
-    Docker writes occur here; incompatible vectors remain on the existing
-    guarded reconciliation path. Reset sampling/idle evidence at the boundary.
+
+def _generation_vectors(expected, state, saved, actual):
+    """Authenticate surviving leases and canonical replacement identities."""
+    if not isinstance(saved, dict) or set(saved) != set(expected) or set(actual) != set(expected):
+        raise RuntimeError('saved/live topology differs from canonical services')
+    old_ids = set()
+    live_ids = set()
+    replaced = []
+    budget, cpus = int(state['BUDGET_MIB']), int(state['CPUS'])
+    host = int(state.get('MEM_MIB', budget))
+    for name, cfg in expected.items():
+        old, live = saved[name], actual[name]
+        for row, ids in ((old, old_ids), (live, live_ids)):
+            if (not isinstance(row, dict) or not isinstance(row.get('id'), str) or
+                    not row['id'] or row['id'] in ids or
+                    any(type(row.get(m)) is not int for m in ('mem', 'cpu', 'swap')) or
+                    row['mem'] <= 0 or row['cpu'] <= 0 or row['swap'] < -1 or
+                    0 < row['swap'] < row['mem'] * MIB):
+                raise RuntimeError(f'{name}: invalid or duplicate identity/resource/swap evidence')
+            ids.add(row['id'])
+        if old['id'] == live['id']:
+            if any(old[m] != live[m] for m in ('mem', 'cpu', 'swap')):
+                raise RuntimeError(f'{name}: unchanged identity has unexplained resource/swap drift')
+        else:
+            if live['mem'] != cfg['mem'] or live['cpu'] != cfg['cpu']:
+                raise RuntimeError(f'{name}: replacement is not at canonical CPU/RAM limits')
+            replaced.append(name)
+        if (not cfg['floor'] <= live['mem'] <= memory_service_ceiling(name, cfg['mem'], host, budget) or
+                not 50 <= live['cpu'] <= cpu_service_ceiling(name, cfg['cpu'], cpus)):
+            raise RuntimeError(f'{name}: live allocation outside new per-service floor/ceiling')
+    if any(actual[k]['id'] in old_ids for k in replaced):
+        raise RuntimeError('replacement reuses a historical container identity')
+    return replaced
+
+
+def _generation_compose(root, expected, state):
+    if not override_eligible(root):
+        raise RuntimeError('resource-affecting or unverified Compose override')
+    desired = _static_compose_limits(root, expected)
+    if any(desired[k]['memory'] != expected[k]['mem'] * MIB or
+           desired[k]['cpu'] != expected[k]['cpu'] * 10**6 for k in expected):
+        raise RuntimeError('effective Compose differs from canonical CPU/RAM limits')
+    if load_expected(root) != (expected, state):
+        raise RuntimeError('canonical policy changed during policy generation transition')
+    return desired
+
+
+def _finish_generation_recovery(root, expected, state, record):
+    """Resume a decrease-only combined transition; never roll back into excess.
+
+    Persist the authenticated starting vector and exact bounded target before
+    changing Docker. A lost response or interruption is recoverable from the
+    exact old/target CPU and paired memory/swap values. A further replacement,
+    policy change or unrelated drift is not authorization to rewrite a journal.
     """
+    info = record.get('generationRecovery')
+    old, target = record.get('services'), record.get('pending')
+    if (record.get('policyFingerprint') != state['POLICY_FINGERPRINT'] or
+            not isinstance(info, dict) or not isinstance(old, dict) or
+            not isinstance(target, dict) or set(old) != set(expected) or set(target) != set(expected) or
+            record.get('rebindBudgetRecovery') is not None or
+            not isinstance(info.get('previousFingerprint'), str) or
+            not re.fullmatch(r'[0-9a-f]{64}', info['previousFingerprint']) or
+            info['previousFingerprint'] == state['POLICY_FINGERPRINT']):
+        raise RuntimeError('combined generation recovery journal has mismatched policy or topology')
+    path = root / 'data/latticevale/resource-burst-state.json'
+    desired = _generation_compose(root, expected, state)
+    historical = info.get('previousServices')
+    replacements = _generation_vectors(expected, state, historical, old)
+    if not replacements or info.get('replacements') != replacements:
+        raise RuntimeError('combined generation recovery lacks authenticated replacement evidence')
+    budget, envelope = int(state['BUDGET_MIB']), int(state['CPU_DOCKER_ENVELOPE_MILLI'])
+    # Re-derive the exact authorized plan from the journaled observation, not
+    # from later workload samples. Recheck live headroom before each reduction.
+    mem_plan = _replacement_budget_plan(expected, state, old, historical, replacements)
+    cpu_plan = _replacement_cpu_plan(expected, state, old, historical, replacements, envelope)
+    authorized = _transaction_target(old, {k: {
+        'mem': mem_plan[k]['mem'] if mem_plan else old[k]['mem'],
+        'cpu': cpu_plan[k] if cpu_plan else old[k]['cpu']} for k in expected})
+    if target != authorized or sum(v['mem'] for v in target.values()) > budget or sum(v['cpu'] for v in target.values()) > envelope:
+        raise RuntimeError('combined generation recovery target differs from verified bounded plan')
+    for k, cfg in expected.items():
+        prev, goal = old[k], target[k]
+        if (not cfg['floor'] <= goal['mem'] <= prev['mem'] or
+                not 50 <= goal['cpu'] <= prev['cpu'] or
+                (goal['cpu'] < prev['cpu'] and goal['cpu'] < cpu_donor_floor(k, cfg['cpu']))):
+            raise RuntimeError(f'{k}: combined recovery would violate service floor or increase allocation')
+
+    def observe():
+        if read_json(path, {}) != record or _generation_compose(root, expected, state) != desired:
+            raise RuntimeError('combined recovery journal or effective policy changed')
+        live = inspect_containers(root, expected)
+        for k in expected:
+            prev, goal, row = old[k], target[k], live[k]
+            if (row['id'] != prev['id'] or row['cpu'] not in (prev['cpu'], goal['cpu']) or
+                    (row['mem'], row['swap']) not in ((prev['mem'], prev['swap']), (goal['mem'], goal['swap']))):
+                raise RuntimeError(f'{k}: identity or resource drift during combined recovery; journal retained')
+        return live
+
+    live = observe()
+    for metric in ('cpu', 'mem'):
+        for k in sorted(expected):
+            # Re-read under the same controller lock before every Docker write.
+            fresh = observe()
+            if not _same_limits(fresh, live):
+                raise RuntimeError('concurrent Docker resource change during combined recovery')
+            row, goal = fresh[k], target[k]
+            if row[metric] == goal[metric]:
+                continue
+            if metric == 'mem':
+                charge = row.get('memory_current_mib')
+                if type(charge) is not int or charge < 0 or goal['mem'] < math.ceil(charge * 1.20) + 64:
+                    raise RuntimeError(f'{k}: combined recovery deferred; live cgroup headroom insufficient for target={goal["mem"]}MiB, charge={charge}MiB')
+                assert_safe_memory_reductions(fresh, {k: goal})
+                args = ['--memory', f"{goal['mem']}m"]
+                if goal['swap'] > 0:
+                    args.extend(['--memory-swap', f"{goal['swap']}b"])
+            else:
+                args = ['--cpus', f"{goal['cpu'] / 1000:.3f}"]
+            run(['docker', 'update', *args, row['id']], root, timeout=18)
+            anticipated = {name: dict(v) for name, v in fresh.items()}
+            anticipated[k][metric] = goal[metric]
+            if metric == 'mem':
+                anticipated[k]['swap'] = goal['swap']
+            live = observe()
+            if not _same_limits(live, anticipated):
+                raise RuntimeError(f'{k}: combined generation resource update not verified; journal retained')
+    final = observe()
+    if any(final[k][m] != target[k][m] for k in expected for m in ('mem', 'cpu', 'swap')):
+        raise RuntimeError('combined generation recovery has not converged')
+    now = time.time()
+    committed = {'policyFingerprint': state['POLICY_FINGERPRINT'],
+                 'services': {k: {**final[k], 'up': 0, 'idle': 0, 'cpuIdle': 0} for k in expected},
+                 'pending': None, 'lastUpdate': now, 'lastSample': 0,
+                 'policyTransition': {'previousFingerprint': info['previousFingerprint'], 'at': now,
+                                      'mode': 'verified-live-vector-preserved'}}
+    write_json(path, committed)
+    verify_snapshot(root)
+    print('Verified combined resource-policy generation transition and canonical replacement budget recovery: ' + ', '.join(replacements))
+    return True
+
+
+def adopt_compatible_policy_generation(root, expected, state, record):
+    """Adopt exact live leases, including authenticated canonical replacements."""
     if not isinstance(record, dict):
-        return False
+        return _generation_rejection('controller snapshot missing')
     old_fp, new_fp = record.get('policyFingerprint'), state['POLICY_FINGERPRINT']
     if old_fp == new_fp:
         return False
-    if record.get('pending') is not None or record.get('rebindBudgetRecovery') is not None:
+    if record.get('pending') is not None or record.get('rebindBudgetRecovery') is not None or record.get('generationRecovery') is not None:
         raise RuntimeError('pending controller transaction fingerprint mismatch; belongs to a different policy generation')
     saved = record.get('services')
     if (not isinstance(old_fp, str) or not re.fullmatch(r'[0-9a-f]{64}', old_fp) or
             not isinstance(new_fp, str) or not re.fullmatch(r'[0-9a-f]{64}', new_fp) or
             not isinstance(saved, dict) or set(saved) != set(expected)):
-        return False
-    if not override_eligible(root):
-        return False
-    desired = _static_compose_limits(root, expected)
-    if any(desired[k]['memory'] != expected[k]['mem'] * MIB or
-           desired[k]['cpu'] != expected[k]['cpu'] * 10**6 for k in expected):
-        return False
-    actual = inspect_containers(root, expected)
-    if set(actual) != set(expected) or len({v['id'] for v in actual.values()}) != len(expected):
-        return False
-    budget, cpus = int(state['BUDGET_MIB']), int(state['CPUS'])
-    host = int(state.get('MEM_MIB', budget))
-    envelope = int(state['CPU_DOCKER_ENVELOPE_MILLI'])
-    for name, baseline in expected.items():
-        old, live = saved[name], actual[name]
-        # A legacy journal without exact swap evidence cannot authorize adoption.
-        if (not isinstance(old, dict) or not isinstance(old.get('id'), str) or
-                not old['id'] or old['id'] != live['id'] or
-                any(type(old.get(m)) is not int or type(live.get(m)) is not int or
-                    old[m] != live[m] for m in ('mem', 'cpu', 'swap'))):
-            return False
-        if (not baseline['floor'] <= live['mem'] <= memory_service_ceiling(name, baseline['mem'], host, budget) or
-                not 50 <= live['cpu'] <= cpu_service_ceiling(name, baseline['cpu'], cpus) or
-                (live['swap'] < -1 or 0 < live['swap'] < live['mem'] * MIB)):
-            return False
-    # No historical DirectML-idle evidence carries across a generation boundary.
-    if (sum(v['mem'] for v in actual.values()) > budget or
-            sum(v['cpu'] for v in actual.values()) > envelope):
-        return False
+        return _generation_rejection('invalid prior fingerprint or saved service topology')
+    try:
+        desired = _generation_compose(root, expected, state)
+        actual = inspect_containers(root, expected)
+        replaced = _generation_vectors(expected, state, saved, actual)
+    except RuntimeError as exc:
+        return _generation_rejection(str(exc))
+    budget, envelope = int(state['BUDGET_MIB']), int(state['CPU_DOCKER_ENVELOPE_MILLI'])
+    excess = sum(v['mem'] for v in actual.values()) > budget or sum(v['cpu'] for v in actual.values()) > envelope
+    target = None
+    if excess:
+        if not replaced:
+            return _generation_rejection('live vector exceeds new CPU/RAM envelope without authenticated replacements')
+        # Existing planners admit only proven replacement-restored capacity;
+        # historical DirectML-idle loans never cross a policy generation.
+        mem_plan = _replacement_budget_plan(expected, state, actual, saved, replaced)
+        cpu_plan = _replacement_cpu_plan(expected, state, actual, saved, replaced, envelope)
+        target = _transaction_target(actual, {k: {
+            'mem': mem_plan[k]['mem'] if mem_plan else actual[k]['mem'],
+            'cpu': cpu_plan[k] if cpu_plan else actual[k]['cpu']} for k in expected})
     confirmed = inspect_containers(root, expected)
     if not _same_limits(confirmed, actual):
         raise RuntimeError('concurrent Docker identity/resource change during policy generation transition')
-    if _static_compose_limits(root, expected) != desired or load_expected(root) != (expected, state):
+    if _generation_compose(root, expected, state) != desired:
         raise RuntimeError('canonical policy or effective Compose changed during policy generation transition')
     path = root / 'data/latticevale/resource-burst-state.json'
     if read_json(path, {}) != record:
         raise RuntimeError('saved controller state changed during policy generation transition')
-    # A single atomic replacement; no pending transaction or Docker change is
-    # necessary when the already-live vector meets every new safety envelope.
     now = time.time()
     snapshot = {'policyFingerprint': new_fp,
-                'services': {k: {**confirmed[k], 'up': 0, 'idle': 0, 'cpuIdle': 0} for k in expected},
-                'pending': None, 'lastUpdate': now, 'lastSample': 0,
-                'policyTransition': {'previousFingerprint': old_fp, 'at': now,
-                                     'mode': 'verified-live-vector-preserved'}}
+                'services': {k: {**actual[k], 'up': 0, 'idle': 0, 'cpuIdle': 0} for k in expected},
+                'pending': target, 'lastUpdate': now, 'lastSample': 0}
+    if target is not None:
+        # Keep the exact observation used for planning, including cgroup charge.
+        # It is authorization evidence, not a substitute for fresh telemetry.
+        snapshot['generationRecovery'] = {'previousFingerprint': old_fp,
+                                          'previousServices': saved, 'replacements': replaced}
+        assert_safe_memory_reductions(confirmed, target)
+        write_json(path, snapshot)
+        return _finish_generation_recovery(root, expected, state, snapshot)
+    snapshot['services'] = {k: {**confirmed[k], 'up': 0, 'idle': 0, 'cpuIdle': 0} for k in expected}
+    snapshot['policyTransition'] = {'previousFingerprint': old_fp, 'at': now,
+                                    'mode': 'verified-live-vector-preserved'}
     write_json(path, snapshot)
     verify_snapshot(root)
     print('Verified resource-policy generation transition; preserved all live CPU/RAM/swap allocations without Docker updates')
@@ -1914,6 +2064,9 @@ def reconcile_static_limits(root):
         # load_expected without allow_override enforces the user-override gate.
         # Do not mask a rejected/unsafe replacement as a successful repair.
         saved = read_json(root / 'data/latticevale/resource-burst-state.json', {})
+        if isinstance(saved, dict) and saved.get('generationRecovery') is not None:
+            _finish_generation_recovery(root, managed, state, saved)
+            return 0
         if adopt_compatible_policy_generation(root, managed, state, saved):
             return 0
         rebind_candidate = (isinstance(saved, dict) and
@@ -2054,9 +2207,11 @@ def explain_resources(root, as_json=False):
         fp = raw.get('policyFingerprint')
         fingerprint_valid = isinstance(fp, str) and bool(re.fullmatch(r'[0-9a-f]{64}', fp))
         transition = fingerprint_valid and fp != state['POLICY_FINGERPRINT']
+        combined = raw.get('generationRecovery') is not None
         pending = raw.get('pending') is not None or raw.get('rebindBudgetRecovery') is not None
         view = {'status': 'unverified-live-limits', 'source': 'read-only',
-                'reason': ('pending-controller-transaction' if pending else
+                'reason': ('pending-combined-generation-recovery' if combined else
+                           'pending-controller-transaction' if pending else
                            'policy-generation-mismatch' if transition else 'unverified-live-vector'),
                 'canonicalPolicyFingerprint': state['POLICY_FINGERPRINT'],
                 'savedPolicyFingerprint': fp if fingerprint_valid else None,

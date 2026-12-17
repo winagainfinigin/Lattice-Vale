@@ -2210,7 +2210,20 @@ def generation_transition_fixture(case='exact', entry='static'):
     assert sum(v['mem'] for v in expected.values()) == 11216
     assert sum(v['cpu'] for v in live.values()) == 3600
     assert live['ollama']['memory_current_mib'] > expected['ollama']['mem']
-    if case == 'identity': live['ollama']['id']='replacement'
+    if case.startswith('combined'):
+        live['hermes']['id']='recreated-hermes'
+        live['hermes']['cpu']=850
+        assert sum(v['cpu'] for v in live.values()) == 3850
+        if case in ('combined-memory','combined-memory-interrupt','combined-headroom'):
+            live['qmd']['id']='recreated-qmd'
+            live['qmd']['mem']=1072
+            live['qmd']['cpu']=150
+            live['qmd']['swap']=2144*module.MIB
+        if case=='combined-foreign':
+            live['ollama']['cpu']+=50  # unchanged ID with unproven drift
+        if case=='combined-over-cap':
+            state['CPU_DOCKER_ENVELOPE_MILLI']='3500'  # prior saved lease no longer fits
+    elif case == 'identity': live['ollama']['id']='replacement'
     elif case == 'swap': live['ollama']['swap']+=module.MIB
     elif case == 'drift': live['ollama']['mem']+=1
     elif case == 'legacy': old['services']['ollama'].pop('swap')
@@ -2235,13 +2248,99 @@ def generation_transition_fixture(case='exact', entry='static'):
             result=deepcopy(live)
             if case=='race' and calls[0]>=2: result['ollama']['id']='racing-container'
             return result
+        writes=[]
+        def fake_run(args, *_args, **_kwargs):
+            assert args[:2]==['docker','update'],args
+            key=next(k for k,v in live.items() if v['id']==args[-1])
+            journal=module.read_json(path)
+            assert journal['generationRecovery']['previousFingerprint']==old['policyFingerprint']
+            assert journal['pending'] is not None
+            if args[2]=='--cpus':
+                live[key]['cpu']=round(float(args[3])*1000)
+            else:
+                assert args[2]=='--memory'
+                live[key]['mem']=int(args[3][:-1])
+                if '--memory-swap' in args:
+                    live[key]['swap']=int(args[args.index('--memory-swap')+1][:-1])
+            writes.append((key,args[2]))
+            if case in ('combined-interrupt','combined-memory-interrupt','combined-headroom','combined-further-replacement','combined-new-policy','combined-tamper') and len(writes)==1:
+                raise module.subprocess.TimeoutExpired('docker update',18)
+            return ''
         with (patch.object(module,'load_expected',return_value=(expected,state)),
               patch.object(module,'inspect_containers',side_effect=inspect),
               patch.object(module,'_static_compose_limits',return_value=desired),
               patch.object(module,'override_eligible',return_value=case!='override'),
               patch.object(module,'perform',side_effect=AssertionError('transition must not update Docker')),
               patch.object(module,'_static_update_limit',side_effect=AssertionError('transition must not update Docker')),
-              patch.object(module,'run',side_effect=AssertionError('unexpected Docker mutation or request'))):
+              patch.object(module,'run',side_effect=fake_run if case.startswith('combined') else AssertionError('unexpected Docker mutation or request'))):
+            if case.startswith('combined'):
+                if case=='combined-foreign':
+                    assert not module.adopt_compatible_policy_generation(root,expected,state,old)
+                    assert not writes and path.read_bytes()==before
+                elif case=='combined-over-cap':
+                    try: module.adopt_compatible_policy_generation(root,expected,state,old)
+                    except RuntimeError as exc: assert 'previous CPU envelope' in str(exc)
+                    else: raise AssertionError('over-cap prior vector adopted')
+                    assert not writes and path.read_bytes()==before
+                else:
+                    interrupted=case in ('combined-interrupt','combined-memory-interrupt','combined-headroom','combined-further-replacement','combined-new-policy','combined-tamper')
+                    def execute():
+                        if entry=='static': return module.reconcile_static_limits(root)
+                        if entry=='timer': return module.run_once(root)
+                        if entry=='prepare': return module.run_once(root,restore=True,prepare_repair=True)
+                        raise AssertionError(entry)
+                    if interrupted:
+                        try: execute()
+                        except module.subprocess.TimeoutExpired: pass
+                        else: raise AssertionError('lost response not simulated')
+                        assert len(writes)==1
+                        journal=module.read_json(path)
+                        assert journal['generationRecovery'] and journal['pending']
+                        try: module.verify_snapshot(root)
+                        except RuntimeError: pass
+                        else: raise AssertionError('unfinished combined journal verified')
+                        if case=='combined-further-replacement': live['hermes']['id']='another-replacement'
+                        elif case=='combined-new-policy': state['POLICY_FINGERPRINT']='f'*64
+                        elif case=='combined-tamper':
+                            journal['pending']['ollama']['cpu']-=50
+                            module.write_json(path,journal)
+                        if case=='combined-headroom':
+                            retained=path.read_bytes()
+                            live['qmd']['memory_current_mib']=1060
+                            try: execute()
+                            except RuntimeError as exc: assert 'headroom insufficient' in str(exc)
+                            else: raise AssertionError('unsafe pending RAM reduction allowed')
+                            assert path.read_bytes()==retained
+                            assert all(metric!='--memory' for _,metric in writes)
+                            live['qmd']['memory_current_mib']=71
+                        if case not in ('combined-interrupt','combined-memory-interrupt','combined-headroom'):
+                            retained=path.read_bytes()
+                            try: execute()
+                            except RuntimeError: pass
+                            else: raise AssertionError('changed evidence accepted')
+                            assert path.read_bytes()==retained and len(writes)==1
+                            return
+                    assert execute()==0
+                    assert module.verify_snapshot(root)
+                    record=module.read_json(path)
+                    assert record['policyFingerprint']==state['POLICY_FINGERPRINT']
+                    assert record['pending'] is None and 'generationRecovery' not in record
+                    assert module._same_limits(record['services'],live)
+                    assert sum(v['cpu'] for v in live.values())<=3600
+                    assert sum(v['mem'] for v in live.values())<=11222
+                    assert live['ollama']['mem']==6102 and live['ollama']['swap']==12038*module.MIB
+                    if case not in ('combined-memory','combined-memory-interrupt','combined-headroom'):
+                        assert writes==[('hermes','--cpus')],writes
+                        assert live['hermes']['cpu']==600
+                        assert all(live[k]['mem']==observed[k]['mem'] and live[k]['swap']==observed[k]['swap'] for k in live)
+                    else:
+                        assert ('qmd','--memory') in writes
+                        assert live['qmd']['mem']==1024 and live['qmd']['swap']==2096*module.MIB
+                    assert record['lastSample']==0 and 'directmlCpuTelemetry' not in record
+                    before_repeat=len(writes)
+                    assert module.reconcile_static_limits(root)==0
+                    assert len(writes)==before_repeat
+                return
             if case=='exact':
                 if entry=='static': assert module.reconcile_static_limits(root)==0
                 elif entry=='timer': assert module.run_once(root)==0
@@ -2282,6 +2381,11 @@ def generation_transition_fixture(case='exact', entry='static'):
 
 for entry in ('static','timer','prepare'):
     generation_transition_fixture(entry=entry)
+    generation_transition_fixture('combined',entry=entry)
+    generation_transition_fixture('combined-interrupt',entry=entry)
+for case in ('combined-memory','combined-memory-interrupt','combined-headroom','combined-foreign','combined-over-cap','combined-further-replacement','combined-new-policy','combined-tamper'):
+    generation_transition_fixture(case)
+print('PASS combined policy generation and replacement: audited 3850m vector, safe 250m CPU return, RAM/swap preservation, memory recovery, interruption, stale policy, further replacement and target tampering')
 for case in ('identity','swap','drift','legacy','memory-budget','cpu-budget','floor','ceiling','compose',
              'pending','recovery','duplicate','bad-fingerprint','override','race','write-failure','explain'):
     generation_transition_fixture(case)
@@ -2369,3 +2473,59 @@ exit 17
         else: assert actions==[],(case,actions,result.stderr)
         assert not (root/'options').exists() and not (root/'hardware').exists()
 print('PASS bootstrap failure recovery: exact unit identity, canonical policy and lease verification, previous activity and original exit code')
+
+# Exercise the actual resource-stage failure detail, ERR trap and Windows probe
+# payload rather than asserting only that diagnostic strings exist.
+import datetime
+import re
+import subprocess
+
+config_text=(STACK/'configure-stack.sh').read_text()
+log_branch=config_text[config_text.index('if [[ "$(opt_bool containerResourceLimits)" == true ]]; then\n  local resource_output'):config_text.index('verify_live_resource_policy_limits || {',config_text.index('  local resource_output'))]
+error_start=config_text.index('on_error() {')
+error_fn=config_text[error_start:config_text.index('\n}',error_start)+2]
+harness=r'''set -Eeuo pipefail
+CURRENT_STAGE=reconcile
+CURRENT_OPERATION=resource-reconciliation
+CURRENT_FAILURE_DETAIL=
+OPERATION_STARTED=$SECONDS
+LV_INSTALLER_STATE_ACTIVE=true
+opt_bool() { echo true; }
+python3() {
+    echo 'unrelated interactive message'
+    echo 'Resource-policy transition not adopted: hermes: unchanged identity has unexplained resource/swap drift' >&2
+    echo 'Static Docker resource reconciliation failed: ollama: insufficient memory headroom' >&2
+    return 2
+}
+state_mark() { printf '%s\n' "$1|$2|$3"; }
+''' + error_fn + '\ntrap \'on_error "$?" "$LINENO" "${FUNCNAME[0]:-main}"\' ERR\nresource_stage() {\n' + log_branch + '\n}\nresource_stage\n'
+result=subprocess.run(['bash','-c',harness],capture_output=True,text=True,timeout=10)
+assert result.returncode==1,(result.returncode,result.stderr)
+assert 'reconcile|broken|operation=resource-reconciliation' in result.stdout
+assert 'cause=Resource-policy transition not adopted: hermes:' in result.stdout
+assert 'Static Docker resource reconciliation failed: ollama:' in result.stdout
+assert 'unrelated interactive message' not in result.stdout
+
+installer=(ROOT/'Install-LatticeVale.ps1').read_text()
+probe=re.search(r"(?ms)^\s*\$failureProbe = @'\n(.*?)\n'@",installer).group(1)
+assert "Get-SafeDiagnosticExcerpt $linuxFailure.Text 650" in installer
+assert "Invoke-WslDirectCapture $DistroName $linuxUser 'python3'" in installer
+with tempfile.TemporaryDirectory() as tmp:
+    failure_path=Path(tmp)/'.installer-state.json'
+    instant=datetime.datetime.now(datetime.timezone.utc)
+    data={'status':'failed','lastStartedAt':instant.isoformat(),
+          'lastErrorStage':'reconcile','lastError':'operation=resource-reconciliation; cause=memory headroom',
+          'unrelated':'secret should not appear'}
+    failure_path.write_text(json.dumps(data))
+    def collect(stamp):
+        return subprocess.run([sys.executable,'-I','-B','-c',probe,str(failure_path),str(stamp)],
+                              capture_output=True,text=True,timeout=10)
+    result=collect(instant.timestamp())
+    assert result.returncode==0 and 'cause=memory headroom' in result.stdout
+    assert 'secret should not appear' not in result.stdout
+    assert collect(instant.timestamp()+60).returncode==2
+    data['status']='complete';failure_path.write_text(json.dumps(data))
+    assert collect(instant.timestamp()).returncode==2
+    failure_path.unlink();failure_path.symlink_to(Path(tmp)/'missing')
+    assert collect(instant.timestamp()).returncode==2
+print('PASS bounded Linux failure metadata, stale-state refusal, selected fields and interactive transcript exclusion')
