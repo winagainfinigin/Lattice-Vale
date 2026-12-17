@@ -1,5 +1,7 @@
 # LatticeVale v14.7.4 — Complete Features and Install Options Reference
 
+**v14.7.4 pre-test corrective overlay:** safer source retirement and strict committed-tree validation; direct Tailscale HTTPS probes ignore automatic curl configuration and restrict protocol to HTTPS. No installer option, schema or resource allocation change. See [Testing](TESTING.md) and [Security](SECURITY.md).
+
 > **14.6.7 same-version maintenance note (2026-11-13):** Bounded-burst resource management now includes strict budget-aware recovery for independently verified canonical Docker container replacements while preserving valid dynamic leases. An optional read-only Element/Adlice diagnostic reports Windows executable provenance; it neither modifies malware protection nor guarantees a false-positive result. No new user-selected install component, version/schema change, antivirus integration, or persistent-data migration is introduced. See [Resource Policy](RESOURCE-POLICY.md), [Security](SECURITY.md), and [Testing](TESTING.md).
 
 > **v14.6.6 update policy:** Existing-install Option 1 checks current supported Ubuntu/Docker package candidates, installer-owned Docker image registry digests, the QMD npm release, and the official Honcho stable tag on every run, without a 30-day delay. It performs the existing compatibility-bounded managed refresh only when an update/missing managed component is established; otherwise it uses the local-first recovery path. Remote errors are reported as unverified and do not trigger a speculative refresh. Option 6 remains the explicit forced refresh. Selected user overrides, database major limits, native Windows Ollama ownership, and persistent state remain preserved. The deprecated `MANAGED_REPAIR_REFRESH_DAYS` value is retained for older metadata compatibility but is not a refresh trigger.
@@ -356,7 +358,7 @@ Pending activation alone is not grounds to rebuild a valid identity.
 
 ## 3.9 Windows Tailscale private remote access
 
-**Current v14.6.7 remote-health contract:** installation verifies Windows Tailscale client/authentication prerequisites, the Windows-native relay, deterministic Serve listeners, and the Matrix client/API path locally. It deliberately does **not** require or create a second-device page challenge, so installer `PASS` means the managed local Tailscale/Serve path is configured and responding; actual reachability from another tailnet device remains a separate integration qualification test.
+**Current v14.7.4 remote-health contract:** installation verifies Windows Tailscale client/authentication prerequisites, the Windows-native relay, deterministic Serve listeners, and the Matrix client/API path locally. It deliberately does **not** require or create a second-device page challenge, so installer `PASS` means the managed local Tailscale/Serve path is configured and responding; actual reachability from another tailnet device remains a separate integration qualification test.
 
 
 **Prompt:** Use Windows Tailscale for private remote access?
@@ -724,8 +726,8 @@ Behavior:
 - preserves persistent application/user data
 - can apply required managed integration-policy migrations
 - explicitly reconciles stale/missing adaptive runtime/RAM policy and applies changed Compose settings to live containers
-- refreshes installer-owned package/image/source state when the 30-day gate is due, the managed-refresh policy revision changes, legacy refresh state is missing, or explicit Update / repair forces it
-- performs the targeted periodic managed refresh when the 30-day gate is due or the refresh-policy revision changes
+- checks supported upstream candidates on each Option 1 run; refreshes installer-owned package/image/source state when required by confirmed updates, missing components or compatibility/recovery state, or explicit Update / repair
+- performs scoped or compatibility-bounded managed refresh as applicable; the former 30-day age gate is historical
 - does not blindly rerun unrelated healthy stages just because the installer version changed
 
 Current managed refresh policy: **check supported upstream updates on every Option 1 run, with no 30-day age gate**. `MANAGED_REPAIR_REFRESH_REVISION` remains the compatibility trigger for required refreshes, and Option 6 forces a refresh. A bundle-version change alone does not force a refresh.

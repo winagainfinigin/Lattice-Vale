@@ -1,5 +1,16 @@
 ## v14.7.4 cumulative patches and reliability
 
+### Same-version pre-test corrective overlay
+
+- **Source cleanup and validation:** CI validates the committed source tree without running the overwrite-patch finalizer. Retired paths must be absent from both the tree and Git index. The tracked-source syntax check still rejects missing Python/Bash files and syntax errors.
+- **Overwrite safety:** the finalizer validates the entire deletion list before removing ordinary files; unsafe paths, Git metadata, duplicate paths, directory targets and reparse points are rejected.
+- **HTTPS diagnostics:** the direct Windows Tailscale curl probe ignores automatic curl configuration and permits HTTPS only, retaining certificate validation, proxy bypass and address-family fallback.
+- **Compatibility and scope:** existing installer-options schema 24, runtime-policy schema 13, dependency policy, data layout and resource allocation are unchanged. The 154-fixture contract is unchanged; full qualification remains outstanding.
+
+Apply this corrective overlay to the matching complete 14.7.4 source, not to 14.7.3 or the installed WSL stack. Follow [Release](RELEASE.md#source-overwrite-patch-cleanup) and [Testing](TESTING.md).
+
+### Cumulative source changes
+
 - Validate resource bounds independently of saved/live equality; preserve bounded DirectML loans and reject invalid memory floors, ceilings, swap and aggregate envelopes. Journal safe above-baseline reductions for exact unchanged-topology leases under a reduced aggregate envelope; defer unsafe or unauthenticated changes.
 - Normalize stable hardware identity separately from native Ollama runtime readiness and volatile probe error text. Keep backend capability observations and meaningful resource changes.
 - Retain matching existing Windows relay where source and live ownership verify; avoid a competing instance self-test. Use platform-aware Honcho provenance before rejecting a top-level image-ID difference.

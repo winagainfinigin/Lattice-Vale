@@ -1,5 +1,11 @@
 # Security and ownership
 
+## v14.7.4 pre-test corrective hardening
+
+The direct Windows Tailscale HTTPS curl probe disables automatic curl configuration loading (`--disable` as the first argument), restricts the transfer protocol to HTTPS (`--proto =https`), bypasses proxies and retains hostname-based TLS certificate validation through `--resolve`. The IPv4-first/IPv6 fallback behavior is unchanged. This prevents automatically loaded curl configuration from silently changing the direct probe; it is not a general guarantee about every network client or host trust store.
+
+The overwrite finalizer prevalidates every requested deletion, restricts deletion to ordinary repository-relative source files, and rejects unsafe paths, protected metadata, duplicates, directory targets and reparse points. It is intended only for trusted source overlays; review the list before use. CI checks the committed tree instead of altering it to pass.
+
 ## v14.7.4 security hardening
 
 v14.7.4 includes compatibility-preserving security and resource-boundary protections. The following describes their implementation scope and limitations; it is not a claim of comprehensive vulnerability remediation or completed live security qualification.

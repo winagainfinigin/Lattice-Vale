@@ -1,4 +1,6 @@
-# LatticeVale 14.6.7 Quickstart
+# LatticeVale 14.7.4 Quickstart
+
+For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates.
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 
@@ -42,7 +44,7 @@ Choose an existing supported Ubuntu WSL2 distribution and Linux user. Review the
 
 For an existing installer-managed LatticeVale stack, use the **full current release** and choose **Option 1 — Resume / repair installation**. Do not layer the repository patch ZIP over `~/hermes-stack`; the installer owns migration, backup, permissions, generated state, and checkpoint reconciliation.
 
-For an immediate software refresh, choose **Option 6 — Update / repair installer-managed software**. Option 6 always runs the verified pre-update backup first and then resolves the newest supported stable upstream software; Option 1 does the same only when its 30-day/revision/legacy refresh gate is due.
+For an immediate software refresh, choose **Option 6 — Update / repair installer-managed software**. Option 6 offers the pre-install safety backup choice and explicitly forces the compatibility-bounded managed refresh. Option 1 checks supported upstream candidates on every run and refreshes when required; a bundle-version change alone does not force refresh. Retain the safety backup for qualification.
 
 ## 4. GPU/backend behavior
 

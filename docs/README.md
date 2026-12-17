@@ -1,6 +1,6 @@
 # LatticeVale v14.7.4 — Stable
 
-> **v14.7.4 security and reliability release:** See [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Testing](TESTING.md). Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
+> **v14.7.4 security and reliability candidate (stable release line, qualification pending):** The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates.  See [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Testing](TESTING.md). Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
 
 See [the historical 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [optional audit tools](TOOLS.md), and [Windows/WSL qualification matrix](WINDOWS-INTEGRATION-TEST-MATRIX.md).
 
@@ -14,10 +14,10 @@ See [the historical 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [o
 > **v14.6.6 update policy:** Existing-install Option 1 checks current supported Ubuntu/Docker package candidates, installer-owned Docker image registry digests, the QMD npm release, and the official Honcho stable tag on every run, without a 30-day delay. It performs the existing compatibility-bounded managed refresh only when an update/missing managed component is established; otherwise it uses the local-first recovery path. Remote errors are reported as unverified and do not trigger a speculative refresh. Option 6 remains the explicit forced refresh. Selected user overrides, database major limits, native Windows Ollama ownership, and persistent state remain preserved. The deprecated `MANAGED_REPAIR_REFRESH_DAYS` value is retained for older metadata compatibility but is not a refresh trigger.
 
 
-> **Current documentation set:** v14.6.7. Repository/release packaging rules are documented in [GITHUB-REPOSITORY.md](GITHUB-REPOSITORY.md); historical v13 notes are repository-only archives.
+> **Current documentation set:** v14.7.4. Repository/release packaging rules are documented in [GITHUB-REPOSITORY.md](GITHUB-REPOSITORY.md); historical v13 notes are repository-only archives.
 
 
-**Current release:** v14.6.7 retains the canonical architecture and adds latest-supported managed upstream resolution while preserving hardware discovery, backend capability/health/selection, resource-policy calculation, canonical validation, diagnostics, and repair dependency tracking. Start with [QUICKSTART.md](QUICKSTART.md); task-oriented current docs are now separate from historical changelog material.
+**Current source candidate:** v14.7.4 retains the canonical architecture and latest-supported managed upstream resolution while preserving hardware discovery, backend capability/health/selection, resource-policy calculation, canonical validation, diagnostics, and repair dependency tracking. Start with [QUICKSTART.md](QUICKSTART.md); task-oriented current docs are now separate from historical changelog material.
 
 **Architecture:** durable choices stay in `install-options.json`; generated Windows/WSL hardware, backend, health, and resource-policy state lives under `data/latticevale/` with explicit schemas and fingerprints. DirectML, CUDA, ROCm, Vulkan, native-Windows Ollama, and CPU are capabilities rather than vendor assumptions.
 
@@ -300,7 +300,7 @@ Repair checkpoints are recorded in `.installer-state.json`, but they never overr
 
 In v14.4.5, adaptive runtime/RAM policy is reconciled outside the old `prepare_config` checkpoint. If policy v13 is missing/stale, the WSL-visible CPU/RAM fingerprint changed, or the Matrix-profile/Kanban topology changed, repair regenerates the installer-owned overlay, marks infrastructure/full-stack reconciliation pending, and requires a final live policy verification before declaring success.
 
-Managed software refresh is policy-aware rather than version-number-driven. Normal Resume / repair runs the bounded installer-owned package/image/source refresh when the 30-day age gate is due, the `MANAGED_REPAIR_REFRESH_REVISION` changes, or a legacy install lacks valid refresh state. The marker still records the installer version for provenance, but a version change alone does not trigger another pull/build cycle. An interrupted refresh with the same refresh-policy revision resumes its user-level phase without repeating completed root package work; a revision mismatch reruns the bounded root phase. Explicit Update / repair always forces latest-supported upstream resolution and refresh.
+Managed software refresh is policy-aware rather than version-number-driven. Normal Resume / repair checks supported upstream candidates on every run, without an elapsed-day gate, and refreshes only when required by confirmed updates, missing managed components or compatibility/recovery state. Option 6 explicitly forces the managed refresh; a bundle-version change alone does not.
 
 ## Uninstall
 

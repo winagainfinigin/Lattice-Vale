@@ -56,7 +56,7 @@ Before dispatching, confirm Docker is running in that WSL distro, the selected s
 > **Historical v14.6.1 remote-validation baseline:** this prior behavior required a second-device challenge. It is retained here as historical context; v14.6.3 removes that installer step. Continue to verify the Windows-native relay, IPv4/IPv6 listeners, `/versions`, client well-known, and `/login` through the final hostname locally.
 
 
-> **Current source release: v14.6.7.** This matrix separates deterministic evidence from live qualification and requires adaptive testing across qualified resource envelopes rather than one reference PC. Live cases should vary Windows/WSL builds, WSL CPU/RAM limits, enabled-service sets, model/context requirements, GPU vendor/count/topology, and backend availability.
+> **Current source candidate: v14.7.4.** This matrix separates deterministic evidence from live qualification and requires adaptive testing across qualified resource envelopes rather than one reference PC. Live cases should vary Windows/WSL builds, WSL CPU/RAM limits, enabled-service sets, model/context requirements, GPU vendor/count/topology, and backend availability.
 
 ## v14.6.5 installer and remote-access qualification
 
@@ -259,3 +259,10 @@ Sanitize and retain `logs/native-ollama-relay.log`, `%LOCALAPPDATA%\LatticeVale\
 ## v14.6.2 managed-update live qualification
 
 On a representative existing Windows/WSL installation, Option 6 should prove backup-before-mutation ordering, network resolution of stable upstream channels, successful pull/build/recreate, preservation of explicit overrides and persistent data, exact `managed-upstreams.json` recording, and post-update `manage.sh verify`. Re-run with Option 1 before the refresh window is due to prove local-first behavior, then with a forced revision/aged marker to prove the same latest-supported resolver runs when due.
+
+## v14.7.4 pre-test corrective cases
+
+- On Windows PowerShell 5.1 and 7, validate cleanup in disposable source trees: existing and absent retired files, duplicate or unsafe paths, protected Git/manifest paths, directory targets and reparse points. Verify invalid lists fail before deletion.
+- Verify a staged clean source tree passes syntax/manifest gates, and a tree with an obsolete tracked or untracked path fails without CI mutating it.
+- Exercise the direct Tailscale HTTPS probe with benign test curl configuration present, a valid certificate, an invalid certificate and IPv4-to-IPv6 fallback; verify neither configuration nor proxy state can bypass the intended direct HTTPS checks. Use controlled test endpoints.
+- Repeat the outstanding resource-policy refresh fixture and interruption/resume simulation on suitable supported environments. Record actual Windows/WSL/Docker outcomes separately from mocked fixtures.

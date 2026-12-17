@@ -9,8 +9,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    names = subprocess.check_output(['git', 'ls-files', '-z', '--', '*.py', '*.sh'], cwd=ROOT).split(b'\0')
-    paths = [ROOT / name.decode('utf-8') for name in names if name]
+    names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).split(b'\0')
+    tracked = {name.decode('utf-8') for name in names if name}
+    retired = {line.strip() for line in (ROOT / 'installer/PATCH-DELETE.txt').read_text(encoding='utf-8').splitlines()
+               if line.strip() and not line.lstrip().startswith('#')}
+    # Clean CI checkouts must already exclude retired paths. Never repair the
+    # checkout here: that masks a bad commit and leaves stale Git index entries.
+    remaining = sorted(rel for rel in retired if rel in tracked or (ROOT / rel).exists() or (ROOT / rel).is_symlink())
+    if remaining:
+        raise SystemExit('Retired source must be removed from the tree and Git index before validation:\n' + '\n'.join(remaining))
+    paths = [ROOT / name for name in sorted(tracked) if Path(name).suffix in ('.py', '.sh')]
     if not paths:
         raise SystemExit('No tracked Python/Bash source found')
     python_count = bash_count = 0

@@ -2,7 +2,11 @@
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 
+> **Qualification status:** The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](docs/TESTING.md) for the remaining qualification gates.
+
 ## What’s new in 14.7.4 — cumulative patches and reliability
+
+- **Pre-test corrective overlay:** strict committed-tree validation, safer source-patch cleanup, and HTTPS-only direct Tailscale curl probes insulated from user curl configuration. For repository updates, follow [source overlay cleanup](docs/RELEASE.md#source-overwrite-patch-cleanup); patch ZIPs are not standalone installers.
 
 - **Security and networking:** preserves private build contexts, authenticated services, application-control-aware relay checks, WSL NAT/VirtioProxy compatibility and verified Matrix delegation.
 - **Resource recovery:** carries forward transactional policy and replacement recovery; checks live allocation bounds independently of snapshot matching and distinguishes transient hardware observations from identity.

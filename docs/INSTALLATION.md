@@ -1,5 +1,9 @@
 # LatticeVale Installation Guide
 
+## v14.7.4 source update and qualification
+
+For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates. Use the verified full installer or verified corrected source and retain the pre-install safety backup for controlled existing-stack testing.
+
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 
 > **14.6.7 same-version source overlay (2026-11-13):** On an existing installation, merge the cumulative changed-files-only ZIP into the **matching full LatticeVale repository**, not directly into the running WSL stack. Run the Windows `installer/verify-release.ps1` manifest verifier, commit/push and confirm a new GitHub Actions result before launching Option 1 Resume/repair. Accept its safety backup. This correction safely reconciles verified Docker replacement budget drift without wholesale resource resets. The separate read-only Element/Adlice helper inspects a suspect Windows binary; it does not disable antivirus or establish an alert as false. See [Release](RELEASE.md), [Repair](REPAIR.md), and [Security](SECURITY.md).
@@ -17,7 +21,7 @@ LatticeVale services do not need to be running before launching the Windows inst
 
 ## Historical v14.6.1 Tailscale remote-access behavior
 
-Earlier releases required a second-device proof even after local service checks passed. Current v14.6.7 test builds remove that page challenge. They verify the Windows Tailscale client, inbound preference/system policy, tailnet IPv4, MagicDNS hostname, HTTPS capability, Windows-to-WSL relay, Serve listeners, and selected service through the final HTTPS hostname while connecting directly to the Tailscale 100.x address.
+Earlier releases required a second-device proof even after local service checks passed. Current v14.7.4 source inherits the removal of that page challenge. They verify the Windows Tailscale client, inbound preference/system policy, tailnet IPv4, MagicDNS hostname, HTTPS capability, Windows-to-WSL relay, Serve listeners, and selected service through the final HTTPS hostname while connecting directly to the Tailscale 100.x address.
 
 No second-device challenge is requested during v14.6.5 installation. Local route checks establish installer status; permitted remote devices use the displayed service URL after installation.
 

@@ -1,4 +1,8 @@
-# LatticeVale v14.6.7 audit
+# LatticeVale v14.7.4 audit and historical findings
+
+## v14.7.4 pre-test corrective scope
+
+The source-tree correction separates intentional retirement from missing tracked source, prevalidates the overwrite deletion list, and isolates direct HTTPS diagnostics from curl configuration. It does not establish live Windows/WSL or resource recovery qualification. See [Testing](../docs/TESTING.md) and [Security](../docs/SECURITY.md). The findings below retain their historical version scope.
 
 > **14.6.7 same-version post-patch audit scope (2026-11-13):** The resource-controller regression was a verified 16-MiB aggregate ceiling excess after three container identity changes (Honcho DB canonical 208 MiB versus previously leased 192 MiB). The corrected controller supports donor-based, cgroup-safe, journaled rebind under ownership/fingerprint/budget checks. Static and mocked tests do not prove live installer convergence; the updated full 238-entry source manifest, Windows parser, new CI, complete fixture suite and real two-pass repair are independent gates. The optional Element/Adlice helper collects file-path, signature and hash evidence; it does not classify or suppress malware detections. See [Resource Policy](../docs/RESOURCE-POLICY.md), [Security](../docs/SECURITY.md), and [Testing](../docs/TESTING.md).
 
@@ -14,8 +18,8 @@
 
 ## v14.6.2 managed-upstream delta audit
 
-The current v14.6.7 release retains the qualified v14.6.1 canonical architecture and adds latest-supported managed-upstream resolution: Option 6 forces the resolver, due/revision-triggered Option 1 uses the same resolver, stateful majors and the DirectML ABI remain compatibility-bounded, explicit overrides remain user-owned, and exact resolved image/source identity is recorded for diagnostics and rollback.
-Managed-refresh revision **5** is the current compatibility trigger, and the v14.6.7 deterministic contract is **151 fixtures**. QMD uses its upstream `--host 0.0.0.0` option in the effective Compose command (which overrides the Dockerfile command) and explicitly allowlists Hermes as `qmd:8181`; the retired v2.5.3 listener source patch is removed from current release content. Its API remains unpublished on host ports. Matrix remote validation uses a unique challenge path on the configured HTTPS listener and verifies that the permanent Matrix root route survives each device attempt; managed Hermes profiles converge on the shared gateway while preserving user-owned standalone settings.
+The historical v14.6.7 release retained the qualified v14.6.1 canonical architecture and adds latest-supported managed-upstream resolution: Option 6 forces the resolver, due/revision-triggered Option 1 uses the same resolver, stateful majors and the DirectML ABI remain compatibility-bounded, explicit overrides remain user-owned, and exact resolved image/source identity is recorded for diagnostics and rollback.
+At v14.6.7, managed-refresh revision **5** was the compatibility trigger and the deterministic contract was **151 fixtures**; v14.7.4 requires 154. QMD uses its upstream `--host 0.0.0.0` option in the effective Compose command (which overrides the Dockerfile command) and explicitly allowlists Hermes as `qmd:8181`; the retired v2.5.3 listener source patch is removed from current release content. Its API remains unpublished on host ports. Matrix remote validation uses a unique challenge path on the configured HTTPS listener and verifies that the permanent Matrix root route survives each device attempt; managed Hermes profiles converge on the shared gateway while preserving user-owned standalone settings.
 
 
 > **Policy-13 audit gate:** verify `useGpuAcceleration` and `directmlFallbackPolicy` survive Resume / repair; verify DirectML `none` never creates/retains a forced-Ollama marker; verify `torch.no_grad()` is used instead of `torch.inference_mode()`; and verify the sum of all enabled Docker CPU quotas never exceeds `CPU_DOCKER_ENVELOPE_MILLI`. The canonical regression sweep covers 3,328 CPU/backend/service-topology combinations plus irregular RAM envelopes.

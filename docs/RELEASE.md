@@ -1,6 +1,6 @@
 ## v14.7.4 — cumulative patches and reliability
 
-> **v14.7.4 current release**: cumulative patch consolidation. The 154-fixture contract, Windows CI and opt-in live qualification remain release gates. Do not move existing release tags. Apply the changed-files overlay to its verified 14.7.3 source baseline and run the existing `tools/Finalize-LatticeVale-OverwritePatch.ps1` before validating the manifest or building the full release. Legacy path names in `installer/PATCH-DELETE.txt` must remain exact.
+> **v14.7.4 current source candidate**: cumulative patch consolidation. The 154-fixture contract, Windows CI and opt-in live qualification remain release gates. Do not move existing release tags. The original cumulative overlay targets its verified 14.7.3 baseline. The subsequent pre-test corrective and documentation overlays target the complete 14.7.4 source and must be applied in that order. Follow the source cleanup procedure below before validating or building. Legacy path names in `installer/PATCH-DELETE.txt` must remain exact.
 
 - Validate resource bounds independently of saved/live equality; preserve bounded DirectML loans and reject invalid memory floors, ceilings, swap and aggregate envelopes. Journal safe above-baseline reductions for exact unchanged-topology leases under a reduced aggregate envelope; defer unsafe or unauthenticated changes.
 - Normalize stable hardware identity separately from native Ollama runtime readiness and volatile probe error text. Keep backend capability observations and meaningful resource changes.
@@ -238,7 +238,18 @@ Do not claim Windows/WSL/Tailscale/Element/GPU end-to-end testing unless that ex
 
 ### Source overwrite patch cleanup
 
-When applying an overwrite patch on top of a development/intermediate checkout, extract the patch and then run `pwsh ./tools/Finalize-LatticeVale-OverwritePatch.ps1` from the repository root before release verification. This removes obsolete source files listed in `installer/PATCH-DELETE.txt` that ZIP extraction cannot delete by itself. Clean release archives are unaffected; missing paths are ignored.
+The 14.7.4 pre-test correction fixes a CI failure where cleanup deleted obsolete files while Git still listed them. A clean checkout must already exclude all retired paths. The finalizer checks the complete deletion list before removing ordinary files and refuses unsafe paths, directories, duplicate entries, Git metadata and reparse points. It is not a transactional rollback mechanism if an actual deletion fails.
+
+When applying an overwrite patch on top of a development/intermediate checkout, extract the patch and then run `pwsh ./tools/Finalize-LatticeVale-OverwritePatch.ps1` from the repository root before release verification. This removes obsolete source files listed in `installer/PATCH-DELETE.txt` that ZIP extraction cannot delete by itself. Clean release archives are unaffected; missing paths are ignored. For a Git checkout, review the resulting deletions and stage the retired tracked paths together with the patch changes before running the tracked-source syntax gate or committing. CI validates the committed tree as-is; it does not delete obsolete files to make a checkout pass.
+
+From the repository root after extracting the corrective overlay and then its documentation follow-up, run:
+
+```powershell
+powershell.exe -NoLogo -NoProfile -File .\tools\Finalize-LatticeVale-OverwritePatch.ps1
+git status --short
+```
+
+Review the retired paths against `installer/PATCH-DELETE.txt`. Stage only the intended tracked deletions together with the reviewed patch edits. For a Git checkout, then run `python tools/Check-SourceSyntax.py` with Git, Python and Bash available. For source integrity, run `powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\installer\verify-release.ps1`. Stop on any nonzero exit or exception. The documentation overlay contains the manifest for the combined source and documentation changes; do not overwrite it with the earlier corrective manifest. A complete release is already cleaned and does not need this overlay procedure. See [Testing](TESTING.md) for remaining release gates.
 
 ## Subsequent 14.7.1 upstream-maintenance candidate
 

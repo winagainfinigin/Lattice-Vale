@@ -1,5 +1,9 @@
 # GitHub repository and release packaging
 
+## v14.7.4 corrected source-tree contract
+
+The original 14.7.4 validation run failed because cleanup removed files still tracked by Git. The corrective workflow validates the committed tree as-is. Before publishing, apply the matching source and documentation overlays in order, reconcile all retired tracked paths, verify the combined manifest, and obtain a new passing CI run on the exact reviewed commit. Earlier passing jobs do not qualify this corrected commit. Only the repository maintainer performs publication and tagging.
+
 > **v14.6.2 Patch:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The patch changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the patch and rerun the installer; no uninstall or data reset is required.
 
 

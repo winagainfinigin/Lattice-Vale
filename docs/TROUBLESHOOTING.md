@@ -1,4 +1,10 @@
-# LatticeVale 14.6.7 Troubleshooting
+# LatticeVale 14.7.4 Troubleshooting
+
+## Source validation reports retired or missing files
+
+A retired-source failure means a path listed in `installer/PATCH-DELETE.txt` remains in the tree or Git index. Apply the matching source overlay, run the finalizer from the repository root and review/stage the intended retired tracked paths before repeating syntax validation. A missing tracked Python/Bash file outside that list is a different error: restore the correct file from the authoritative source rather than hiding the error. Neither failure requires resetting WSL or removing stack data. See [Release](RELEASE.md#source-overwrite-patch-cleanup).
+
+If the direct Tailscale HTTPS check fails, inspect the selected address, DNS, certificate trust and service-specific evidence; the corrective probe intentionally ignores automatic curl configuration. Do not bypass certificate validation to obtain a PASS.
 
 ## 14.7.2 corrective overlay: stopped-stack readiness and scoped search-image maintenance
 

@@ -1,5 +1,11 @@
 # LatticeVale 14.7.4 maintenance verification and scope
 
+## 14.7.4 pre-test corrective qualification
+
+The historical corrective-overlay development run reported 153 of 154 deterministic fixtures passing. `v14.4.3-ram-uninstaller-fixtures.py` timed out after 30 seconds in `configure-stack.sh --refresh-resource-policy`, including a retry. The minimal resume simulation passed; the interruption/resume simulation did not reach the expected slow infrastructure pull within its test window. These are unresolved qualification gaps, not established production root causes. Earlier CI results do not qualify the corrected source. Native Windows PowerShell execution, Windows/WSL/Docker operation and remote-device functionality still require verification.
+
+The corrected CI workflow validates the committed checkout without deleting retired paths. `python tools/Check-SourceSyntax.py` must reject retired tracked or on-disk paths, missing tracked Python/Bash source and syntax failures. The finalizer and direct HTTPS probe have focused cleanup, configuration-isolation and address-family regression coverage. Re-run the 154-fixture suite and both simulations after staging the intended source changes and retired paths; do not count a timeout as a pass.
+
 ## 14.7.4 release qualification
 
 The deterministic fixtures retain all existing checks and add bounded synthetic embedding-probe coverage. The Windows CI job executes isolated WinGet, relay and upgrade-decision fixtures in both Windows PowerShell 5.1 and PowerShell 7; live WSL and hardware qualification are distinct gates. Passive audits never send synthetic inference or mutate models. `./manage.sh verify-honcho-embedding [seconds]` is explicit, sends a single synthetic request through the configured local route, and defaults to 180 seconds (operator may select 1–900). It never retries or unloads a model on timeout. It verifies a finite 1536-dimensional response, not real memory writes or queue completion. A timeout or ambiguous configuration is unverified, not evidence authorizing automatic repair. Run on an appropriate idle or disposable stack; it can load a model and compete with existing requests. The test uses the mounted configuration, not a proof that every application-level override has been exercised.

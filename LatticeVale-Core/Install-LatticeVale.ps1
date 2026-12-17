@@ -7545,7 +7545,7 @@ function Invoke-TailscaleHttpsProbeViaIpv4(
         $resolve = "$DnsName`:$Port`:$address"
         # Bypass system proxies so success proves direct tailnet connectivity.
         # --resolve keeps the original hostname for SNI and certificate checking.
-        $probe = Invoke-NativeProcessCapture $curl.Source @('--silent','--show-error','--noproxy','*','--connect-timeout','5','--max-time','15','--resolve',$resolve,'--write-out',("`n$marker%{http_code}"),$url) 20
+        $probe = Invoke-NativeProcessCapture $curl.Source @('--disable','--silent','--show-error','--noproxy','*','--proto','=https','--connect-timeout','5','--max-time','15','--resolve',$resolve,'--write-out',("`n$marker%{http_code}"),$url) 20
         $stdout = [string]$probe.StdOut
         $statusMatch = [regex]::Match($stdout, [regex]::Escape($marker) + '(\d{3})\s*$')
         $result.HttpStatus = 0

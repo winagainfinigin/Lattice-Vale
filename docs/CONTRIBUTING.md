@@ -1,5 +1,9 @@
 # Contributing
 
+## v14.7.4 source overlay and CI rule
+
+Retire obsolete paths from both the checkout and Git index before committing; use the finalizer only when applying an overlay, not to sanitize CI. Keep the tracked-source syntax gate strict, update relevant documentation and regenerate the full source manifest after the final edit. Review the exact changed-file set and stage intended retired tracked paths explicitly. See [Release](RELEASE.md#source-overwrite-patch-cleanup).
+
 > **v14.6.2 Patch:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The patch changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the patch and rerun the installer; no uninstall or data reset is required.
 
 

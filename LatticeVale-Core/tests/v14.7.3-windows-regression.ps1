@@ -280,3 +280,76 @@ foreach ($case in @(
     Assert-Equal $script:DiscoveryCalls $case.Calls 'identity probe boundary'
 }
 Write-Host '14.7.3 Matrix identity delegation fixtures: PASS'
+
+
+# The direct service probe must use the same curl configuration boundary as the
+# identity probe. Simulate IPv4 failure followed by IPv6 success; no network IO.
+foreach ($name in @('Invoke-TailscaleHttpsProbeViaIpv4','Get-TailscaleHttpsUrl')) {
+    $nodes = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true))
+    if ($nodes.Count -ne 1) { throw "Missing or duplicate HTTPS fixture function $name" }
+    . ([scriptblock]::Create($nodes[0].Extent.Text))
+}
+function Write-RemoteAccessLog { param($Message) }
+function Get-SafeDiagnosticExcerpt { param($Text,$MaxLength) $Text }
+function Invoke-NativeProcessCapture {
+    param($FilePath,$Arguments,$TimeoutSeconds)
+    $script:HttpsCalls++
+    Assert-Equal $Arguments[0] '--disable' 'curl default config disabled as first argument'
+    Assert-Equal ($Arguments -contains '--proto') $true 'protocol constrained'
+    Assert-Equal ($Arguments -contains '=https') $true 'HTTPS only'
+    Assert-Equal ($Arguments -contains '--insecure') $false 'TLS verification retained'
+    Assert-Equal ($Arguments -contains '--location') $false 'no unverified redirects'
+    Assert-Equal $TimeoutSeconds 20 'bounded HTTPS probe'
+    if ($script:HttpsCalls -eq 1) { return [pscustomobject]@{Success=$false;StdOut='';Text='fixture IPv4 failed'} }
+    Assert-Equal ($Arguments -contains 'test.tail123.ts.net:9443:[fd7a:115c:a1e0::1]') $true 'IPv6 resolve mapping'
+    return [pscustomobject]@{Success=$true;StdOut="{} `n__LATTICEVALE_HTTP_STATUS__:200";Text=''}
+}
+$script:HttpsCalls=0
+$result=Invoke-TailscaleHttpsProbeViaIpv4 'test.tail123.ts.net' '100.64.0.1' 9443 '/' 'fd7a:115c:a1e0::1'
+Assert-Equal $result.Success $true 'IPv6 fallback with direct HTTPS'
+Assert-Equal $script:HttpsCalls 2 'two family attempts'
+Write-Host '14.7.4 direct HTTPS configuration isolation fixtures: PASS'
+
+
+# Exercise the shipped finalizer against disposable source trees. A malformed
+# second path must not delete the valid first file, and a junction must not
+# expose external contents to cleanup.
+$cleanupTool = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'tools/Finalize-LatticeVale-OverwritePatch.ps1'
+$cleanupRoot = Join-Path ([IO.Path]::GetTempPath()) ('lv-cleanup-' + [guid]::NewGuid().ToString('N'))
+$sampleRoot = Join-Path $cleanupRoot 'source tree'
+$outsideRoot = Join-Path $cleanupRoot 'outside'
+$junction = Join-Path $sampleRoot 'linked'
+try {
+    New-Item -ItemType Directory -Path (Join-Path $sampleRoot 'installer'),$outsideRoot | Out-Null
+    $list = Join-Path $sampleRoot 'installer/PATCH-DELETE.txt'
+    $old = Join-Path $sampleRoot 'old.py'
+    $sentinel = Join-Path $outsideRoot 'keep.py'
+    Set-Content -LiteralPath $old -Value 'old' -Encoding Ascii
+    Set-Content -LiteralPath $sentinel -Value 'keep' -Encoding Ascii
+    Set-Content -LiteralPath $list -Value @('old.py','../outside/keep.py') -Encoding Ascii
+    $refused=$false
+    try { & $cleanupTool -Root $sampleRoot } catch { $refused=$true }
+    Assert-Equal $refused $true 'escaping path refused'
+    Assert-Equal (Test-Path -LiteralPath $old) $true 'full-list preflight preserves first file'
+    New-Item -ItemType Junction -Path $junction -Target $outsideRoot | Out-Null
+    Set-Content -LiteralPath $list -Value @('old.py','linked/keep.py') -Encoding Ascii
+    $refused=$false
+    try { & $cleanupTool -Root $sampleRoot } catch { $refused=$true }
+    Assert-Equal $refused $true 'junction ancestor refused'
+    Assert-Equal (Test-Path -LiteralPath $sentinel) $true 'outside source preserved'
+    Assert-Equal (Test-Path -LiteralPath $old) $true 'preflight leaves valid path intact'
+    Set-Content -LiteralPath $list -Value @('old.py','installer') -Encoding Ascii
+    $refused=$false
+    try { & $cleanupTool -Root $sampleRoot } catch { $refused=$true }
+    Assert-Equal $refused $true 'directory removal refused'
+    Assert-Equal (Test-Path -LiteralPath $old) $true 'directory refusal preserves first file'
+    Set-Content -LiteralPath $list -Value @('old.py','absent.py') -Encoding Ascii
+    & $cleanupTool -Root $sampleRoot
+    Assert-Equal (Test-Path -LiteralPath $old) $false 'ordinary obsolete file removed'
+    & $cleanupTool -Root $sampleRoot
+    Assert-Equal (Test-Path -LiteralPath $sentinel) $true 'idempotent cleanup preserves outside source'
+} finally {
+    if (Test-Path -LiteralPath $junction) { [IO.Directory]::Delete($junction) }
+    Remove-Item -LiteralPath $cleanupRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+Write-Host '14.7.4 overwrite cleanup safety fixtures: PASS'

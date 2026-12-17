@@ -51,3 +51,7 @@ After changing `LatticeVale-Core/Install-LatticeVale.ps1` or `LatticeVale-Core/s
 ## Disposable live qualification report
 
 `LatticeVale-Core/tests/live-qualification.py` requires the existing exact disposable-stack marker; ordinary CI and production stacks must not run this probe. The script now writes an atomic JSON failure report containing `failedStep` and `failureType` for errors raised after valid CLI parsing; it reads `docker compose` service/container evidence for the selected marked project rather than engine-wide stats or a hard-coded Hermes container name. `passCriteria` identifies the prior health/verification gates. CPU pressure and watchdog signal counts are measurements only, **not** pass/fail thresholds. A success still requires full disposable-stack qualification on Windows/WSL/Docker.
+
+## Source overlay finalization and syntax validation (v14.7.4)
+
+`tools/Finalize-LatticeVale-OverwritePatch.ps1` is a mutating repository cleanup helper, not a runtime repair tool. It prevalidates the complete `installer/PATCH-DELETE.txt` list and deletes only ordinary retired source files; it does not stage Git deletions. `python tools/Check-SourceSyntax.py` is read-only with respect to source files, checks the Git index and on-disk retirement state, and validates tracked Bash and Python sources. See [Release](RELEASE.md#source-overwrite-patch-cleanup).

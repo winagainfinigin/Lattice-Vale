@@ -1,4 +1,8 @@
-# LatticeVale 14.6.7 Diagnostics (inherited 14.6.6 checks)
+# LatticeVale 14.7.4 Diagnostics (including inherited checks)
+
+## Direct Tailscale HTTPS evidence
+
+The direct Windows Tailscale HTTPS curl probe disables automatic curl configuration loading (`--disable` as the first argument), restricts the transfer protocol to HTTPS (`--proto =https`), bypasses proxies and retains hostname-based TLS certificate validation through `--resolve`. The IPv4-first/IPv6 fallback behavior is unchanged. A local HTTPS success is not a second-device test or proof of every Matrix discovery/login path. Review the individual discovery and authentication results before classifying remote functionality.
 
 ## 14.6.7 resource-rebind and Element/Adlice diagnostics (2026-11-13)
 

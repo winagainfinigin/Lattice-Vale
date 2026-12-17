@@ -210,6 +210,7 @@ assert "@($Ipv4,$Ipv6)" in probe
 assert "[System.Net.IPAddress]::TryParse" in probe
 assert "'[' + $ip.ToString() + ']'" in probe
 assert "'--noproxy','*'" in probe
+assert "@('--disable','--silent','--show-error','--noproxy','*','--proto','=https'" in probe, 'HTTPS evidence must ignore ambient curl configuration'
 assert "'--resolve',$resolve" in probe
 assert "$result.HttpStatus -ge 200 -and $result.HttpStatus -lt 400" in probe
 assert "'fd7a:115c:a1e0::53'" in dns and "'100.100.100.100'" in dns

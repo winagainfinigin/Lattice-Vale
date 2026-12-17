@@ -1,5 +1,7 @@
 # LatticeVale 14.7.4 backup inspection and manual recovery
 
+**v14.7.4 source overlay:** Repository patch cleanup is separate from installed-stack repair. For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. Keep the safety backup for live testing and treat deferred plugin maintenance or an unverified resource result as outstanding rather than complete.
+
 ## 14.7.2 same-version corrective overlay — deployed image and maintenance verification
 
 - Managed runtime audits now compare effective Compose selection and owned container image IDs with local image IDs separately from registry availability. A mismatch is not proof of which image is newer. Custom selections are preserved; unknown evidence is reported separately. The repair planner surfaces deployment and activation findings instead of equating endpoint readiness with full convergence.
