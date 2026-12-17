@@ -19,7 +19,7 @@ if (-not (Test-Path -LiteralPath $Verifier -PathType Leaf)) { throw "Release ver
 if (-not (Test-Path -LiteralPath $CoreUninstaller -PathType Leaf)) { throw "Core uninstaller not found: $CoreUninstaller" }
 if (-not (Test-Path -LiteralPath $VersionFile -PathType Leaf)) { throw "Version file not found: $VersionFile" }
 $ReleaseVersion = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
-$ReleaseDisplayVersion = if ($ReleaseVersion -eq '14.6.2') { '14.6.2 Hotfix' } else { $ReleaseVersion }
+$ReleaseDisplayVersion = if ($ReleaseVersion -eq '14.6.2') { '14.6.2 Patch' } else { $ReleaseVersion }
 Write-Host "LatticeVale v$ReleaseDisplayVersion uninstaller" -ForegroundColor Cyan
 Write-Host "Core uninstaller: $CoreUninstaller"
 Write-Host 'The uninstaller source is plain text and can be inspected before execution.'

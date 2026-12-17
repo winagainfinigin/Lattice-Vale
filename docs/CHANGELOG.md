@@ -1,15 +1,23 @@
 # Changelog
 
+## 14.7.4 cumulative patches and reliability
+
+- Validate resource bounds independently of saved/live equality; preserve bounded DirectML loans and reject invalid memory floors, ceilings, swap and aggregate envelopes. Journal safe above-baseline reductions for exact unchanged-topology leases under a reduced aggregate envelope; defer unsafe or unauthenticated changes.
+- Normalize stable hardware identity separately from native Ollama runtime readiness and volatile probe error text. Keep backend capability observations and meaningful resource changes.
+- Retain matching existing Windows relay where source and live ownership verify; avoid a competing instance self-test. Use platform-aware Honcho provenance before rejecting a top-level image-ID difference.
+- Record explicit Windows lifecycle outcomes and shared Windows/Linux run identities; retain sanitized resource failure diagnostics. Track consecutive plugin maintenance deferrals for the next applicable explicit reassessment. Windows/WSL live qualification and broader topology/transaction recovery remain separate gates.
+- Consistent 14.7.3 to 14.7.4 maintenance upgrades preserve schemas 24 and 13 and avoid a forced upstream refresh based on bundle version alone.
+
+- **14.7.4 Patch — combined policy transition and replacement recovery:** admit authenticated canonical container replacements during a policy-fingerprint change; recover only proven restored CPU/RAM capacity within the new envelopes. Preserve compatible memory/swap allocations, reset historical sampling, journal the exact decrease-only target before mutation and resume verified partial application without restoring an over-budget vector. Refuse foreign drift, further replacements during an unfinished combined transaction, and unsafe reductions. Persist bounded resource failure details in Linux state and the Windows phase log without capturing interactive credentials. The observed 3,850m/3,600m CPU case is covered by simulation; live qualification remains required.
+
+- **14.7.4 Patch — resource-policy generation recovery:** revalidate a completed, exact live CPU/RAM/swap allocation against the regenerated canonical policy before replacing its fingerprint; preserve compatible leases without Docker updates, and reject stale pending transactions, incompatible budgets, identity drift or resource-affecting overrides. Keep measured cgroup memory headroom requirements for reductions and rollbacks, report unsafe reductions as deferred, and restore a previously active owned scheduler after failed repair only if both policy and live allocation verification succeed. Read-only explanations distinguish unverified transitions and intentional static budget remainder from actual pressure; no quota, model, scheduler algorithm or configuration schema changes.
+
+- **14.7.4 Patch — maintenance reliability:** use Hermes' upstream lock contract to defer contended or unverified catalog writes, distinguish CLI readiness from dependency synchronization, and avoid redundant profile-stage startup probes. Use shared bounded allocated-block measurements with nested-mount exclusions and an ownership-checked read-only root snapshot during authorized repair; ordinary audits may still report partial sizes. Validate exact Start/Shutdown shortcut arguments, helper/config identity and remaining references before cleanup. Verify same-tailnet Matrix identity-domain delegation over HTTPS on the standard port without changing identities, routes or DNS; unsupported/unverified delegation retains manual homeserver guidance. Upstream lock contention, remote-device behavior and live Windows qualification remain separate from source tests.
+
+- **14.7.4 Patch — relay security diagnostics:** add opt-in read-only relay evidence to the existing Adlice helper, including local source/installed hashes, signature status, task/process observations and bounded Windows security-event metadata. Require deployed relay bytes to match the local bundle before engine testing, require an explicit successful self-test result, and stop engine selection on security refusals, compiler failures or unverified success. Reject restricted language before relay initialization and compile the native Windows service relay before writing WSL host state or firewall rules. Existing transport, task privilege and security policy are unchanged; the specific Adlice trigger and live compatibility remain unverified.
+- **14.7.4 Patch — WSL networking compatibility:** accept Consomme (the current WSL name for VirtioProxy) in installer and relay detection, retain the compatible `virtioproxy` metadata spelling, and distinguish requested/saved policy from observed networking mode. Audits recognize NAT fallback, disconnected or unverified discovery without claiming transport success. Relay refresh avoids duplicate mode probes, invalidates cached targets on observed topology changes and suspends new forwarding when the backend is unverified or WSL reports disconnected networking. Prefer interface IPv4 addresses, use the hostname fallback only when necessary, exclude broadcast/invalid addresses, and constrain discovery probes to the remaining retry window. The installer now verifies selected Windows localhost HTTP routes rather than reporting a TCP listener as application readiness. Existing firewall, service-binding and host-recovery policies are unchanged. Microsoft WSL 3.0.5 Docker/socket issues require separate live qualification; this does not repair upstream WSL networking failures.
 ## 14.7.3 security and reliability release
 
-- **14.7.3 Hotfix — combined policy transition and replacement recovery:** admit authenticated canonical container replacements during a policy-fingerprint change; recover only proven restored CPU/RAM capacity within the new envelopes. Preserve compatible memory/swap allocations, reset historical sampling, journal the exact decrease-only target before mutation and resume verified partial application without restoring an over-budget vector. Refuse foreign drift, further replacements during an unfinished combined transaction, and unsafe reductions. Persist bounded resource failure details in Linux state and the Windows phase log without capturing interactive credentials. The observed 3,850m/3,600m CPU case is covered by simulation; live qualification remains required.
-
-- **14.7.3 Hotfix — resource-policy generation recovery:** revalidate a completed, exact live CPU/RAM/swap allocation against the regenerated canonical policy before replacing its fingerprint; preserve compatible leases without Docker updates, and reject stale pending transactions, incompatible budgets, identity drift or resource-affecting overrides. Keep measured cgroup memory headroom requirements for reductions and rollbacks, report unsafe reductions as deferred, and restore a previously active owned scheduler after failed repair only if both policy and live allocation verification succeed. Read-only explanations distinguish unverified transitions and intentional static budget remainder from actual pressure; no quota, model, scheduler algorithm or configuration schema changes.
-
-- **14.7.3 Hotfix — maintenance reliability:** use Hermes' upstream lock contract to defer contended or unverified catalog writes, distinguish CLI readiness from dependency synchronization, and avoid redundant profile-stage startup probes. Use shared bounded allocated-block measurements with nested-mount exclusions and an ownership-checked read-only root snapshot during authorized repair; ordinary audits may still report partial sizes. Validate exact Start/Shutdown shortcut arguments, helper/config identity and remaining references before cleanup. Verify same-tailnet Matrix identity-domain delegation over HTTPS on the standard port without changing identities, routes or DNS; unsupported/unverified delegation retains manual homeserver guidance. Upstream lock contention, remote-device behavior and live Windows qualification remain separate from source tests.
-
-- **14.7.3 Hotfix — relay security diagnostics:** add opt-in read-only relay evidence to the existing Adlice helper, including local source/installed hashes, signature status, task/process observations and bounded Windows security-event metadata. Require deployed relay bytes to match the local bundle before engine testing, require an explicit successful self-test result, and stop engine selection on security refusals, compiler failures or unverified success. Reject restricted language before relay initialization and compile the native Windows service relay before writing WSL host state or firewall rules. Existing transport, task privilege and security policy are unchanged; the specific Adlice trigger and live compatibility remain unverified.
-- **14.7.3 Hotfix — WSL networking compatibility:** accept Consomme (the current WSL name for VirtioProxy) in installer and relay detection, retain the compatible `virtioproxy` metadata spelling, and distinguish requested/saved policy from observed networking mode. Audits recognize NAT fallback, disconnected or unverified discovery without claiming transport success. Relay refresh avoids duplicate mode probes, invalidates cached targets on observed topology changes and suspends new forwarding when the backend is unverified or WSL reports disconnected networking. Prefer interface IPv4 addresses, use the hostname fallback only when necessary, exclude broadcast/invalid addresses, and constrain discovery probes to the remaining retry window. The installer now verifies selected Windows localhost HTTP routes rather than reporting a TCP listener as application readiness. Existing firewall, service-binding and host-recovery policies are unchanged. Microsoft WSL 3.0.5 Docker/socket issues require separate live qualification; this does not repair upstream WSL networking failures.
 - **Security hardening:** limit the managed QMD Docker build context; atomically replace installer-owned secret environment files and create private backup artifacts; redact common credential forms from Windows diagnostics and local web-extraction errors; retain SSRF-safe extraction, validate redirect destinations and reject credential-bearing URLs. Add advisory Docker exposure and negative Hermes API authentication checks, preserve authoritative Matrix identities across repair, bound transient Tailscale HTTPS retries, and strengthen managed agent guidance for untrusted content and sensitive data. See [Security](SECURITY.md) for implementation scope and residual risks.
 - **Resource recovery:** use the bounded fallback to verified alternate donors when a recreated container cannot safely return a prior donation. Existing memory headroom checks, CPU/RAM envelopes and swap policy remain enforced. No model limits, resource quotas, schema or dependency pin changes.
 - Classify the documented WinGet exact-list no-match HRESULT separately from errors; existing executable and registration safeguards remain. Avoid redundant starts of an already-running Windows relay, while keeping endpoint verification authoritative.
@@ -55,21 +63,21 @@
 - Windows writes a timestamped installer phase log beneath `%LOCALAPPDATA%/LatticeVale/logs/`; Linux records named reconciliation operations and failure function/line/status in `logs/installer-events.jsonl`. Run `python3 -B state-audit.py --stack . --strict --timings` from the stack directory for bounded probe timing/status on stderr. These are intentionally structured diagnostic logs, **not a complete console transcript**; collecting arbitrary upstream interactive output would risk recording credentials. A full redacted transcript and independent sub-operation restart checkpoints are not implemented in this overlay.
 
 
-## 14.7.2 same-version corrective hotfix — conditional unattended maintenance and scoped replacement
+## 14.7.2 same-version corrective patch — conditional unattended maintenance and scoped replacement
 
 - Independent catalog maintenance uses the same `available` / `none` / `unknown` precedence as `linux/check-managed-updates.py`. A confirmed eligible update proceeds automatically and is rechecked before mutation; current or unverified pins are not updated. An unknown profile does not block another confirmed eligible update. The verdict is independent of package/image refresh and Honcho server image provenance.
 - Automatic Options 1 and 6 do not open approval prompts. Upstream-required dependency, capability and security reviews are deferred without automatic consent; an explicitly invoked stack-owner `--review-required` maintenance command retains the native review workflow. This supersedes the automatic interactive handoff described below. User holds, custom sources and known unchanged refusal handling remain intact.
 - Scoped Honcho image repair now force-recreates only the verified stale API or deriver, preserving an already-aligned service and using the existing build receipt and resource recovery. A retained container, unexpected identity, wrong image or failed health check fails closed with a stage-specific diagnostic. API readiness precedes deriver replacement. No database/cache recreation or broad refresh is added.
 - Version 14.7.2 and schemas remain unchanged. Baseline `a7dd2fe51dfbc6656e32cce31db6db6d92ff4c8b`. Live Windows/WSL/Docker qualification remains separate.
 
-## 14.7.2 same-version corrective hotfix — activation and build evidence
+## 14.7.2 same-version corrective patch — activation and build evidence
 
 - A published Honcho catalog pin and successful PM dependency preparation are not the same as runtime activation. The maintenance worker selects the installed Hermes PM dependency environment before applying updates or verifying activation, then checks the selected memory provider's actual loader, declared requirements and availability. The serving gateway must prove its exact supervised identity and a lease on the selected dependency generation. A positive old-generation lease can authorize one restart per affected managed gateway and generation; shared profiles are deduplicated. Unknown evidence preserves the journal rather than repeating restarts. Fresh-agent readiness is not proof of existing chats or memory I/O.
 - Managed Honcho server builds now record a private source/tag/build-model/image receipt when the official checkout is clean and build selection and image observations remain stable. A mutable legacy tag alone cannot prove which old image is correct. On a proven managed legacy mismatch, the installer offers a narrowly scoped new build for explicit approval; it does not infer provenance from timestamps. Only an evidenced current local build may replace the owned API and deriver, in API-health-first order with the existing resource controller. Custom sources/builds/images and ambiguous ownership defer. Database/cache containers are not replaced by this path.
 - Kanban list checks have a consistent bounded readiness budget, audit distinguishes a timeout from a failed command, and final repair explicitly verifies the list command. The Webapp desktop preference and actual task execution remain independent. Independent preflight diagnostics no longer imply that a running gateway is necessarily missing. WSL may be stopped before launching the Windows installer; no pre-start of LatticeVale is required.
 - Public version 14.7.2, install-options schema 24 and resource-policy schema 13 are unchanged. Source baseline `3e86d37d05338ca1521be7c117541cf5cbd8f422`. Live Windows/WSL/Docker qualification remains required.
 
-## 14.7.2 same-version corrective hotfix — interactive managed-plugin consent
+## 14.7.2 same-version corrective patch — interactive managed-plugin consent
 
 - The upstream Honcho update requiring `honcho-ai>=2.5.0,<3` is a normal pre-publication dependency-consent refusal, not a Docker-server version failure. A proven review-required refusal now routes to the upstream interactive transaction on the installer's inherited PTY, with separate profile identity and bounded time. No `--force`, `--yes-deps`, global auto-update or pre-approved capability grants are used. User declines and known unchanged refusals do not schedule new gateway recovery.
 - The maintenance inventory covers the selected catalog Honcho provider; bundled basic Webapp authentication, Matrix and SearXNG adapters; generated LatticeVale Kanban policy and local web extraction provider; and image/Webapp-bundled Kanban and multi-agent desktop surfaces. Bundled and generated implementations retain their existing image-refresh/integration-verification owners. User UI toggles, user-chosen model-wizard plugins and unrelated catalog defaults are not adopted. The current audited Hermes catalog has only Honcho as an independently released plugin specifically selected by LatticeVale's integration questionnaire. Future upstream moves require explicit identity/ownership review rather than guessing from names.
@@ -89,7 +97,7 @@
 
 The original consolidation packaged the tagged 14.7.0 release and later changes present in
 verified base `44f3540da2c0f25d1af5a46e638960649b484251` under a new identity.
-The same-version repository hotfix below adds a bounded recovery correction;
+The same-version repository patch below adds a bounded recovery correction;
 allocator formulas, dependency/image selections and schemas are unchanged.
 
 - Version, release tag guard, prerequisite preflight, complete tracked-source syntax
@@ -98,17 +106,17 @@ allocator formulas, dependency/image selections and schemas are unchanged.
 - Earlier documentation and reviews retained under their original historical titles;
   see [PATCH-NOTES.md](PATCH-NOTES.md) for the inherited Ollama offload and review records.
 - The original consolidation retained a pending-replacement recovery limitation.
-  The same-version repository hotfix below addresses a subsequent canonical replacement.
+  The same-version repository patch below addresses a subsequent canonical replacement.
 
 ### 14.7.1 repository candidate — upstream PostgreSQL and Hermes Webapp maintenance (2026-12-08)
 
 - Detect database-default and explicit collation version drift independently in the selected managed PostgreSQL 15/16 clusters. Unversioned collations (including template0) are not drift. Inspect the application database plus the standard `postgres` and `template1` databases only; refuse custom bootstrap objects, unverified ownership, unrecognized images, insufficient privileges/space, unsupported dependent schema, or invalid indexes.
 - Before a repair, retain a private logical custom-format database dump and SHA-256 with archive listing and full SQL-decode validation. Acquire bounded locks, rebuild affected ordinary indexes and recheck validated CHECK constraints in a transaction; only then refresh recorded versions and verify the catalogs. Unsupported cases remain warnings, not silent success or blind refresh. A dump-decode check is not an executed restore test.
 - For a running authenticated installer-owned legacy Dashboard with a supported upstream Webapp renderer, attempt a journaled migration to the gateway listener on the existing internal port 9119. Preserve selected external port, bind, credentials, public URL, Windows bridge and Tailscale configuration; verify the sign-in gate, provider roster, exact served bundle and existing stack readiness gates. Recreate only Hermes, without pulls, and reconcile resource limits. Roll back managed fields and re-create the original backend if verification fails. Keep private backups and a pending rollback journal until rollback verification. User-edited or unsupported layouts are deferred. The Webapp is a different interface; sign-in may be required again and feature parity is not asserted.
-- The candidate runs migration after the existing legacy Dashboard has started, including on compatible fresh installs; native Webapp-only bootstrap for future images lacking the old backend has not been qualified or implemented. No dependency pins, allocator formulas or existing option/policy schema changes. The earlier pending resource-recovery hotfix remains byte-identical.
+- The candidate runs migration after the existing legacy Dashboard has started, including on compatible fresh installs; native Webapp-only bootstrap for future images lacking the old backend has not been qualified or implemented. No dependency pins, allocator formulas or existing option/policy schema changes. The earlier pending resource-recovery patch remains byte-identical.
 - Candidate validation: 36 isolated mock/contract tests; existing historical fixture count remains 154. PostgreSQL execution, container migration, Windows/Tailscale end-to-end behavior and full regression suite remain unqualified. Do not describe this as a fully tested release.
 
-### 14.7.1 repository hotfix — pending recovery across later Compose replacements (2026-12-08)
+### 14.7.1 repository patch — pending recovery across later Compose replacements (2026-12-08)
 
 - Validate the original pending journal, current policy fingerprint, selected-service
   topology, owned running identities and effective canonical Compose limits. Rebind
@@ -159,7 +167,7 @@ allocator formulas, dependency/image selections and schemas are unchanged.
   Live Windows/WSL workload qualification is still required before asserting
   an end-to-end performance improvement.
 
-- **Same-version security/Option 1 hotfix:** provision and preserve an installer-owned
+- **Same-version security/Option 1 patch:** provision and preserve an installer-owned
   DirectML bearer key on existing installs; authenticate Hermes/Honcho and DirectML
   self-tests, minimize public health fields, keep QMD's unauthenticated search API
   on a separate egress-enabled private bridge, verify applied network/client state,
@@ -184,9 +192,9 @@ allocator formulas, dependency/image selections and schemas are unchanged.
 
 - **Same-version Hermes image-identity follow-up:** Check effective Compose ownership and the exact owned Hermes container image ID instead of assuming a pulled stable tag is already running. Restrict the Docker check to the managed local Engine; an unavailable daemon or ambiguous observation is unknown. Record the actual container and immutable image identity, sanitized digest values and optional OCI revision label after final installer checks; display the recorded observation separately from floating tag metadata. No automatic canary admission, worker retry, resource change, database migration or rollback guarantee. Live Docker/WSL and Kanban qualification remain outstanding.
 
-- **Same-version bounded-resource and verification hotfix:** Fix the reproduced finite Docker memory-plus-swap update rejection without changing the allocation algorithm. Ordinary managed transactions retain the inspected swap-only allowance; journal and verify the paired changes by container identity. Recover exact bounded prior/applied vectors, or complete a new verified transaction only when safe; never replay an incompatible partial legacy target. Refuse unverified drift, unsafe memory reductions and unreconciled custom resource overrides. Count only verified committed decisions and above-canonical loans in qualification; reject missing or unhealthy service observations. Fail closed on backup service discovery errors, honor effective ROCm/CPU selection and explicit GPU opt-out, and resolve the Windows Desktop for Kanban export without a hard-coded account. The existing web-extraction compatibility correction remains unchanged. No new version/schema, allocator, image pin or persistent-data migration. Live installation and hardware qualification remain required.
+- **Same-version bounded-resource and verification patch:** Fix the reproduced finite Docker memory-plus-swap update rejection without changing the allocation algorithm. Ordinary managed transactions retain the inspected swap-only allowance; journal and verify the paired changes by container identity. Recover exact bounded prior/applied vectors, or complete a new verified transaction only when safe; never replay an incompatible partial legacy target. Refuse unverified drift, unsafe memory reductions and unreconciled custom resource overrides. Count only verified committed decisions and above-canonical loans in qualification; reject missing or unhealthy service observations. Fail closed on backup service discovery errors, honor effective ROCm/CPU selection and explicit GPU opt-out, and resolve the Windows Desktop for Kanban export without a hard-coded account. The existing web-extraction compatibility correction remains unchanged. No new version/schema, allocator, image pin or persistent-data migration. Live installation and hardware qualification remain required.
 
-- **Same-version web-extraction compatibility hotfix:** Replace the unavailable Hermes v0.23.5 sensitive-query helper with a local credential-name check in the generated `latticevale-local` provider. Existing managed plugins are regenerated on repair; URL normalization, destination validation, connect-time SSRF protection and bounded extraction remain intact; explicitly disable inherited proxies as required by the existing local-extraction boundary. Explicit alternate providers are preserved. No resource-controller, gateway, dependency, or search-policy changes.
+- **Same-version web-extraction compatibility patch:** Replace the unavailable Hermes v0.23.5 sensitive-query helper with a local credential-name check in the generated `latticevale-local` provider. Existing managed plugins are regenerated on repair; URL normalization, destination validation, connect-time SSRF protection and bounded extraction remain intact; explicitly disable inherited proxies as required by the existing local-extraction boundary. Explicit alternate providers are preserved. No resource-controller, gateway, dependency, or search-policy changes.
 
 ## 14.7.0 — reproducible releases, runtime qualification, and auditability
 
@@ -214,7 +222,7 @@ allocator formulas, dependency/image selections and schemas are unchanged.
 
 ## 14.6.8 (test reliability, audit transparency, function index)
 
-- **2026-11-16 recurrence hotfix:** repaired safe 32-MiB container-replacement budget rebind; a failed Option 1 now attempts to restart only its previously authenticated Windows Tailscale relay. Added focused regression coverage; live Windows functionality must be separately verified.
+- **2026-11-16 recurrence patch:** repaired safe 32-MiB container-replacement budget rebind; a failed Option 1 now attempts to restart only its previously authenticated Windows Tailscale relay. Added focused regression coverage; live Windows functionality must be separately verified.
 
 - Preserves the cumulative 14.6.7 resource-budget recovery, Docker ownership safeguards, Element/Adlice read-only signature diagnostic, and its documentation.
 - Makes the RAM-policy fixture host-independent using a test-only temporary source override; verifies both valid capacity and low-RAM rejection without changing the production admission guard.
@@ -291,7 +299,7 @@ allocator formulas, dependency/image selections and schemas are unchanged.
   unchanged. Source tests do not claim live performance gains.
 
 
-## 14.6.6 bounded-resource hotfix — 2026-11-04
+## 14.6.6 bounded-resource patch — 2026-11-04
 
 - Adds policy-v14 bounded, measurement-driven CPU and RAM rebalancing while
   retaining canonical schema/policy v13 and its safe static fallback.
@@ -312,12 +320,12 @@ allocator formulas, dependency/image selections and schemas are unchanged.
 Existing-install Option 1 checks supported managed software versions every run, without relying on the legacy 30-day refresh window. It performs managed refresh only on demonstrated upstream or package drift; unknown availability is reported and does not automatically trigger updates. Option 6 remains the explicit force-refresh path. Preserves full 14.6.5 Tailscale IPv4/IPv6 verified-HTTPS correction, including proxy bypass and non-destructive handling of false-negative Windows listener checks. Maintains schema 24, policy 13, persistent data, user overrides, and previous Windows/WSL integration.
 
 
-#### 14.6.5 QMD memory-floor hotfix (same release version)
+#### 14.6.5 QMD memory-floor patch (same release version)
 
 Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedding indexer to 1024 MiB each, within the existing conserved container budget. This addresses repeated cgroup OOM kills during `embeddinggemma-300M-Q8_0` loading under a 304 MiB indexer ceiling. The existing canonical verifier invalidates undersized same-version allocations so Resume / repair applies changed Compose limits, while respecting user-owned overrides and refusing unsupported low-memory combinations. Added model-aware floor regression checks without touching existing identities or persisted QMD data.
 
 
-## 14.6.5 same-version hotfix - 2026-10-20
+## 14.6.5 same-version patch - 2026-10-20
 
 
 **14.6.5 corrective follow-up (same release identity):** Windows integration recovery hints now save atomically with read-back verification and preserve Linux installer checkpoints. Optional event-log failures are reported separately from state-write failures. Active Docker containers retaining an OOM marker now produce an explicit post-repair warning rather than allowing a current resource-policy fingerprint to imply memory health. Memory ceilings, credentials, Matrix identities, and Tailscale authentication are unchanged.
@@ -333,7 +341,7 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 
 ## 14.6.5 - 2026-10-20
 
-### 14.6.5 corrective hotfix — shared-gateway idempotency and audit
+### 14.6.5 corrective patch — shared-gateway idempotency and audit
 
 
 - Makes the shared-gateway steady state idempotent: default `gateway.multiplex_profiles: true` is valid, while top-level/worker/disabled/malformed overrides remain repair findings.
@@ -370,16 +378,16 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 - Adds a per-run choice to skip Ubuntu APT package-index refresh when one is planned or cannot be ruled out, with an elapsed-time progress indicator. The prompt is omitted when no refresh is planned; required targeted package installs still run.
 - Streams cleanup output and scope progress, and explains before category selection that cleanup reclaims Ubuntu/Docker space without compacting the Windows-side WSL VHDX.
 - Removes the unattended-upgrades feature from current choices, summaries, durable options, and current feature documentation while retaining only ownership-proven cleanup of old LatticeVale APT policy.
-- The initial v14.6.3 release contract had **146 fixtures**. Its same-version Matrix/gateway hotfix added identity, upgrade, and route-preservation coverage, bringing the v14.6.3 contract to **147 fixtures** across six shards.
+- The initial v14.6.3 release contract had **146 fixtures**. Its same-version Matrix/gateway patch added identity, upgrade, and route-preservation coverage, bringing the v14.6.3 contract to **147 fixtures** across six shards.
 - Preserves existing Synapse identity, stores the Matrix identity domain, Element homeserver URL, and authenticated Tailscale hostname separately, and migrates installer-managed Hermes profiles to the shared gateway without overwriting user-owned standalone choices.
 
-## 14.6.2 Hotfix — 2026-10-01
+## 14.6.2 Patch — 2026-10-01
 
 - Fixes the original v14.6.2 Linux bootstrap staging typo: a duplicated `install -m 0644 ... \` prefix before the `compatibility.conf` copy caused GNU `install` to interpret the destination as a directory and abort repair/update staging.
 - Adds a dedicated regression that checks the exact copy stanza and `bash -n` syntax.
-- The Hotfix raises the current deterministic contract from the original v14.6.2 total of 145 to **146 fixtures**; the original v14.6.2 changelog entry remains historical at 145.
+- The Patch raises the current deterministic contract from the original v14.6.2 total of 145 to **146 fixtures**; the original v14.6.2 changelog entry remains historical at 145.
 - Retains the v14.6.2 latest-supported managed software policy, schema 23, refresh policy revision 5, persistent data, user overrides, database-major constraints, and PyTorch/DirectML compatibility envelope unchanged.
-- Existing installations that already created a verified pre-update backup can apply the hotfix and rerun Resume / repair or Update / repair; no uninstall or data reset is required.
+- Existing installations that already created a verified pre-update backup can apply the patch and rerun Resume / repair or Update / repair; no uninstall or data reset is required.
 
 
 > **v14.6.3 current-release update policy:** installer-managed application software now uses latest-supported stable upstream resolution when a managed refresh is due; Option 6 forces that refresh after the user chooses the per-run pre-update backup behavior (backup remains the normal choice). Explicit overrides remain preserved, stateful database/cache majors stay compatibility-bounded, and PyTorch/DirectML remains a qualified ABI envelope. Exact resolved artifacts are recorded in `data/latticevale/managed-upstreams.json`.
@@ -403,7 +411,7 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 - Regenerates `installer/SOURCE-SHA256SUMS.txt` after the final documentation changes so GitHub/PowerShell manifest verification matches the published source bytes.
 - Same-version Resume / repair reconstructs a missing exact Hermes s6 gateway slot from preserved profile state through the upstream runtime registration API, then verifies and starts only that slot; no profile recreation or credential rewrite is used. Reconcile/final gateway checkpoint revisions advance to 5.
 
-### v14.6.1 hotfix — canonical runtime-policy and DirectML repair convergence
+### v14.6.1 patch — canonical runtime-policy and DirectML repair convergence
 - Resume / repair refreshes canonical hardware/backend-derived state before runtime-policy reconciliation even when `prepare_config` remains checkpoint-complete.
 - Runtime-policy generation consumes canonical hardware CPU/RAM, canonical validation rejects CPU/RAM/hardware-fingerprint drift, and post-write verification emits classified expected/actual diagnostics.
 - DirectML-only host-gateway failure is repaired independently from healthy Docker infrastructure, preventing unnecessary broad pull/build recovery while preserving `directmlFallbackPolicy=none` fail-closed behavior.
@@ -412,14 +420,14 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 - Corrects the DirectML HTTP `Server` header to report the current 14.6.1 gateway version.
 - Adds the dedicated v14.6.1 repair regression plus an eight-option cross-version baseline gate and raises the deterministic contract to 144 fixtures.
 
-### v14.6.1 hotfix — stopped-stack Hermes API reconcile ordering
+### v14.6.1 patch — stopped-stack Hermes API reconcile ordering
 - Resume / repair no longer requires Hermes API/Dashboard readiness before the default gateway lifecycle reconciliation that restores those surfaces.
 - The existing post-gateway bounded readiness barrier remains authoritative, preserving strict health verification without the pre-restart circular failure.
 
 
 ## 14.6.1 - 2026-09-06
 
-### Live Matrix/Tailscale repair convergence hotfix
+### Live Matrix/Tailscale repair convergence patch
 - Replaces the post-restart Synapse readiness `bash -lc` probe with direct WSL argv probes so healthy Matrix instances are not rejected by Windows/WSL quoting corruption.
 - Corrects the loopback Serve target regex so `http://127.0.0.1:<port>` is recognized as the expected backend.
 - Keeps an existing `MATRIX` failure category from being overwritten as `RELAY` during final metadata reconciliation.
@@ -435,11 +443,11 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 - Saves focused remote-access diagnostics under the Windows LatticeVale log directory and records Windows DNS plus second-device validation status in installer-owned Tailscale metadata.
 - A previous saved remote `PASS` never satisfies a later run: current-run second-device proof is required whenever remote access is validated.
 
-### Matrix/Tailscale client-discovery validation hotfix
+### Matrix/Tailscale client-discovery validation patch
 - Fixes Windows Tailscale Matrix exposure accepting a remote mapping after `Set-SynapsePublicBaseUrl` failed; the installer now treats the `public_baseurl` write/restart result as part of the health contract.
 - Adds strict public `/.well-known/matrix/client` validation and requires `m.homeserver.base_url` to match the selected Tailscale HTTPS URL exactly (normalizing the trailing slash).
 - Verifies the Matrix login endpoint exposes at least one login flow before retaining the installer-owned Serve mapping. A failed client-path check disables that mapping and rolls Synapse `public_baseurl` back to localhost.
-- Leaves authentication ownership unchanged: this hotfix does not add or migrate Matrix Authentication Service (MAS), change `server_name`, or rewrite existing Matrix user IDs.
+- Leaves authentication ownership unchanged: this patch does not add or migrate Matrix Authentication Service (MAS), change `server_name`, or rewrite existing Matrix user IDs.
 - Retains installer-options schema 23, runtime-policy schema 13, managed-refresh revision 4, and the 143-fixture deterministic release contract.
 
 ### v14.6.0 same-version schema-23 / policy-13 completion
@@ -472,7 +480,7 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 
 ## 14.5.47 - 2026-09-04
 
-### Same-version Hotfix 2 — canonical resource-policy repair verification
+### Same-version Patch 2 — canonical resource-policy repair verification
 - Fixes Option 1 reaching `repair_runtime_policy`, regenerating a correct policy-v11 overlay, and then aborting because the verifier still expected an obsolete DirectML host-reserve tier.
 - Adds canonical `resource_host_memory_budget()` used by both policy generation and policy verification. DirectML uses 25% of WSL-visible RAM bounded to 2048-4096 MiB as a floor on normal host reserve; CPU/Vulkan/CUDA/ROCm base-reserve rules remain topology-specific.
 - Verification now checks `RESERVE_MIB`, `DIRECTML_HOST_RESERVE_MIB`, and `BUDGET_MIB`, preventing writer/verifier drift from being silently accepted.
@@ -480,7 +488,7 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 - Adds deterministic coverage across irregular/non-tier-aligned WSL memory allocations, CPU/Vulkan/NVIDIA/AMD managed-Ollama modes, managed-Ollama on/off, DirectML on/off, and unsafe tiny allocations that must remain fail-closed; no observed test-PC topology is a production target.
 - Release identity remains 14.5.47.
 
-### Same-version Hotfix 1 — Resume / repair schema validator
+### Same-version Patch 1 — Resume / repair schema validator
 - Fixes Option 1 `Resume / repair installation` aborting after the installer normalizes `install-options.json` to schema 21.
 - Updates the Linux `configure-stack.sh` fail-closed validator from a stale maximum schema of 20 to the current schema 21, including `repairOriginSchema`. Future schema 22+ remains rejected.
 - Strengthens the existing v14.5.47 regression fixture to execute the embedded options validator with current/future schema cases instead of only inspecting source text.
@@ -499,7 +507,7 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 
 ## 14.5.46 - 2026-09-03
 
-### WSL/DirectML stability hotfix (same release identity)
+### WSL/DirectML stability patch (same release identity)
 - Fixes Resume / repair skipping `prepare_config` and later failing in `integrations` because Honcho timeout helpers were defined only inside the skipped stage; cross-stage helpers are now available from script load time.
 - Restores conservative host headroom when DirectML is selected: the <=12 GiB CPU-Ollama 10% reserve relaxation no longer applies to the additional WSL-host DirectML process, and DirectML now keeps a bounded 25% host reserve (2-4 GiB) outside Docker.
 - Stops the DirectML gateway from overriding its own half-CPU policy with hardcoded four-thread OMP/MKL settings; compact 4-vCPU WSL instances now use two DirectML helper threads.
@@ -627,7 +635,7 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 - Clarifies provider/profile reconfiguration under the saved Local AI policy and rejects Advanced Matrix identity rebuild while shared Matrix is disabled.
 - Makes Advanced Matrix identity rebuild transactional/resumable: preserves/reuses the existing human admin and all secondary-profile identities/rooms, backs up the existing default-bot credentials and crypto store, persists a unique replacement default bot/device bootstrap, then retires only the old installer-owned default runtime identity/store; normal repair remains identity-preserving.
 
-## v14.4.84 Hotfix 1
+## v14.4.84 Patch 1
 
 - Repairs Matrix gateway startup ordering after real Element communication loss following a LatticeVale stop/start cycle. Synapse is now brought ready first, Docker DNS/API reachability is verified from inside `hermes-agent`, and default/named Matrix gateways are recycled only after that probe succeeds.
 - Audit now detects the false-running case where a gateway process exists but `synapse:8008` is unavailable inside the Hermes container.
@@ -646,9 +654,9 @@ Raised the canonical adaptive minimum for the QMD MCP/search role and CPU embedd
 
 ## 14.4.83 - 2026-08-27
 
-- **Hotfix 2:** adds `installer/Install-LatticeVale.ps1` and `installer/Uninstall-LatticeVale.ps1` as the canonical public install/uninstall entry points and updates current documentation/helper guidance to use those exact filenames.
-- Keeps the previous lowercase `installer/install.ps1` and `installer/uninstall.ps1` entry points for backward compatibility; no v14.4.83 clean/repair runtime behavior is changed by Hotfix 2.
-- Adds deterministic public-entrypoint regression coverage and regenerates exact source-manifest coverage for the two new launchers and Hotfix 2 documentation/test changes.
+- **Patch 2:** adds `installer/Install-LatticeVale.ps1` and `installer/Uninstall-LatticeVale.ps1` as the canonical public install/uninstall entry points and updates current documentation/helper guidance to use those exact filenames.
+- Keeps the previous lowercase `installer/install.ps1` and `installer/uninstall.ps1` entry points for backward compatibility; no v14.4.83 clean/repair runtime behavior is changed by Patch 2.
+- Adds deterministic public-entrypoint regression coverage and regenerates exact source-manifest coverage for the two new launchers and Patch 2 documentation/test changes.
 - Advances adaptive container resource policy from v3 to **v4**. The aggregate WSL-visible container budget and host/kernel/Docker reserve remain unchanged, but managed Ollama now receives up to a 4096 MiB protected minimum when enough budget remains after the established minima for all other enabled services. Constrained allocations continue to scale coherently instead of consuming the non-container reserve.
 - Makes policy v4 a clean-install and repair/start convergence requirement. Existing adaptive policy-v3 state is detected as stale by `configure-stack.sh`, `manage.sh`, the root stack-start helper, and `state-audit.py`, then regenerated through the existing preservation-first Compose reconciliation path.
 - Adds a root-owned `/etc/sysctl.d/99-latticevale-redis-valkey.conf` prerequisite for selected LatticeVale-managed SearXNG/Valkey or Honcho/Redis workloads and applies/verifies `vm.overcommit_memory=1` on both clean install and Resume / repair. Disabling those services does not destructively reset a sysctl value that another application may also use.
@@ -1100,7 +1108,7 @@ WSL host-audit and preservation-first regression patch.
 - Added `./manage.sh matrix-profile-finish <profile>` as the explicit completion path. It uses installer-held protected state, verifies Matrix and the exact profile gateway, waits boundedly for the existing invite to be accepted, captures/persists the E2EE recovery key, and only then marks the profile complete. Failed attempts stop the exact profile gateway and leave state retryable.
 - Added `MATRIX-SECONDARY-PROFILES.txt` in the managed WSL stack as a non-secret handoff file containing profile/user/room/version/status plus the exact finish command. Ordinary `start`, `restart`, and `update` skip profiles still marked `pending-manual`.
 - State audit treats a deliberately pending secondary Matrix profile as **CONFIGURED**, not broken, so an optional Hermes-side Matrix activation cannot make an otherwise healthy LatticeVale install fail.
-- Consolidated all historical version-specific `AUDIT-v*`, `HOTFIX-v*`, and `RELEASE-NOTES-v13.md` documents into this single `CHANGELOG.md`. General audit/security/release-process documents remain separate.
+- Consolidated all historical version-specific `AUDIT-v*`, `PATCH-v*`, and `RELEASE-NOTES-v13.md` documents into this single `CHANGELOG.md`. General audit/security/release-process documents remain separate.
 
 ## 14.3.8 — 2026-08-17
 
@@ -1109,7 +1117,7 @@ WSL host-audit and preservation-first regression patch.
 - Pinned all **LatticeVale-created** Matrix rooms to room version **10** and set installer-managed Synapse `default_room_version` to `10`. Room creation explicitly sends `room_version: "10"` and verifies the actual `m.room.create` state afterward rather than inheriting an ambient/default room version.
 - Added preservation-first migration for LatticeVale-managed rooms created by older releases at another room version (including v11): Matrix rooms are never downgraded in place. Repair backs up installer metadata, preserves the old room and existing bot identity/token, creates a replacement private encrypted v10 room, and switches only installer-owned routing. Explicitly adopted user-owned existing rooms are not silently replaced.
 - Revalidates Matrix after interactive admin-password entry so a long prompt cannot leave later profile operations assuming Synapse stayed online.
-- Added deterministic v14.3.8 Matrix-online/v10 regression coverage while retaining all v14.3.1–v14.3.7 hotfixes.
+- Added deterministic v14.3.8 Matrix-online/v10 regression coverage while retaining all v14.3.1–v14.3.7 patches.
 
 ## 14.3.7 — 2026-08-17
 
@@ -1118,7 +1126,7 @@ WSL host-audit and preservation-first regression patch.
 - Matrix profile verification and later `manage.sh` start/restart reconciliation now use the same exact s6 service state, avoiding cross-profile `gateway status` false positives.
 - Resume / repair preserves a profile directory already created by the interrupted v14.3.6 run and continues provider/Matrix provisioning after the exact service is safe for credential writes.
 - Expanded release validation so the Windows CI parser list and Linux static PowerShell compatibility/runtime-variable scans cover all eight shipped `.ps1` files, including the native Windows service relay added in v14.3.5. The opaque-runtime-source CI grep now excludes regression fixtures that intentionally contain forbidden-token literals as negative tests; the compiled-artifact scan still covers the full tree.
-- Added deterministic v14.3.7 exact-profile s6 lifecycle regression coverage while retaining all prior v14.3.x hotfixes.
+- Added deterministic v14.3.7 exact-profile s6 lifecycle regression coverage while retaining all prior v14.3.x patches.
 
 ## 14.3.6 — 2026-08-17
 
@@ -1126,7 +1134,7 @@ WSL host-audit and preservation-first regression patch.
 - Added a pipefail-safe optional env-file reader and use it for first-run/repair state that may legitimately be absent. A missing optional state file now returns an empty value so the documented fallback device ID is applied.
 - Hardened the unstable-room-version fallback so an empty filtered capability list reaches the installer's explicit diagnostic instead of being preempted by `pipefail`. `manage.sh` optional `.env` reads are also safe during incomplete installs.
 - Resume / repair reuses the one-time `secrets/matrix-bootstrap.env` written before the v14.3.5 failure, so already-created Matrix users are verified and provisioning continues instead of replacing their identity.
-- Added deterministic v14.3.6 first-bootstrap/pipefail regression coverage while retaining all prior v14.3.x hotfixes.
+- Added deterministic v14.3.6 first-bootstrap/pipefail regression coverage while retaining all prior v14.3.x patches.
 
 ## 14.3.5 — 2026-08-17
 
@@ -1137,7 +1145,7 @@ WSL host-audit and preservation-first regression patch.
 - Added an optional **native Windows Ollama** backend. It is offered only when the Windows localhost API is already running *and* the selected WSL distro exposes a Windows-host interface that LatticeVale can safely bind for a WSL-only relay. LatticeVale does not install, update, rebind, or reconfigure native Ollama.
 - The native backend can pull missing user-selected model tags through Ollama's `/api/pull` API, keeping those models in native Windows Ollama storage and allowing Windows Ollama to retain ownership of its GPU/Vulkan/ROCm backend. Hermes/Honcho are routed to the verified relay without starting the managed WSL Ollama container.
 - Added an installer-owned Windows native-service relay that binds only the detected Windows-host interface for the selected WSL instance and creates an exact-port firewall allowance scoped to that WSL IPv4. Relay startup/restart refreshes the address after WSL networking churn; it never changes `OLLAMA_HOST` or opens native Ollama on all Windows interfaces.
-- Added deterministic v14.3.5 GPU-prerequisite/repair and native-Windows-Ollama regression coverage while retaining the v14.3.4 host/vault, v14.3.3 Matrix-room, v14.3.2 native-process, and v14.3.1 StrictMode hotfixes.
+- Added deterministic v14.3.5 GPU-prerequisite/repair and native-Windows-Ollama regression coverage while retaining the v14.3.4 host/vault, v14.3.3 Matrix-room, v14.3.2 native-process, and v14.3.1 StrictMode patches.
 
 ## 14.3.4 — 2026-08-17
 
@@ -1429,7 +1437,7 @@ The installer now uses Hermes's focused `model` command for AI provider/model se
 
 RC6 distinguishes normal container startup from persistent failure, adds a bounded `manage.sh verify` command, disables SearXNG's host-bind ownership takeover, and re-verifies user-writeable installer paths after services have actually started.
 
-## v13.13.4 — native relay PowerShell parser hotfix
+## v13.13.4 — native relay PowerShell parser patch
 
 v13.13.4 fixes a deterministic parser failure caught by the v13.13.3 relay self-test. `LatticeVale-WslNativeRelay.ps1` logged errors with expandable strings containing `$DistroName:`. PowerShell treats an unbraced variable followed immediately by `:` as a scoped/provider-style variable reference, so both PowerShell 7 and Windows PowerShell 5.1 rejected the relay before it could run. The relay now uses `${DistroName}:` and regression coverage scans both shipped PowerShell entrypoints for the complete variable-before-colon bug class. This affects both fresh installs and Resume/repair runs.
 
@@ -1445,7 +1453,7 @@ v13.13.2 fixes a relay task failure observed after v13.13.1 had already complete
 
 The persistent relay no longer requests an administrator runtime token, and relay logs are rotated at each reconciliation so stale troubleshooting output cannot be mistaken for the current failure. Matrix `public_baseurl` reconciliation is now idempotent and skips Synapse restart when the value is already correct; actual changes use a longer bounded readiness check.
 
-## v13.13.1 — native relay startup stall hotfix
+## v13.13.1 — native relay startup stall patch
 
 v13.13.1 fixes the installer appearing to freeze at `Creating Windows-native WSL relay for Tailscale` after the Linux stack and all Windows-local service checks had already succeeded. The v13.13.0 relay helper invoked the full installer-owned stack recovery helper before checking whether the WSL backends were already reachable; that fallback is allowed up to 900 seconds. The parent installer simultaneously waited up to 900 seconds without progress output.
 
@@ -1461,41 +1469,41 @@ v13.13.0 also makes fresh Matrix rooms encrypted from creation, uses a stable He
 
 Windows add-on status now trusts live WinGet inventory, and the normal Windows logon startup path retries the stack startup helper rather than requiring a manual stack start after boot.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.1.md`
+### Former file: `LatticeVale-Core/PATCH-v13.1.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# v13.1 storage-repair hotfix
+# v13.1 storage-repair patch
 
-This hotfix fixes a preflight deadlock in v13: after a successful partial install consumed Docker/model space, a rerun could fall below the 50 GiB fresh-install free-space reserve and be blocked before the installer had a chance to detect the managed stack and offer Resume / repair.
+This patch fixes a preflight deadlock in v13: after a successful partial install consumed Docker/model space, a rerun could fall below the 50 GiB fresh-install free-space reserve and be blocked before the installer had a chance to detect the managed stack and offer Resume / repair.
 
-Policy after this hotfix:
+Policy after this patch:
 - Fresh/unmanaged installs: unchanged; host partition must be over 50 GiB total and have at least 50 GiB free.
 - Existing installer-managed Hermes stack: Resume / repair is allowed with at least 10 GiB host-partition free space.
 - The total-partition requirement remains unchanged.
 - Below 10 GiB free, repair remains blocked to avoid worsening a critically low-space system.
 
-No Linux stack schema/checkpoint version is changed because this is a Windows preflight-only hotfix.
+No Linux stack schema/checkpoint version is changed because this is a Windows preflight-only patch.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.2.md`
+### Former file: `LatticeVale-Core/PATCH-v13.2.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# v13.2 PowerShell HOME-collision hotfix
+# v13.2 PowerShell HOME-collision patch
 
 Fixes a Resume / repair crash on Windows PowerShell/PowerShell 7 caused by helper-function parameters named `$Home`. PowerShell variable names are case-insensitive, so `$Home` collides with the built-in read-only `$HOME` automatic variable.
 
 The affected helper parameters are now named `$LinuxHome`. Linux `$HOME` references embedded inside Bash command strings are intentionally unchanged.
 
-This hotfix includes the v13.1 storage-repair changes and does not change Linux stack/checkpoint schema version v13.
+This patch includes the v13.1 storage-repair changes and does not change Linux stack/checkpoint schema version v13.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.3.md`
+### Former file: `LatticeVale-Core/PATCH-v13.3.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# v13.3 PowerShell reserved-variable safety hotfix
+# v13.3 PowerShell reserved-variable safety patch
 
-This hotfix keeps all v13.1/v13.2 recovery changes and leaves the Linux stack/checkpoint schema at v13.
+This patch keeps all v13.1/v13.2 recovery changes and leaves the Linux stack/checkpoint schema at v13.
 
 ## Changes
 
@@ -1504,22 +1512,22 @@ This hotfix keeps all v13.1/v13.2 recovery changes and leaves the Linux stack/ch
 - Adds Bash regression coverage for assignments to shell variables reported read-only by the runtime.
 - Retains the v13.2 `$HOME`/`$Home` collision fix and v13.1 managed-repair storage exception.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.4.md`
+### Former file: `LatticeVale-Core/PATCH-v13.4.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# v13.4 hotfix
+# v13.4 patch
 
 - Trims leading/trailing whitespace from interactive timezone input before validation.
 - Blank timezone input continues to use the saved/default timezone.
 - Invalid timezone characters now reprompt instead of aborting the installer.
 - Retains all v13.1-v13.3 recovery, storage, and runtime-variable safety fixes.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.5.md`
+### Former file: `LatticeVale-Core/PATCH-v13.5.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# v13.5 hotfix
+# v13.5 patch
 
 Fixes WSL bootstrap staging for the QMD bind patch helper. v13.4 validated that
 `stack/patch-qmd-bind.py` existed in the extracted bundle but omitted it from the
@@ -1527,11 +1535,11 @@ files copied into the temporary WSL staging directory. `bootstrap.sh` therefore
 failed when installing that file. v13.5 stages the helper with the rest of the
 stack bundle.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.6.md`
+### Former file: `LatticeVale-Core/PATCH-v13.6.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# LatticeVale v13.6 hotfix
+# LatticeVale v13.6 patch
 
 Fixes interactive Hermes provider/profile setup when the Windows installer invokes the Linux bootstrap through `wsl.exe`.
 
@@ -1539,11 +1547,11 @@ The bootstrap now runs `configure-stack.sh` through `runuser --pty`, creating a 
 
 Recovery remains idempotent: profiles already created before an interruption are reused, and provider/model setup runs only when their model configuration is still incomplete.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.7.md`
+### Former file: `LatticeVale-Core/PATCH-v13.7.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# v13.7 hotfix
+# v13.7 patch
 
 Fixes Windows-to-WSL staging permissions for the existing-install audit.
 
@@ -1557,11 +1565,11 @@ the already-existing main bootstrap staging policy. The directory is always remo
 by the function's `finally` cleanup. Installed Hermes data and persistent permissions
 are unchanged.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.8.md`
+### Former file: `LatticeVale-Core/PATCH-v13.8.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# v13.8 hotfix
+# v13.8 patch
 
 Fixes profile provider/model setup failing with:
 
@@ -1576,18 +1584,18 @@ JSON with Bash `mapfile` before entering the loop, so each interactive
 `docker exec -it ... setup` inherits the PTY as intended. Existing profiles and
 provider data are preserved; incomplete profile setup resumes on rerun.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.9.md`
+### Former file: `LatticeVale-Core/PATCH-v13.9.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
-# v13.9 hotfix — clean-install hardening
+# v13.9 patch — clean-install hardening
 
 - Uses the selected Ubuntu account's actual primary UID/GID instead of assuming a same-named group.
-- Carries the exact bundle version into installer state/checkpoint fingerprints so every hotfix can revalidate prior stages safely.
+- Carries the exact bundle version into installer state/checkpoint fingerprints so every patch can revalidate prior stages safely.
 - Seals temporary WSL staging directories after Windows finishes copying and before root executes staged content.
 - Retains all v13.1-v13.8 recovery, storage, variable-safety, timezone, QMD staging, PTY, and profile-loop fixes.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.10.md`
+### Former file: `LatticeVale-Core/PATCH-v13.10.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
@@ -1595,7 +1603,7 @@ provider data are preserved; incomplete profile setup resumes on rerun.
 
 v13.10 is a full clean-install + repair portability pass over the v13.9 bundle.
 
-- Corrects `state-audit.py` so exact v13.x hotfix versions are valid and mismatched option/state versions are reported as outdated.
+- Corrects `state-audit.py` so exact v13.x patch versions are valid and mismatched option/state versions are reported as outdated.
 - Rejects Windows Server, non-amd64 Ubuntu, Docker Desktop WSL integration, active rootless Docker, and unknown/custom injected Docker daemons before the installer modifies Docker packages.
 - Requires a Hermes-compatible normal Linux user and verifies its real UID/GID, writable home, and Linux-native home filesystem.
 - Makes five Windows-facing localhost ports installer state; fresh installs retain defaults when free and automatically select safe alternatives when occupied.
@@ -1620,7 +1628,7 @@ v13.10 is a full clean-install + repair portability pass over the v13.9 bundle.
 - After Linux health checks pass, verifies each selected localhost-published service from Windows and warns instead of printing a misleading Windows URL when customized WSL networking prevents localhost forwarding.
 - Backs up pre-existing Docker APT source/key files before normalizing an incomplete Docker installation to the official Docker CE repository.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.11.md`
+### Former file: `LatticeVale-Core/PATCH-v13.11.md`
 
 # v13.11 RC4 — release-candidate permission and portability hardening
 
@@ -1666,7 +1674,7 @@ v13.10 is a full clean-install + repair portability pass over the v13.9 bundle.
 - Reconciles and verifies installer/user-owned writable roots again after containers have started; PostgreSQL/Ollama container-owned data remains excluded.
 - Adds README post-install instructions for verification, dashboard/profile checks, chat tests, and first backup.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.11-RC7.md`
+### Former file: `LatticeVale-Core/PATCH-v13.11-RC7.md`
 
 > **LatticeVale historical compatibility document.** This file is retained for regression/history context.
 
@@ -1679,7 +1687,7 @@ Post-install verifier correction:
 - A healthy Linux stack can complete verification with an explicit Windows follow-up warning.
 - Windows-side integration state remains authoritative in the PowerShell installer and is not silently marked healthy by WSL.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.12.md`
+### Former file: `LatticeVale-Core/PATCH-v13.12.md`
 
 # LatticeVale v13.12
 
@@ -1714,18 +1722,18 @@ If global `.wslconfig` explicitly uses `networkingMode=mirrored`, LatticeVale of
 
 Remote access changes only Synapse `public_baseurl`. It does not change `server_name=hermes.local` or Hermes's Docker-internal `MATRIX_HOMESERVER=http://synapse:8008`.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.12.1.md`
+### Former file: `LatticeVale-Core/PATCH-v13.12.1.md`
 
 # LatticeVale v13.12.1
 
-Quick repair-safety hotfix for the v13.12 Windows Tailscale / WSL-IP bridge migration.
+Quick repair-safety patch for the v13.12 Windows Tailscale / WSL-IP bridge migration.
 
 - Keeps the v13.12 Windows-only Tailscale architecture unchanged.
 - Existing managed installs still migrate through **Resume / repair installation**.
 - If Matrix Tailscale HTTPS verification fails after Synapse `public_baseurl` was changed, the installer now rolls `public_baseurl` back to the local Matrix URL after removing the failed Serve rule.
-- No Hermes profiles, Matrix identities/rooms/databases, Honcho data, Ollama models, QMD notes, or other persistent user data are intentionally rebuilt by this hotfix.
+- No Hermes profiles, Matrix identities/rooms/databases, Honcho data, Ollama models, QMD notes, or other persistent user data are intentionally rebuilt by this patch.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.12.2.md`
+### Former file: `LatticeVale-Core/PATCH-v13.12.2.md`
 
 # LatticeVale v13.12.2
 
@@ -1743,13 +1751,13 @@ Runtime hang hardening for repair installs:
 - Adds finite timeouts to non-interactive Windows Tailscale inspection/configuration and optional Winget installs while leaving genuine Tailscale login/user-interactive setup un-timed.
 - Keeps interactive Hermes provider/profile model wizards user-controlled rather than applying arbitrary short prompt timeouts.
 
-No database, profile, model, vault, Matrix identity, or other persistent user data is intentionally removed by this hotfix.
+No database, profile, model, vault, Matrix identity, or other persistent user data is intentionally removed by this patch.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.12.3.md`
+### Former file: `LatticeVale-Core/PATCH-v13.12.3.md`
 
 # LatticeVale v13.12.3
 
-Runtime stability hotfix for low-memory WSL/Ollama installations.
+Runtime stability patch for low-memory WSL/Ollama installations.
 
 - Replaces the unconditional 65,536-token Ollama context with a conservative context selected from memory visible inside WSL (8K on <10 GiB, 16K on <18 GiB, 32K on <34 GiB, otherwise 64K).
 - Migrates the old installer-owned 65,536 default on repair while preserving clearly user-overridden context values.
@@ -1760,11 +1768,11 @@ Runtime stability hotfix for low-memory WSL/Ollama installations.
 - Raises the parent WSL heartbeat failure threshold so the embedding operation's own bounded timeout gets a chance to finish before the parent treats heavy model loading as a dead WSL VM.
 - Preserves the v13.12.2 Windows-only Tailscale/WSL bridge design and all existing persistent data.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.12.4.md`
+### Former file: `LatticeVale-Core/PATCH-v13.12.4.md`
 
 # LatticeVale v13.12.4
 
-Windows Tailscale/WSL bridge reliability hotfix.
+Windows Tailscale/WSL bridge reliability patch.
 
 - Fixes a repair-path false-success where the Windows bridge helper could exit successfully when `wsl --list --running` did not report the selected distro, leaving `lastWslIp` blank and causing both bridge probes to fail.
 - Installer-triggered bridge refresh now explicitly starts/probes the selected WSL distro before discovering its NAT IPv4.
@@ -1772,7 +1780,7 @@ Windows Tailscale/WSL bridge reliability hotfix.
 - Bridge refresh is no longer accepted as successful unless a valid non-loopback IPv4 was persisted and every configured Windows loopback bridge port is actually reachable.
 - Preserves the v13.12.3 low-memory Ollama policy and all existing stack/data/identity behavior.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.13.0.md`
+### Former file: `LatticeVale-Core/PATCH-v13.13.0.md`
 
 # LatticeVale v13.13.0
 
@@ -1884,7 +1892,7 @@ The v13.13.0 build passes all 32 deterministic/static fixtures that can be exerc
 
 - The Hermes-local-Ollama provider verifier now checks the memory-aware context actually persisted in `.env` instead of incorrectly requiring a legacy 64K minimum. This allows the intended 8192-token policy on an approximately 8 GiB WSL VM to verify successfully.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.13.1.md`
+### Former file: `LatticeVale-Core/PATCH-v13.13.1.md`
 
 # LatticeVale v13.13.1
 
@@ -1920,7 +1928,7 @@ The stall occurred only after:
 
 The preceding Hermes `SyntaxWarning` about `venv\Scripts` is emitted by upstream Hermes Python code during Kanban initialization and is not the cause of the relay-stage wait.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.13.2.md`
+### Former file: `LatticeVale-Core/PATCH-v13.13.2.md`
 
 # LatticeVale v13.13.2
 
@@ -1941,11 +1949,11 @@ A relay failure then caused Matrix `public_baseurl` reconciliation to call `dock
 
 These changes are used by both clean install and Resume/repair.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.13.3.md`
+### Former file: `LatticeVale-Core/PATCH-v13.13.3.md`
 
 # LatticeVale v13.13.3
 
-## Relay Scheduled Task execution-context hotfix
+## Relay Scheduled Task execution-context patch
 
 A v13.13.2 repair proved the parent installer could resolve and verify the WSL NAT IPv4, but the newly registered relay Scheduled Task exited immediately with `LastTaskResult=1` before the relay emitted its first startup log line. The post-failure cleanup then deleted that exact relay script/config/task, leaving only an older manual relay file in `%LOCALAPPDATA%\LatticeVale` and making later diagnostics inspect the wrong artifact.
 
@@ -1961,11 +1969,11 @@ v13.13.3 changes the relay launch path to match the Windows configuration that w
 
 The v13.13.2 parent-side WSL-IP seed, bounded relay verification, fresh-log rotation, and idempotent Synapse rollback remain intact. These changes apply to both clean installs and Resume / repair.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.13.4.md`
+### Former file: `LatticeVale-Core/PATCH-v13.13.4.md`
 
 # LatticeVale v13.13.4
 
-## Native relay PowerShell parser hotfix
+## Native relay PowerShell parser patch
 
 A live v13.13.3 repair run reached the Windows-native relay self-test and both PowerShell 7 and Windows PowerShell 5.1 rejected `LatticeVale-WslNativeRelay.ps1`. The relay contained expandable strings with `$DistroName:`. In PowerShell, a bare variable immediately followed by a colon is parsed as a scoped/provider variable reference unless the variable name is delimited.
 
@@ -1973,9 +1981,9 @@ v13.13.4 changes those strings to `${DistroName}:`, scans both the parent instal
 
 This is a clean-install and Resume/repair fix. The failure occurs at parse time, so starting WSL or Hermes in advance cannot correct it.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.14.0.md`
+### Former file: `LatticeVale-Core/PATCH-v13.14.0.md`
 
-# LatticeVale v13.14.0 Hotfix — Clean-Install Lifecycle
+# LatticeVale v13.14.0 Patch — Clean-Install Lifecycle
 
 ## Fixed
 
@@ -1996,7 +2004,7 @@ This is a clean-install and Resume/repair fix. The failure occurs at parse time,
 - Hermes Agent is pinned to stable `v2026.8.16` (v0.20.2), released August 16, 2026.
 - The installer still requires an existing eligible Ubuntu WSL2 distro and does not create/import/unregister/convert/repair WSL distributions.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.15.0.md`
+### Former file: `LatticeVale-Core/PATCH-v13.15.0.md`
 
 # LatticeVale v13.15.0 — Matrix Trust + Tailscale Remote Access
 
@@ -2026,7 +2034,7 @@ This is a clean-install and Resume/repair fix. The failure occurs at parse time,
 - The installer still deploys only into an existing eligible Ubuntu WSL2 distro.
 - Full stack startup at Windows logon remains optional and defaults to No.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.0.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.0.md`
 
 # LatticeVale v13.16.0 — Comprehensive Repair + Aged-Install Maintenance
 
@@ -2060,7 +2068,7 @@ vault/workspace files, credentials or user-created backups. It does not run `doc
 system prune`, `docker image prune -a`, `docker volume prune`, broad container/network
 pruning, `VACUUM FULL`, or automatic WSL VHD compaction/sparse conversion.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.1.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.1.md`
 
 # LatticeVale v13.16.1 — Profile Gateway Isolation Hardening
 
@@ -2092,7 +2100,7 @@ That keeps LatticeVale deterministic and avoids carrying a fragile fork of Herme
 - Compose YAML remains valid with the existing 12-service model.
 - Existing v13.14 lifecycle, v13.15 Matrix/Tailscale, and v13.16 aged-repair regression suites all remain green.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.2.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.2.md`
 
 # LatticeVale v13.16.2 — Bounded Matrix Cross-Signing Hermes Recycle
 
@@ -2108,7 +2116,7 @@ The stage also prints explicit bounded-wait messages so a normal key-generation 
 
 The same `stage_matrix_cross_signing` function is used by clean and repair workflows, so the fix applies to both. No Matrix account, access token, room, E2EE crypto database, profile, session, memory, model, database, vault, or workspace data is reset.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.3.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.3.md`
 
 # LatticeVale v13.16.3 — Simplified Matrix Cross-Signing Completion
 
@@ -2120,9 +2128,9 @@ A successful stage requires the installer-managed recovery key to be persisted i
 
 This restores the more tolerant behavior of older LatticeVale releases without deleting Matrix crypto state, rotating the Matrix bot identity, or weakening the existing bounded Hermes restart protection added in v13.16.2.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.4.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.4.md`
 
-# LatticeVale v13.16.4 hotfix
+# LatticeVale v13.16.4 patch
 
 ## Matrix integration-stage false failure
 
@@ -2132,20 +2140,20 @@ The `apply_matrix_runtime_env` helper previously inherited the exit status of it
 
 v13.16.4 makes the helper explicitly return success after copying all present runtime values, excludes the one-time recovery-key output variable from runtime propagation, and leaves required-key enforcement to the existing live integration verifier. Persistent Matrix identity and E2EE state are unchanged.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.5.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.5.md`
 
-# LatticeVale v13.16.5 hotfix
+# LatticeVale v13.16.5 patch
 
-This hotfix addresses two related symptoms where Hermes appeared to require an open PowerShell/terminal window to remain available.
+This patch addresses two related symptoms where Hermes appeared to require an open PowerShell/terminal window to remain available.
 
 1. The long-running Windows-native Tailscale relay scheduled task now starts PowerShell with `-WindowStyle Hidden`. The relay remains a Task Scheduler-managed background process with no user-facing console to close.
 2. If Tailscale Dashboard or Matrix exposure is selected, LatticeVale reconciles old saved installs to WSL's supported `[general] instanceIdleTimeout=-1` policy so the Ubuntu service instance remains running after the launching terminal exits.
 
 The patch does not add a fake keepalive loop or `sleep infinity`, and it does not change persistent Hermes/Matrix data.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.6.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.6.md`
 
-# LatticeVale v13.16.6 hotfix
+# LatticeVale v13.16.6 patch
 
 This release folds the remaining post-v13.16.5 operational fixes into both Fresh and Resume / repair.
 
@@ -2176,9 +2184,9 @@ This release folds the remaining post-v13.16.5 operational fixes into both Fresh
 
 v13.16.1-v13.16.5 behavior remains: standalone per-profile gateways, bounded Matrix recycle, advisory cross-signing confirmation, safe optional recovery-key handling, hidden Windows relay, and supported WSL instance lifetime policy.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.7.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.7.md`
 
-# v13.16.7 hotfix — repair semantics hardening
+# v13.16.7 patch — repair semantics hardening
 
 ## Root cause
 
@@ -2201,15 +2209,15 @@ Finally, a recognized managed stack could have a missing/unreadable `install-opt
 
 No persistent Hermes, profile, Matrix, PostgreSQL, QMD, Ollama, Honcho, vault, workspace, session, memory, credential, or crypto data is intentionally deleted by this patch. Existing repair-maintenance safeguards remain unchanged.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.8.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.8.md`
 
-# v13.16.8 hotfix
+# v13.16.8 patch
 
 Repair metadata recovery now searches both LatticeVale pre-repair `installer-config.tar.gz` snapshots and ordinary `./manage.sh backup` `files.tar.gz` archives. A managed stack is also recognized from either backup type when the current `install-options.json` and state marker are unavailable. Recovered JSON must be a top-level object. If no valid persisted options exist, LatticeVale still fails closed rather than asking clean-install component questions.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.9.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.9.md`
 
-# LatticeVale v13.16.9 hotfix
+# LatticeVale v13.16.9 patch
 
 ## Fixed
 
@@ -2222,9 +2230,9 @@ Repair metadata recovery now searches both LatticeVale pre-repair `installer-con
 
 In v13.16.8, `Invoke-NativeProcessCapture` merged stdout and stderr into one `Text` value. A successful `cat ~/hermes-stack/install-options.json` could therefore return valid JSON plus a WSL startup warning. `ConvertFrom-Json` then rejected the combined text, causing Resume / repair to falsely report that both the current options file and backup snapshots were unreadable.
 
-### Former file: `LatticeVale-Core/HOTFIX-v13.16.10.md`
+### Former file: `LatticeVale-Core/PATCH-v13.16.10.md`
 
-# LatticeVale v13.16.10 hotfix
+# LatticeVale v13.16.10 patch
 
 Fixes Resume / repair when a legacy Obsidian bind mount causes `wslpath` to return the bind target instead of the underlying `/mnt/<drive>/...` source path. The converter now translates the Windows drive root only and appends the normalized relative path lexically, preserving validation while avoiding bind-mount canonicalization. The existing repair step then removes the obsolete LatticeVale `/etc/fstab` bind entry without deleting vault data.
 
@@ -2493,7 +2501,7 @@ The two interruption/resume simulations remain required after deterministic fixt
 
 ## Scope
 
-v14.3.1 is a narrow Windows PowerShell startup compatibility hotfix on top of v14.3.0. The `installer/install.ps1` dot-sources `tools/ReleaseManifest.ps1`. That verifier previously enabled StrictMode 2.0 at dot-source scope, so the setting leaked into the caller and its child installer. The first resulting failure was a read of the lazy script-scoped `HermesCompatibility` cache before the variable had been created, which causes Windows PowerShell 5.1 to throw during preflight.
+v14.3.1 is a narrow Windows PowerShell startup compatibility patch on top of v14.3.0. The `installer/install.ps1` dot-sources `tools/ReleaseManifest.ps1`. That verifier previously enabled StrictMode 2.0 at dot-source scope, so the setting leaked into the caller and its child installer. The first resulting failure was a read of the lazy script-scoped `HermesCompatibility` cache before the variable had been created, which causes Windows PowerShell 5.1 to throw during preflight.
 
 ## Fix
 
@@ -2515,7 +2523,7 @@ Release validation must assert that verifier StrictMode is function-scoped rathe
 
 ## Scope
 
-v14.3.2 is a narrow Windows native-process compatibility hotfix on top of v14.3.1. A real install launched with Windows PowerShell 5.1 reached WSL preflight, `wsl --list --quiet` produced the valid distro name `Ubuntu-24.04`, but the bounded process helper still returned `Success = $false`. The helper used `Start-Process -PassThru -NoNewWindow` and evaluated the returned process object's `ExitCode`. PowerShell has documented `Start-Process -PassThru`/`-NoNewWindow` cases where `ExitCode` is unavailable/null on the returned wrapper; PowerShell 7.5 specifically included an upstream fix for that class of behavior.
+v14.3.2 is a narrow Windows native-process compatibility patch on top of v14.3.1. A real install launched with Windows PowerShell 5.1 reached WSL preflight, `wsl --list --quiet` produced the valid distro name `Ubuntu-24.04`, but the bounded process helper still returned `Success = $false`. The helper used `Start-Process -PassThru -NoNewWindow` and evaluated the returned process object's `ExitCode`. PowerShell has documented `Start-Process -PassThru`/`-NoNewWindow` cases where `ExitCode` is unavailable/null on the returned wrapper; PowerShell 7.5 specifically included an upstream fix for that class of behavior.
 
 ## Fix
 
@@ -2567,7 +2575,7 @@ v14.3.3 fixes questionnaire ordering for secondary-profile Matrix rooms. On a fr
 
 ## Scope
 
-v14.3.4 is a preservation-focused hotfix for two issues observed on real Windows/WSL installs: fresh-install host settings being inferred from defaults, and `prepare_config` attempting `chmod 0750 vault` when the managed vault path was an external/Windows-backed target.
+v14.3.4 is a preservation-focused patch for two issues observed on real Windows/WSL installs: fresh-install host settings being inferred from defaults, and `prepare_config` attempting `chmod 0750 vault` when the managed vault path was an external/Windows-backed target.
 
 ## Invariants
 
@@ -2603,7 +2611,7 @@ References:
 
 Reviewed: 2026-08-17
 
-v14.3.5 is a preservation-focused hotfix for a real Resume / repair failure where saved `ollamaAcceleration=amd` reached Linux `prepare_config` even though the selected WSL distro did not expose `/dev/kfd` and `/dev/dri`. The result was a deterministic configuration abort rather than a recoverable questionnaire decision. The same release also adds an optional native-Windows-Ollama path for cases where Windows can provide a usable native GPU backend while the selected WSL/Docker GPU path cannot.
+v14.3.5 is a preservation-focused patch for a real Resume / repair failure where saved `ollamaAcceleration=amd` reached Linux `prepare_config` even though the selected WSL distro did not expose `/dev/kfd` and `/dev/dri`. The result was a deterministic configuration abort rather than a recoverable questionnaire decision. The same release also adds an optional native-Windows-Ollama path for cases where Windows can provide a usable native GPU backend while the selected WSL/Docker GPU path cannot.
 
 ## Invariants
 
@@ -2613,7 +2621,7 @@ v14.3.5 is a preservation-focused hotfix for a real Resume / repair failure wher
 4. **Repair does not guess.** If saved forced `amd` or `nvidia` state no longer passes the probe, Resume / repair explicitly offers: change managed policy to Auto, change it to CPU, or stop without changing the saved policy. There is no silent fallback.
 5. **Fresh/reconfigure does not accept known-unavailable forced modes.** The menu labels unavailable forced GPU choices and loops until a currently admissible choice is made. Auto remains available and may resolve to CPU.
 6. **Linux remains fail-closed.** `configure-stack.sh` retains forced-mode validation. If device/runtime state disappears after the PowerShell probe, configuration does not emit a knowingly invalid GPU overlay.
-7. **Prior hotfixes retained.** v14.3.4 explicit host-state/vault handling, v14.3.3 Matrix room ordering, v14.3.2 native process handling, and v14.3.1 StrictMode startup behavior remain unchanged.
+7. **Prior patches retained.** v14.3.4 explicit host-state/vault handling, v14.3.3 Matrix room ordering, v14.3.2 native process handling, and v14.3.1 StrictMode startup behavior remain unchanged.
 
 ## Native Windows Ollama invariants
 
@@ -2636,7 +2644,7 @@ v14.3.5 is a preservation-focused hotfix for a real Resume / repair failure wher
 
 ## Scope
 
-v14.3.6 is a preservation-focused Matrix bootstrap hotfix. On the first Matrix identity run, `secrets/matrix-bot.env` is intentionally absent until after account login/room provisioning. v14.3.5 attempted to read `MATRIX_DEVICE_ID` from that missing file with a `sed | head` command substitution while `set -Eeuo pipefail` was active. `sed` returned status 2 for the missing file, `pipefail` propagated it, and the stage aborted before the fallback `LATTICEVALE_BOT` device ID could run.
+v14.3.6 is a preservation-focused Matrix bootstrap patch. On the first Matrix identity run, `secrets/matrix-bot.env` is intentionally absent until after account login/room provisioning. v14.3.5 attempted to read `MATRIX_DEVICE_ID` from that missing file with a `sed | head` command substitution while `set -Eeuo pipefail` was active. `sed` returned status 2 for the missing file, `pipefail` propagated it, and the stage aborted before the fallback `LATTICEVALE_BOT` device ID could run.
 
 ## Fix invariants
 
@@ -2656,7 +2664,7 @@ v14.3.6 is a preservation-focused Matrix bootstrap hotfix. On the first Matrix i
 
 ## Scope
 
-v14.3.7 is a preservation-focused Hermes named-profile gateway lifecycle hotfix. A v14.3.6 run could successfully create a profile and then abort because the installer parsed `hermes -p <name> gateway status` and saw `running` after requesting stop. Upstream Hermes Docker uses one s6 slot per profile and exposes `/command/s6-svstat /run/hermes-service/gateway-<name>` as raw supervisor state; current upstream issue reports also document cross-profile status false positives and dynamic-s6 stop races.
+v14.3.7 is a preservation-focused Hermes named-profile gateway lifecycle patch. A v14.3.6 run could successfully create a profile and then abort because the installer parsed `hermes -p <name> gateway status` and saw `running` after requesting stop. Upstream Hermes Docker uses one s6 slot per profile and exposes `/command/s6-svstat /run/hermes-service/gateway-<name>` as raw supervisor state; current upstream issue reports also document cross-profile status false positives and dynamic-s6 stop races.
 
 ## Invariants
 
@@ -2679,7 +2687,7 @@ v14.3.7 is a preservation-focused Hermes named-profile gateway lifecycle hotfix.
 
 ## Scope
 
-v14.3.8 is a preservation-first Matrix reliability/room-version hotfix layered on v14.3.7. It does not replace the existing Hermes profile, WSL, native-process, vault, GPU, or native-Windows-Ollama hardening.
+v14.3.8 is a preservation-first Matrix reliability/room-version patch layered on v14.3.7. It does not replace the existing Hermes profile, WSL, native-process, vault, GPU, or native-Windows-Ollama hardening.
 
 ## Matrix online-order invariants
 
@@ -2702,7 +2710,7 @@ v14.3.8 is a preservation-first Matrix reliability/room-version hotfix layered o
 
 `tests/v14.3.8-matrix-v10-online-order-fixtures.py` verifies the fixed v10 policy, Client-Server readiness ordering, preserved-room migration markers, absence of raw pre-E2EE `/join` calls, and executable bounded join behavior for both Matrix-offline and joined cases.
 
-The broader deterministic/static suite retains all prior v14.3.1–v14.3.7 hotfix fixtures. Real Windows/WSL/Element behavior remains a platform smoke-test boundary and is not represented as proven by Linux-only fixture execution.
+The broader deterministic/static suite retains all prior v14.3.1–v14.3.7 patch fixtures. Real Windows/WSL/Element behavior remains a platform smoke-test boundary and is not represented as proven by Linux-only fixture execution.
 
 
 ### 14.6.5 preservation correction

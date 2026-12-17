@@ -1,4 +1,4 @@
-# LatticeVale v14.7.3 — Complete Features and Install Options Reference
+# LatticeVale v14.7.4 — Complete Features and Install Options Reference
 
 > **14.6.7 same-version maintenance note (2026-11-13):** Bounded-burst resource management now includes strict budget-aware recovery for independently verified canonical Docker container replacements while preserving valid dynamic leases. An optional read-only Element/Adlice diagnostic reports Windows executable provenance; it neither modifies malware protection nor guarantees a false-positive result. No new user-selected install component, version/schema change, antivirus integration, or persistent-data migration is introduced. See [Resource Policy](RESOURCE-POLICY.md), [Security](SECURITY.md), and [Testing](TESTING.md).
 
@@ -9,7 +9,7 @@
 
 > **v14.6.5:** Installer validation checks Windows Tailscale prerequisites, the local relay, Serve listener, and Matrix client API without requiring a second-device page challenge. Any permitted tailnet device can use the configured service URL after installation. Exact matching Serve routes are adopted without restarting them. Existing Synapse identity is preserved, and managed Hermes profiles migrate to the shared gateway without changing user-owned standalone settings. Mutating existing-stack runs show progress during the pre-install managed-stack backup and let you skip it for that run. Ubuntu package-index refresh shows elapsed progress and can be skipped for a run when a refresh is planned. Healthy repairs skip unnecessary pre-maintenance cache and stale-staging cleanup; low-space repairs retain the cleanup path. Installer-options schema 24 remains compatible with interim state; obsolete relay-limit data is ignored and not rewritten.
 
-> **v14.6.2 Hotfix:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The hotfix changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the hotfix and rerun the installer; no uninstall or data reset is required.
+> **v14.6.2 Patch:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The patch changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the patch and rerun the installer; no uninstall or data reset is required.
 
 
 ## v14.6.5 gateway migration recovery
@@ -29,7 +29,7 @@ Resume/repair and normal stack start first give a just-started shared gateway a 
 - DirectML host-gateway recovery is isolated from healthy Docker infrastructure; `/health` remains responsive during model-load locking, the supervisor confirms misses before replacement, and installer self-test uses bounded readiness convergence.
 - Missing ephemeral Hermes `gateway-default` / profile s6 slots can be re-registered from preserved profile state through Hermes' runtime service-manager API instead of forcing profile recreation.
 - For recognized older stacks, mutating Options **1, 2, 4, 5, and 6** perform cumulative preservation-first migration before their mode-specific action. Options **3** and **8** remain read-only; Option **7** remains isolated cleanup.
-- The current v14.7.3 release deterministic contract is **154 fixtures** across six shards, including live Hermes gateway-convergence and Matrix identity/route regressions for the 14.6.2 and 14.6.3 upgrade baselines.
+- The current v14.7.4 release deterministic contract is **154 fixtures** across six shards, including live Hermes gateway-convergence and Matrix identity/route regressions for the 14.6.2 and 14.6.3 upgrade baselines.
 
 ## v14.6.0 schema-23 / policy-13 additions
 
@@ -39,7 +39,7 @@ Resume/repair and normal stack start first give a just-started shared gateway a 
 - Conserved automatic CPU allocation: system/DirectML reservations are removed before enabled Docker services share one aggregate envelope.
 - DirectML generation uses `torch.no_grad()`; no-fallback mode cannot create or retain forced-Ollama fallback markers.
 
-> **Current managed software/source policy (v14.7.3):** installer-owned application references resolve to latest-supported stable upstream channels during a due/forced refresh. Stateful majors and the DirectML ABI remain compatibility-bounded; explicit overrides remain user-owned.
+> **Current managed software/source policy (v14.7.4):** installer-owned application references resolve to latest-supported stable upstream channels during a due/forced refresh. Stateful majors and the DirectML ABI remain compatibility-bounded; explicit overrides remain user-owned.
 
 > **v14.6.0 architecture:** canonical hardware/backend/resource state separates durable user intent from machine-derived capability. Current task docs: `QUICKSTART.md`, `INSTALLATION.md`, `REPAIR.md`, `GPU-BACKENDS.md`, `DIAGNOSTICS.md`, `RESOURCE-POLICY.md`, and `ARCHITECTURE.md`.
 
@@ -49,9 +49,9 @@ Resume/repair and normal stack start first give a just-started shared gateway a 
 
 > **v14.5.46 GPU-aware onboarding:** when local AI/Honcho requires local inference, the questionnaire inventories recognized Windows GPUs plus selected-distro WSL capability state and marks a recommended backend. NVIDIA + verified WSL `nvidia-smi` recommends managed Ollama NVIDIA; AMD + `/dev/kfd` + `/dev/dri` recommends managed Ollama ROCm; otherwise a healthy DirectML bridge recommends DirectML for AMD/Intel/Qualcomm/other recognized DX12 hardware. Selected DirectML/NVIDIA WSL prerequisites are reused or provisioned idempotently. A recommendation never substitutes for runtime proof.
 
-> **v14.5.45 PowerShell compatibility hotfix:** all LatticeVale PowerShell generic collections now use direct `.NET ::new()` construction instead of `New-Object`. Generic-list helper returns use explicit `.ToArray()` where appropriate, preventing the PowerShell 7.6 `Argument types do not match` binder failure without requiring users to patch scripts or downgrade PowerShell.
+> **v14.5.45 PowerShell compatibility patch:** all LatticeVale PowerShell generic collections now use direct `.NET ::new()` construction instead of `New-Object`. Generic-list helper returns use explicit `.ToArray()` where appropriate, preventing the PowerShell 7.6 `Argument types do not match` binder failure without requiring users to patch scripts or downgrade PowerShell.
 
-> **v14.5.44 DirectML preflight hotfix:** DirectML now checks `/dev/dxg` directly inside the selected WSL2 distro, retries the read-only check as root after a normal-user miss/failure, reports D3D12/DXCore bridge-library projection separately, and optionally runs a real tensor probe when an existing installer-owned DirectML environment is available. Probe failure is no longer treated as proof that `/dev/dxg` is missing.
+> **v14.5.44 DirectML preflight patch:** DirectML now checks `/dev/dxg` directly inside the selected WSL2 distro, retries the read-only check as root after a normal-user miss/failure, reports D3D12/DXCore bridge-library projection separately, and optionally runs a real tensor probe when an existing installer-owned DirectML environment is available. Probe failure is no longer treated as proof that `/dev/dxg` is missing.
 
 > **v14.5.43 universal repair migration:** the full installer can directly repair/migrate any older recognized installer-managed stack without intermediate releases. It proves ownership, checks version/schema/downgrade safety, takes a verified rollback backup, refreshes installer-owned files and managed pins, replays cumulative checkpoint migrations, and regenerates policy v11. Same-version repair stays local-first; unrecognized/corrupt stacks fail closed.
 > **Migration preservation rule:** v14.5.43 introduced cumulative preservation-first migration. v14.6.0 normalizes recognized historical/versionless durable choices to current schema 23 while application/user state is preserved; legacy managed Ollama with no acceleration setting remains safely adoptable as explicit CPU rather than being silently switched to GPU.
@@ -397,7 +397,7 @@ LatticeVale uses **Tailscale Serve**, not public Funnel.
 
 The v14.6.1 validation retained in v14.6.2 treats remote Matrix as a client path, not only a transport path: the Synapse `public_baseurl` update must succeed, `/_matrix/client/versions` must be reachable, `/.well-known/matrix/client` must advertise the exact Tailscale HTTPS URL, and the login endpoint must expose at least one flow. If those checks fail, the installer-owned Serve mapping is removed and the advertised base URL is rolled back to localhost.
 
-The managed Matrix stack keeps its existing authentication ownership. The inherited v14.6.1 behavior does **not** install or migrate Matrix Authentication Service (MAS), change `server_name`, or rewrite existing Matrix IDs; the hotfix is limited to making the already-selected public client URL verifiable and convergent.
+The managed Matrix stack keeps its existing authentication ownership. The inherited v14.6.1 behavior does **not** install or migrate Matrix Authentication Service (MAS), change `server_name`, or rewrite existing Matrix IDs; the patch is limited to making the already-selected public client URL verifiable and convergent.
 
 Windows loopback relay ports normally target:
 
@@ -1060,7 +1060,7 @@ This utility is for an intentional fresh Windows-WSL/LatticeVale baseline, not o
 
 LatticeVale's current design emphasizes ownership proof and preservation:
 
-v14.7.3 includes security hardening for restricted managed QMD build context, atomic private secret updates, private backup creation, credential-aware diagnostic and extraction handling, advisory exposure and negative API authentication checks, Matrix identity preservation, bounded Tailscale recovery and untrusted-content guidance. See [Security](SECURITY.md) for the precise scope and limitations.
+v14.7.4 includes security hardening for restricted managed QMD build context, atomic private secret updates, private backup creation, credential-aware diagnostic and extraction handling, advisory exposure and negative API authentication checks, Matrix identity preservation, bounded Tailscale recovery and untrusted-content guidance. See [Security](SECURITY.md) for the precise scope and limitations.
 
 - source manifest verification before normal entry points
 - readable/plain-text installer source
@@ -1146,37 +1146,37 @@ The v14.4.0 audit originally reviewed a larger set of one-off patch-note files. 
 
 Every file under `docs/legacy-patch-notes/hermes-wsl-foundry-v13/` was included in the audit as historical/compatibility lineage:
 
-- `HOTFIX-v13.1.md`
-- `HOTFIX-v13.2.md`
-- `HOTFIX-v13.3.md`
-- `HOTFIX-v13.4.md`
-- `HOTFIX-v13.5.md`
-- `HOTFIX-v13.6.md`
-- `HOTFIX-v13.7.md`
-- `HOTFIX-v13.8.md`
-- `HOTFIX-v13.9.md`
-- `HOTFIX-v13.10.md`
-- `HOTFIX-v13.11.md`
-- `HOTFIX-v13.11-RC7.md`
-- `HOTFIX-v13.12.md`
-- `HOTFIX-v13.12.1.md`
-- `HOTFIX-v13.12.2.md`
-- `HOTFIX-v13.12.3.md`
-- `HOTFIX-v13.12.4.md`
-- `HOTFIX-v13.13.0.md`
-- `HOTFIX-v13.13.1.md`
-- `HOTFIX-v13.13.2.md`
-- `HOTFIX-v13.13.3.md`
-- `HOTFIX-v13.13.4.md`
-- `HOTFIX-v13.14.0.md`
-- `HOTFIX-v13.15.0.md`
-- `HOTFIX-v13.16.0.md`
-- `HOTFIX-v13.16.1.md`
-- `HOTFIX-v13.16.2.md`
-- `HOTFIX-v13.16.3.md`
-- `HOTFIX-v13.16.4.md`
-- `HOTFIX-v13.16.5.md`
-- `HOTFIX-v13.16.6.md`
+- `PATCH-v13.1.md`
+- `PATCH-v13.2.md`
+- `PATCH-v13.3.md`
+- `PATCH-v13.4.md`
+- `PATCH-v13.5.md`
+- `PATCH-v13.6.md`
+- `PATCH-v13.7.md`
+- `PATCH-v13.8.md`
+- `PATCH-v13.9.md`
+- `PATCH-v13.10.md`
+- `PATCH-v13.11.md`
+- `PATCH-v13.11-RC7.md`
+- `PATCH-v13.12.md`
+- `PATCH-v13.12.1.md`
+- `PATCH-v13.12.2.md`
+- `PATCH-v13.12.3.md`
+- `PATCH-v13.12.4.md`
+- `PATCH-v13.13.0.md`
+- `PATCH-v13.13.1.md`
+- `PATCH-v13.13.2.md`
+- `PATCH-v13.13.3.md`
+- `PATCH-v13.13.4.md`
+- `PATCH-v13.14.0.md`
+- `PATCH-v13.15.0.md`
+- `PATCH-v13.16.0.md`
+- `PATCH-v13.16.1.md`
+- `PATCH-v13.16.2.md`
+- `PATCH-v13.16.3.md`
+- `PATCH-v13.16.4.md`
+- `PATCH-v13.16.5.md`
+- `PATCH-v13.16.6.md`
 - `README.md`
 - `RELEASE-NOTES-v13.md`
 

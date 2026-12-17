@@ -15,6 +15,8 @@ windows_hardware_b64="${5:-}"
 skip_ubuntu_apt_refresh="${6:-false}"
 refresh_prerequisites_only="${7:-false}"
 scoped_search_images="${8:-none}"
+installer_run_id="${9:-}"
+[[ -z "$installer_run_id" || "$installer_run_id" =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid installer run identity.' >&2; exit 2; }
 case "$scoped_search_images" in
   none|VALKEY_IMAGE|SEARXNG_IMAGE|SEARXNG_IMAGE,VALKEY_IMAGE|VALKEY_IMAGE,SEARXNG_IMAGE) ;;
   *) echo 'Invalid scoped search image selection.' >&2; exit 2 ;;
@@ -647,7 +649,7 @@ if [[ "$local_ai_requested" == true && "$ollama_backend" == managed && "$ollama_
 fi
 
 # The installed controller is inspected BEFORE the new release files are staged.
-# A 14.6.7 pre-hotfix controller knows --verify/--restore but not --prepare-repair.
+# A 14.6.7 pre-patch controller knows --verify/--restore but not --prepare-repair.
 # Preserve valid dynamic leases without forcing memory reductions on either path.
 # In an invalid/uncertain old snapshot, defer to the staged controller's final
 # bounded reconciliation rather than calling the old unsafe restoration path.
@@ -661,9 +663,9 @@ if [[ "$repair_run" == true && -f "$stack_dir/resource-burst-controller.py" && -
       echo 'WARNING: Saved pre-repair resource snapshot exists but live validation/recovery did not converge (see controller reason above). Final reconciliation will verify CPU/RAM; snapshot existence is not in question.' >&2
   elif runuser -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" DOCKER_HOST=unix:///var/run/docker.sock \
     python3 "$stack_dir/resource-burst-controller.py" --verify --stack "$stack_dir" >/dev/null 2>&1; then
-    echo 'Existing pre-hotfix bounded resource leases verified; preserving allocations during upgrade.'
+    echo 'Existing pre-patch bounded resource leases verified; preserving allocations during upgrade.'
   else
-    echo 'WARNING: Pre-hotfix resource snapshot is not verifiable; deferring changes until the upgraded controller checks owned live allocations.' >&2
+    echo 'WARNING: Pre-patch resource snapshot is not verifiable; deferring changes until the upgraded controller checks owned live allocations.' >&2
   fi
 fi
 
@@ -1197,9 +1199,9 @@ if [[ "$repair_refresh_pending" == true ]]; then
   scoped_search_images=none
 fi
 if [[ "$scoped_search_images" == none ]]; then
-  runuser --pty -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" bash "$stack_dir/configure-stack.sh"
+  runuser --pty -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" LATTICEVALE_INSTALLER_RUN_ID="$installer_run_id" bash "$stack_dir/configure-stack.sh"
 else
-  runuser --pty -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" LATTICEVALE_SCOPED_SEARCH_IMAGES="$scoped_search_images" bash "$stack_dir/configure-stack.sh"
+  runuser --pty -u "$linux_user" -- env HOME="$user_home" USER="$linux_user" LATTICEVALE_INSTALLER_RUN_ID="$installer_run_id" LATTICEVALE_SCOPED_SEARCH_IMAGES="$scoped_search_images" bash "$stack_dir/configure-stack.sh"
 fi
 
 # Run the optional controller as the normal WSL user, never as root or inside

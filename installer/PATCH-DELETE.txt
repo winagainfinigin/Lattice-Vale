@@ -5,3 +5,11 @@ LatticeVale-Core/tests/v14.4.84-hotfix2-reconcile-startup-fixtures.py
 LatticeVale-Core/tests/v14.4.84-hotfix2-post-gateway-readiness-fixtures.py
 LatticeVale-Core/tests/v14.4.84-hotfix2-update-backup-audit-fixtures.py
 LatticeVale-Core/stack/patch-qmd-bind.py
+
+# Superseded source paths renamed for consistent patch terminology.
+docs/HOTFIX-14.7.0-OLLAMA-OFFLOAD.md
+LatticeVale-Core/tests/v14.4.84-hotfix1-matrix-gateway-readiness-fixtures.py
+LatticeVale-Core/tests/v14.6.2-hotfix-bootstrap-staging-fixtures.py
+LatticeVale-Core/tests/v14.6.3-matrix-identity-gateway-hotfix-fixtures.py
+LatticeVale-Core/tests/v14.4.83-hotfix2-public-entrypoint-fixtures.py
+LatticeVale-Core/tests/v14.6.5-preservation-hotfix-fixtures.py

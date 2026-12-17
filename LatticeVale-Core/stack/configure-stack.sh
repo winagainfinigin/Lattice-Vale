@@ -2618,7 +2618,7 @@ PY_DIRECTML_CREDENTIAL
 }
 
 # Verifies enforcement at the actual running gateway, not merely that a token
-# exists or that authenticated requests succeed. A pre-hotfix worker accepts
+# exists or that authenticated requests succeed. A pre-patch worker accepts
 # both kinds of requests and must be restarted during Option 1.
 directml_gateway_auth_verified() {
   directml_text_enabled || return 0
@@ -3353,8 +3353,10 @@ d=json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}
 if not isinstance(d,dict): raise SystemExit('Invalid installer state object')
 d.setdefault('schema',1); d['installerVersion']=ver; d.setdefault('stages',{}); d.setdefault('history',[])
 if d.get('status')=='running':
-    d['previousInterruptedRun']={k:d.get(k) for k in ('currentStage','lastStartedAt','activeRun')}
-import os
+    d['previousInterruptedRun']={k:d.get(k) for k in ('currentStage','lastStartedAt','activeRun','runId')}
+import os,re,uuid
+run_id=os.environ.get('LATTICEVALE_INSTALLER_RUN_ID','')
+d['runId']=run_id if re.fullmatch(r'[0-9a-f]{32}',run_id) else uuid.uuid4().hex
 pid=int(sys.argv[4]); stat=Path(f'/proc/{pid}/stat').read_text(); ticks=stat[stat.rfind(')')+2:].split()[19]
 d['activeRun']={'pid':pid,'startTicks':ticks,'bootId':Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
 d['optionsHash']=h; d['status']='running'; d['lastStartedAt']=datetime.datetime.now(datetime.timezone.utc).isoformat(); d['currentStage']='startup'
@@ -3384,7 +3386,7 @@ if status=='broken': d.pop('activeRun',None); d['status']='failed'; d['lastError
 d['history']=(d['history']+[{'at':now,'stage':stage,'status':status,'revision':int(revision)}])[-100:]
 atomic_write_json(p,d)
 log=Path('logs/installer-events.jsonl'); log.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-entry={'at':now,'stage':stage,'status':status,'revision':int(revision)}
+entry={'at':now,'stage':stage,'status':status,'revision':int(revision),'runId':d.get('runId')}
 if detail: entry['detail']=detail[:500]
 with log.open('a',encoding='utf-8') as f: f.write(json.dumps(entry,separators=(',',':'))+'\n')
 log.chmod(0o600)
@@ -3450,7 +3452,7 @@ p=Path(sys.argv[1]); d=json.loads(p.read_text(encoding='utf-8')); now=datetime.d
 d.pop('activeRun',None); d['status']='complete'; d['currentStage']=None; d['lastCompletedAt']=now; d.pop('lastError',None); d.pop('lastErrorStage',None)
 atomic_write_json(p,d)
 log=Path('logs/installer-events.jsonl'); log.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-with log.open('a',encoding='utf-8') as f: f.write(json.dumps({'at':now,'stage':'installer','status':'complete'},separators=(',',':'))+'\n')
+with log.open('a',encoding='utf-8') as f: f.write(json.dumps({'at':now,'stage':'installer','status':'complete','runId':d.get('runId')},separators=(',',':'))+'\n')
 log.chmod(0o600)
 PY_STATE_FINISH
 }
@@ -7460,7 +7462,7 @@ if [[ "$(opt_bool matrix)" == true ]]; then
 fi
 record_operation compose-up
 timeout --foreground --kill-after=10s 180s docker compose up -d --pull never --no-build --remove-orphans
-# Compose considers a container 'Running' before its healthcheck becomes healthy. Hotfix 1
+# Compose considers a container 'Running' before its healthcheck becomes healthy. Patch 1
 # could therefore finish Matrix reconciliation quickly and immediately fail verify_reconcile
 # while managed Ollama was still in its normal startup period. Wait for the selected managed
 # Ollama healthcheck here so repair/fresh install only verify after the backend has settled.
@@ -7468,7 +7470,7 @@ record_operation ollama-health
 wait_managed_ollama_healthy 60
 record_operation hermes-cli-readiness
 ensure_hermes_cli_started
-# v14.6.1 hotfix: do not require the gateway-owned API/Dashboard surfaces here.
+# v14.6.1 patch: do not require the gateway-owned API/Dashboard surfaces here.
 # A stopped-stack repair can bring the container/CLI up before the default gateway has
 # completed its lifecycle reconciliation; gating HTTP here aborts before the exact
 # start/restart below gets a chance to restore those surfaces. The existing bounded
@@ -7541,7 +7543,7 @@ if [[ "$(opt_bool honcho)" == true ]]; then
   wait_http Honcho http://127.0.0.1:${HONCHO_HOST_PORT}/health 90 || return 1
 fi
 # The default gateway restart above also restarts the gateway-owned API/Dashboard server.
-# Hotfix 2 waited for these surfaces before that restart, then verified them immediately
+# Patch 2 waited for these surfaces before that restart, then verified them immediately
 # afterward. Put the readiness barrier after the final lifecycle mutation instead.
 record_operation gateway-api-dashboard-readiness
 wait_hermes_gateway_surfaces 'reconcile gateway restart' 60

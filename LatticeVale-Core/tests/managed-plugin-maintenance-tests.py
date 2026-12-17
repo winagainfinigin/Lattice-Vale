@@ -490,6 +490,21 @@ class RuntimeObservationTests(unittest.TestCase):
         self.assertEqual(len(d.call_args_list),3)
         self.assertTrue(all(x.args[0][0] in ('compose','image','container') for x in d.call_args_list))
 
+    def test_equivalent_platform_provenance_precedes_raw_tag_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve(); (root/'managed-upstreams.py').write_text('# mock scoped helper')
+            model={'name':'hermesstack','services':{k:{'image':'hermes-honcho:local'} for k in ('honcho-api','honcho-deriver')}}
+            rows=[{'Image':'sha256:'+'a'*64,'State':{'Running':True},'Config':{'Labels':{
+                'com.docker.compose.project':'hermesstack','com.docker.compose.service':k,
+                'com.docker.compose.project.working_dir':str(root)}}} for k in model['services']]
+            def proc(text,rc=0):return subprocess.CompletedProcess([],rc,text,'')
+            for rc,text,prefix in [(0,'Managed Honcho runtime: running Honcho image identity matches local tag and managed build receipt','CURRENT'),
+                    (0,'Managed Honcho runtime: running Honcho image identity matches local tag (build provenance not established)','UNVERIFIED'),
+                    (10,'Managed Honcho runtime: verified current managed build differs from owned running containers','UNVERIFIED')]:
+                with patch.object(host,'docker',side_effect=[proc(json.dumps(model)),proc('sha256:'+'b'*64),proc(json.dumps(rows))]), patch.object(host.os,'geteuid',return_value=1000), patch.object(host.subprocess,'run',return_value=proc(text,rc)) as scoped:
+                    self.assertTrue(host.honcho_runtime_observation(root).startswith(prefix))
+                    self.assertNotIn('--apply',scoped.call_args.args[0])
+
     def test_script_wiring_and_independent_scope(self):
         ps=(ROOT/'Install-LatticeVale.ps1').read_text()
         block=ps.split('# Catalog plugins are an independent maintenance scope.',1)[1].split('$aptRefreshNeeded =',1)[0]

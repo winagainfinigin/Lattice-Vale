@@ -236,7 +236,7 @@ for mem in ram_samples:
                 minimum += 64 + 192
             if qmd:
                 # Default QMD embedding worker and MCP/search role need their
-                # protected CPU-model runtime budgets, not the pre-hotfix 192 MiB.
+                # protected CPU-model runtime budgets, not the pre-patch 192 MiB.
                 minimum += 1024 + 1024
             if honcho:
                 minimum += 192 + 64 + 384 + 256
@@ -408,6 +408,18 @@ with tempfile.TemporaryDirectory() as td:
     cpu = classify_backends(hw(), auto, stack, compat)
     assert cpu["selection"]["inferenceBackend"] == "cpu"
     assert cpu["qualification"]["qualifiedForCoreStack"] is True
+
+    # Native Windows process readiness is observable but does not invalidate a
+    # managed Ollama policy when no native backend was selected.
+    native_hw=hw()
+    native_hw['windows']['nativeOllama']={'installed':True,'processRunning':False,'apiReady':False}
+    managed_options=dict(auto,ollamaBackend='managed')
+    native_before=classify_backends(native_hw,managed_options,stack,compat)
+    native_hw['windows']['nativeOllama'].update(processRunning=True,apiReady=True)
+    native_after=classify_backends(native_hw,managed_options,stack,compat)
+    assert native_before['backendFingerprint']==native_after['backendFingerprint']
+    assert native_before['capabilities']['windows-native']['available'] is False
+    assert native_after['capabilities']['windows-native']['available'] is True
 
     gpu_off = dict(base_options, useGpuAcceleration=False)
     off = classify_backends(hw(dxg=True, nvidia=True, gpus=[amd_gpu]), gpu_off, stack, compat)

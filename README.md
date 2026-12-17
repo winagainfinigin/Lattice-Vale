@@ -1,28 +1,25 @@
-# LatticeVale v14.7.3
+# LatticeVale v14.7.4
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 
-## What’s new in 14.7.3 — security and reliability
+## What’s new in 14.7.4 — cumulative patches and reliability
 
-- **Security:** private build contexts, secrets and backups; safer credential handling, web extraction, authentication checks and relay diagnostics. Relay self-tests verify source integrity and respect application-control refusals.
-- **Resource recovery:** preserve verified CPU/RAM allocations across container replacements and compatible policy changes; defer unsafe reductions and restore previously active scheduling only after validation. Existing resource budgets and safety margins remain intact.
-- **Maintenance:** safer Hermes dependency locking, mount-aware storage measurement, exact Windows shortcut ownership and preserved user configuration.
-- **Networking:** WSL NAT/Consomme (VirtioProxy) compatibility, bounded relay recovery, HTTP readiness and verified Matrix identity-domain delegation without changing identities or DNS.
-- **Verification:** optional Honcho embedding test (`./manage.sh verify-honcho-embedding`), clearer inference and service-health reporting, and corrected WinGet classification.
+- **Security and networking:** preserves private build contexts, authenticated services, application-control-aware relay checks, WSL NAT/VirtioProxy compatibility and verified Matrix delegation.
+- **Resource recovery:** carries forward transactional policy and replacement recovery; checks live allocation bounds independently of snapshot matching and distinguishes transient hardware observations from identity.
+- **Maintenance:** retains dependency-lock deferral, mount-aware storage measurement, exact shortcut checks and platform-aware Honcho runtime verification.
+- **Windows relay:** preserves verified matching running relays rather than competing for their instance mutex.
+- **Diagnostics and releases:** clearer lifecycle outcomes, optional embedding verification, consistent patch terminology and manifest-verified cumulative release packaging.
 
-See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md),
-[resource policy](docs/RESOURCE-POLICY.md), [security](docs/SECURITY.md) and
-[release identity](docs/RELEASE.md) for details. Live cross-hardware, inference,
-remote-device and antivirus qualification remain separate; upstream WSL/Hermes defects
-and unverified Matrix discovery are not claimed fixed. Changed-files ZIPs are source-tree overlays.
+See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md), [resource policy](docs/RESOURCE-POLICY.md), [security](docs/SECURITY.md) and [release identity](docs/RELEASE.md). Native Windows/WSL, remote-device and inference qualification remain separate from source tests. Changed-files ZIPs are source-tree overlays.
 
 ## Release history — major features and their introduction
 
-Selected feature-bearing milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.3; later releases may change their implementation, defaults, or prerequisites. Routine bug fixes, documentation-only releases and maintenance-only releases without major capabilities are omitted. Same-version feature overlays are included under their release number. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
+Selected feature-bearing milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.4; later releases may change their implementation, defaults, or prerequisites. Routine bug fixes, documentation-only releases and maintenance-only releases without major capabilities are omitted. Same-version feature overlays are included under their release number. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
 
 | Introduced or expanded in | Major feature improvement |
 | --- | --- |
-| **v14.7.3** | Security hardening and relay validation; safe resource-policy and container-replacement recovery; dependency, storage and shortcut reliability; WSL/Matrix networking compatibility; optional Honcho embedding verification. |
+| **v14.7.4** | Cumulative patches: policy and replacement recovery, dependency/storage/shortcut reliability, relay and WSL/Matrix compatibility, resource verification and diagnostics. |
+| v14.7.3 | Security hardening, alternate-donor resource recovery, WinGet classification and optional Honcho embedding verification. |
 | v14.7.2 | Automatic official Honcho catalog plugin maintenance with profile-level activation checks; scoped Valkey/SearXNG, Honcho and QMD reconciliation; exact build receipts, deployed-image alignment audit, QMD indexing records, structured Windows phase/Linux operation logs, timed audit probes, manifest-based QC and statistics-based database maintenance; eligible catalog updates protect user pins and upstream consent, with activation assessed separately. |
 | v14.7.1 | **New Dashboard: upstream gateway-hosted Hermes Webapp**, with authenticated migration, preserved ports/credentials/public URL/Tailscale routes and guarded rollback; upstream Kanban and multi-agent surfaces, with possible re-sign-in, no legacy parity guarantee, deferred customized layouts and no native Webapp-only bootstrap; PostgreSQL collation maintenance with validated logical backups; private QMD network and authenticated DirectML gateway. |
 | v14.7.0 | Reproducible manifest-built release archives with commit provenance and checksums; resource decision history (`resources --explain` / `--json`); redacting Hermes/Kanban audit tools and opt-in disposable-stack live qualification. |
@@ -81,9 +78,9 @@ Read-only diagnosis includes `./manage.sh repair --plan`; the secret-free
 `resource-policy-report.txt` records derived resource budgets. Derivation proceeds
 **options → hardware → backend capability/health → resource policy → generated runtime configuration**.
 
-For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.3 installer source release and choose **Resume / repair installation**.
+For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.4 installer source release and choose **Resume / repair installation**.
 Changed-files ZIPs are **source-tree overlays**; never extract it directly into a live `~/hermes-stack`.
-Historical hotfix archives are **not a v14.7.3 installation requirement**.
+Historical patch archives are **not a v14.7.4 installation requirement**.
 The v14.6.6 update-on-availability policy uses the v14.6.2 upstream resolver **without an elapsed-day gate**;
 a **bundle-version change by itself** does not trigger an unrelated managed software refresh.
 
@@ -91,7 +88,7 @@ a **bundle-version change by itself** does not trigger an unrelated managed soft
 
 The v14.6.2 bootstrap staging correction, v14.6.6 CPU/RAM demand scheduler,
 v14.6.7/8 transaction/rebind protections and v14.6.9 memory-pressure safeguards
-are inherited by v14.7.3. Their individual patch instructions belong in
+are inherited by v14.7.4. Their individual patch instructions belong in
 [CHANGELOG.md](docs/CHANGELOG.md), not this current-release guide.
 
 The earlier **Ubuntu Pro integration removed** policy does not uninstall an

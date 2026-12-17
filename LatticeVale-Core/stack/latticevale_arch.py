@@ -506,6 +506,24 @@ def _windows_gpu_normalize(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def stable_hardware_material(payload: dict[str, Any]) -> dict[str, Any]:
+    """Canonical policy identity, separate from diagnostic probe evidence."""
+    windows = dict(payload['windows'])
+    windows.pop('nativeOllama', None)  # software readiness is not physical hardware identity
+    wsl = dict(payload['wsl'])
+    for key in ('nvidiaSmi', 'vulkan'):
+        wsl[key] = {k: v for k, v in (wsl.get(key) or {}).items() if k not in ('exitCode', 'error')}
+    def normalize(value):
+        if isinstance(value, dict):
+            return {k: normalize(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return sorted((normalize(v) for v in value), key=canonical_json_bytes)
+        return value
+    return normalize({'windows': windows, 'wsl': wsl,
+                      'qualification': payload['qualification'],
+                      'directmlPrerequisites': payload['directmlPrerequisites']})
+
+
 def probe_hardware(stack: Path, compat: dict[str, str], windows_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
     windows_snapshot = windows_snapshot if isinstance(windows_snapshot, dict) else {}
     cpus = visible_cpu_count()
@@ -556,7 +574,11 @@ def probe_hardware(stack: Path, compat: dict[str, str], windows_snapshot: dict[s
         if vulkan_code == 0:
             vulkan_devices = [m.group(1).strip() for m in re.finditer(r"deviceName\s*=\s*(.+)", vulkan_out)]
 
-    windows_gpus = [_windows_gpu_normalize(x) for x in (windows_snapshot.get("gpus") or []) if isinstance(x, dict)]
+    windows_gpus = sorted((_windows_gpu_normalize(x) for x in (windows_snapshot.get("gpus") or []) if isinstance(x, dict)), key=canonical_json_bytes)
+    drm_adapters = sorted(drm_adapters, key=canonical_json_bytes)
+    nvidia_rows = sorted(nvidia_rows, key=canonical_json_bytes)
+    vulkan_devices = sorted(vulkan_devices)
+    dri_render = sorted(dri_render)
     try:
         windows_build = int(windows_snapshot.get("windowsBuild") or 0)
     except Exception:
@@ -640,12 +662,7 @@ def probe_hardware(stack: Path, compat: dict[str, str], windows_snapshot: dict[s
             "bridgeLibrariesReady": all(bool((bridge.get(name) or {}).get("present")) for name in ("libd3d12.so", "libd3d12core.so", "libdxcore.so")),
         },
     }
-    payload["hardwareFingerprint"] = fingerprint({
-        "windows": payload["windows"],
-        "wsl": payload["wsl"],
-        "qualification": payload["qualification"],
-        "directmlPrerequisites": payload["directmlPrerequisites"],
-    })
+    payload["hardwareFingerprint"] = fingerprint(stable_hardware_material(payload))
     return payload
 
 
@@ -1024,7 +1041,8 @@ def classify_backends(hardware: dict[str, Any], options: dict[str, Any], stack: 
         selected = policy_selected
         selection_reason = "BACKEND_AUTO_SELECTED"
 
-    gpu_available = gpu_enabled and any(bool(caps[name].get("available")) for name in ("directml", "cuda", "rocm", "vulkan", "windows-native"))
+    gpu_available = gpu_enabled and any(bool(caps[name].get("available")) for name in ("directml", "cuda", "rocm", "vulkan", "windows-native")
+                                        if name != "windows-native" or windows_native_selected)
     qualification_observed = hardware.get("qualification") if isinstance(hardware.get("qualification"), dict) else {}
     core_ok = bool(qualification_observed.get("observedCorePrerequisitesSatisfied", True))
     qualification = {
@@ -1045,7 +1063,7 @@ def classify_backends(hardware: dict[str, Any], options: dict[str, Any], stack: 
     else:
         fallback_chain = []
         for candidate in ("cuda", "rocm", "vulkan", "windows-native", "cpu"):
-            if candidate == selected:
+            if candidate == selected or (candidate == "windows-native" and not windows_native_selected):
                 continue
             if gpu_enabled and _capability_usable(caps[candidate]):
                 fallback_chain.append(candidate)
@@ -1092,6 +1110,8 @@ def classify_backends(hardware: dict[str, Any], options: dict[str, Any], stack: 
 
     policy_caps: dict[str, Any] = {}
     for name, cap in caps.items():
+        if name == "windows-native" and not windows_native_selected:
+            continue
         policy_caps[name] = {
             "structuralStatus": cap.get("structuralStatus"),
             "structuralReasonCode": cap.get("structuralReasonCode"),
@@ -1176,7 +1196,7 @@ def host_memory_budget(mem_mib: int, accel: str, managed_ollama: bool, directml_
         directml = _clamp_int(int(mem_mib * 0.28), dml_floor, directml_cap)
         reserve = max(reserve, directml)
 
-    # GPU hotfix: the old unconditional 28% reserve is appropriate for an
+    # GPU patch: the old unconditional 28% reserve is appropriate for an
     # unverified or shared/UMA DirectML adapter, but can make a discrete GPU
     # impossible to select even when its VRAM can hold the accelerator payload.
     # Rebalance only the *discretionary* part of that reserve if the canonical

@@ -14,6 +14,9 @@ $script:HermesCompatibility = $null
 $script:RequireExplicitQuestionnaireChoices = $false
 $script:RemoteAccessLogPath = ''
 $script:InstallerPhaseLogPath = ''
+$script:InstallerRunId = [Guid]::NewGuid().ToString('N')
+$script:InstallerRunStarted = [DateTime]::UtcNow
+$script:InstallerTerminalOutcome = 'interrupted-or-unclassified'
 try {
     if ($env:LOCALAPPDATA) {
         $phaseDir = Join-Path $env:LOCALAPPDATA 'LatticeVale\logs'
@@ -36,7 +39,7 @@ function Start-LatticeValeRemoteAccessLog {
         New-Item -ItemType Directory -Path $base -Force | Out-Null
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         $script:RemoteAccessLogPath = Join-Path $base "remote-access-$stamp.log"
-        [IO.File]::WriteAllText($script:RemoteAccessLogPath, ("LatticeVale v{0} remote-access diagnostics`r`nStarted: {1:o}`r`n" -f $script:bundleVersion,(Get-Date)), [Text.Encoding]::UTF8)
+        [IO.File]::WriteAllText($script:RemoteAccessLogPath, ("LatticeVale v{0} remote-access diagnostics`r`nStarted: {1:o}`r`nRun ID: {2}`r`n" -f $script:bundleVersion,(Get-Date),$script:InstallerRunId), [Text.Encoding]::UTF8)
         return $script:RemoteAccessLogPath
     } catch {
         $script:RemoteAccessLogPath = ''
@@ -3317,6 +3320,11 @@ function Get-LatticeValeRepairOriginInfo(
         ($stateVersion -eq '' -or $stateVersion -eq $optionVersion) -and $optionSchema -eq $CurrentSchema) {
         $maintenanceUpgrade = $true
     }
+    # Patch consolidation preserves the existing runtime and option contracts.
+    if ($BundleVersion -eq '14.7.4' -and $optionVersion -in @('14.7.2','14.7.3') -and
+        ($stateVersion -eq '' -or $stateVersion -eq $optionVersion) -and $optionSchema -eq $CurrentSchema) {
+        $maintenanceUpgrade = $true
+    }
     $needsMigration = ($versionMismatch -and -not $maintenanceUpgrade) -or $schemaMismatch -or $metadataMismatch
 
     $origin = if (-not [string]::IsNullOrWhiteSpace($optionVersion)) { $optionVersion } elseif (-not [string]::IsNullOrWhiteSpace($stateVersion)) { $stateVersion } else { 'legacy/unknown' }
@@ -5011,6 +5019,7 @@ function Select-ExistingUbuntuDistro([string]$RequestedName, [object[]]$Installe
 
     if ($eligible.Count -eq 1) {
         if (-not (Read-ChoiceExplicit "Use '$($eligible[0].Name)'?" "Docker and the selected LatticeVale services will be installed into this existing Ubuntu $($eligible[0].UbuntuVersion) WSL2 distro." 'Installer stops; the distro is left unchanged.' $true)) {
+            $script:InstallerTerminalOutcome = 'cancelled'
             throw 'No existing distro was selected.'
         }
         return $eligible[0]
@@ -5113,6 +5122,7 @@ function Select-ExistingLinuxUser([string]$Name) {
     if ($users.Count -eq 1) {
         Write-Info "Exactly one compatible existing Ubuntu user was detected: '$($users[0])'."
         if (-not (Read-ChoiceExplicit "Use Ubuntu user '$($users[0])' for Hermes?" "LatticeVale will install the stack in this detected user's actual Linux home directory." 'Installer stops; no Linux account or home path is guessed.' $true)) {
+            $script:InstallerTerminalOutcome = 'cancelled'
             throw 'No existing Ubuntu user was selected.'
         }
         return [string]$users[0]
@@ -5885,31 +5895,34 @@ function Test-LatticeValeExistingRelaySafeToPreserve(
         if ([int]$cfg.schema -ne 5 -or [string]$cfg.transport -ne 'windows-native-tcp-relay' -or
             [string]$cfg.distroName -ne $Name) { return $false }
         $expected = @{}
-        if ($DashboardEnabled) { $expected['Dashboard'] = @($DashboardBackend, $DashboardBridge, '/') }
-        if ($MatrixEnabled) { $expected['Matrix'] = @($MatrixBackend, $MatrixBridge, '/_matrix/client/versions') }
+        if ($DashboardEnabled) { $expected['Dashboard'] = @($DashboardBackend, $DashboardBridge, '/', 64) }
+        if ($MatrixEnabled) { $expected['Matrix'] = @($MatrixBackend, $MatrixBridge, '/_matrix/client/versions', 512) }
         $enabled = @($cfg.services | Where-Object { $_.enabled -eq $true })
-        if ($enabled.Count -ne $expected.Count -or $enabled.Count -lt 1) { return $false }
+        if ($enabled.Count -ne $expected.Count -or $enabled.Count -lt 1 -or @($cfg.services).Count -ne $expected.Count) { return $false }
         $ownedPids = @{}
+        $relayPid = 0
         foreach ($service in $enabled) {
             $label = [string]$service.label
             if (-not $expected.ContainsKey($label)) { return $false }
             if ([int]$service.backendPort -ne [int]$expected[$label][0] -or
                 [int]$service.bridgePort -ne [int]$expected[$label][1] -or
-                [string]$service.probePath -ne [string]$expected[$label][2]) { return $false }
+                [string]$service.probePath -ne [string]$expected[$label][2] -or
+                [int]$service.maxConnections -ne [int]$expected[$label][3]) { return $false }
             $port = [int]$service.bridgePort
             if ($port -lt 1024 -or $port -gt 65535) { return $false }
-            $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop |
-                Where-Object { $_.LocalAddress -in @('127.0.0.1','::1') })
+            $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop)
             if ($listeners.Count -lt 1) { return $false }
             $validOwner = $false
             foreach ($listener in $listeners) {
                 $listenerPid = [int]$listener.OwningProcess
-                if ($listenerPid -le 0) { continue }
+                if ($listenerPid -le 0 -or $listener.LocalAddress -notin @('127.0.0.1','::1')) { return $false }
+                if ($relayPid -ne 0 -and $listenerPid -ne $relayPid) { return $false }
                 $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
-                if ($null -eq $proc -or [string]$proc.Name -notin @('powershell.exe','pwsh.exe')) { continue }
+                if ($null -eq $proc -or [string]$proc.Name -notin @('powershell.exe','pwsh.exe')) { return $false }
                 $command = [string]$proc.CommandLine
                 if ($command.IndexOf([string]$Paths.Script, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
-                    $command.IndexOf([string]$Paths.Config, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+                    $command.IndexOf([string]$Paths.Config, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+                $relayPid = $listenerPid
                 $validOwner = $true
             }
             if (-not $validOwner) { return $false }
@@ -6138,9 +6151,14 @@ function Write-LatticeValeBridgeConfig(
     # replacing its script/config so the next start always consumes this version.
     # Repair runs must fail fast rather than starting a second copy against a stale
     # mutex/listener and then waiting silently for the verification deadline.
+    $priorRelayTask = Get-ScheduledTask -TaskName $paths.TaskName -ErrorAction SilentlyContinue
+    if ($priorRelayTask -and -not (Test-LatticeValeBridgeTaskOwned $paths)) {
+        throw 'Existing same-name Windows relay task ownership is unverified; leaving it unchanged.'
+    }
     if (-not (Stop-LatticeValeBridgeTaskAndWait $paths.TaskName 15)) {
         throw "Could not stop the prior installer-owned Windows WSL relay task '$($paths.TaskName)'."
     }
+    [void](Stop-LatticeValeOwnedBridgeProcesses $paths)
 
     # Do not mix a new task failure with stale troubleshooting output from an old
     # manual/installer relay. Preserve one previous log for forensics, then start
@@ -7853,6 +7871,8 @@ function Ensure-WindowsTailscaleConnected([string]$TailscaleExe) {
     return $status
 }
 
+Write-InstallerPhaseLog ("Run ID: {0}" -f $script:InstallerRunId)
+try {
 Write-Step 'Preflight'
 if (-not [string]::IsNullOrWhiteSpace($DistroName) -and ($DistroName.Length -gt 128 -or $DistroName -match '[\x00-\x1F"]')) {
     throw 'DistroName must be a valid registered WSL distribution name without control characters or double quotes.'
@@ -8049,6 +8069,7 @@ switch ($stackState) {
             3 {
                 $installMode = 'verify'
                 $auditText = Show-LatticeValeReadOnlyVerification $DistroName $linuxUser $linuxHome $existingOptions
+                $script:InstallerTerminalOutcome = 'verification-complete'
                 exit 0
             }
             4 {
@@ -8086,6 +8107,7 @@ switch ($stackState) {
                     }
                     4 {
                         $auditText = Show-LatticeValeReadOnlyVerification $DistroName $linuxUser $linuxHome $existingOptions
+                        $script:InstallerTerminalOutcome = 'verification-complete'
                         exit 0
                     }
                 }
@@ -8132,6 +8154,7 @@ switch ($stackState) {
                         }
                         9 {
                             Write-Info 'Cleanup cancelled. No cleanup action was executed.'
+                            $script:InstallerTerminalOutcome = 'cancelled'
                             exit 0
                         }
                     }
@@ -8139,10 +8162,12 @@ switch ($stackState) {
                 }
                 if (-not (Read-ChoiceExplicit 'Run the selected cleanup now?' "Selected categories: $($cleanupScopes -join ', '). The cleanup helper validates current managed state before deleting anything." 'Exit without cleanup.' $false $false)) {
                     Write-Info 'Cleanup cancelled. No cleanup action was executed.'
+                    $script:InstallerTerminalOutcome = 'cancelled'
                     exit 0
                 }
                 Invoke-LatticeValeCleanupMaintenance $DistroName $stackLinuxPath $cleanupScopes $DistroStoragePath
                 Write-Host "`nCleanup maintenance complete. Normal installer/repair stages were not run." -ForegroundColor Green
+                $script:InstallerTerminalOutcome = 'cleanup-complete'
                 exit 0
             }
             8 {
@@ -8152,11 +8177,12 @@ switch ($stackState) {
                 Write-LatticeValeGpuAccelerationPlan $gpuPlan
                 [void](Show-LatticeValeReadOnlyVerification $DistroName $linuxUser $linuxHome $existingOptions)
                 Write-Info 'No installer-managed files, packages, services, WSL settings, or application data were changed.'
+                $script:InstallerTerminalOutcome = 'diagnostics-complete'
                 exit 0
             }
         }
 
-        # v14.6.1 hotfix: cumulative migration is a property of an older proven managed
+        # v14.6.1 patch: cumulative migration is a property of an older proven managed
         # stack plus a mutating operation, not a special privilege of Option 1.  This
         # preserves the v14.5.2 option semantics while allowing Options 2/4/5/6 to be
         # chosen directly against an older stack without running current schema/stages
@@ -9273,7 +9299,7 @@ if ($tailscaleDashboard -or $tailscaleMatrix) {
     $oldDashboardBridge = if ($priorDashboardBridgePort -ge 1024 -and $priorDashboardBridgePort -le 65535) { $priorDashboardBridgePort } else { $dashboardBridgePort }
     $oldMatrixBridge = if ($priorMatrixBridgePort -ge 1024 -and $priorMatrixBridgePort -le 65535) { $priorMatrixBridgePort } else { $matrixBridgePort }
     $oldNetworkingMode = ''
-    try { $oldNetworkingMode = $oldNetworkingMode } catch { }
+    try { $oldNetworkingMode = Get-WslNetworkingMode $DistroName } catch { }
     $script:BridgeRestoreSpec = [pscustomobject]@{
         DashboardEnabled = [bool]$tailscaleDashboard
         MatrixEnabled = [bool]$tailscaleMatrix
@@ -9553,6 +9579,7 @@ if (-not (Read-ChoiceExplicit 'Proceed with installation?' 'Confirms the selecte
         [void](Restore-LatticeValeVerifiedBridgeAfterFailedRepair $script:BridgeRestoreOnFailedRepair $DistroName $script:BridgeRestoreSpec)
     }
     Write-Host 'Installation cancelled; managed Linux stack files were not changed.'
+    $script:InstallerTerminalOutcome = 'cancelled'
     exit 0
 }
 
@@ -9884,7 +9911,7 @@ try {
     $refreshPrerequisitesOnlyArg = if ($refreshPrerequisitesOnly) { 'true' } else { 'false' }
     $linuxInstallStarted = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     try {
-        Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg, $scopedSearchImages) 14400 30 20 4
+        Invoke-LatticeValeWslInteractiveGuarded $DistroName @('-d', $DistroName, '-u', 'root', '--', 'bash', "$stageLinux/linux/bootstrap.sh", $linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg, $scopedSearchImages, $script:InstallerRunId) 14400 30 20 4
     } catch {
         # Preserve the interactive WSL PTY. Read only fresh, bounded failure
         # metadata from the selected user's stack, not the complete transcript.
@@ -10137,6 +10164,35 @@ if ($tailscale) {
             }
 
             if (-not $tailscalePrerequisiteFailure -and (($tailscaleDashboard -and -not $dashboardCleanupBlocked) -or ($tailscaleMatrix -and -not $matrixCleanupBlocked))) {
+                $existingRelay = Get-LatticeValeBridgePaths $DistroName
+                $relaySource = Join-Path $PSScriptRoot 'windows\LatticeVale-WslNativeRelay.ps1'
+                $preserveRelayNow = $script:PreserveExistingRelayDuringRepair -and
+                    (Test-LatticeValeRelaySourceIntegrity $existingRelay $relaySource) -and
+                    (Test-LatticeValeExistingRelaySafeToPreserve $existingRelay $DistroName `
+                        ($tailscaleDashboard -and -not $dashboardCleanupBlocked) $dashboardLocalPort $dashboardBridgePort `
+                        ($tailscaleMatrix -and -not $matrixCleanupBlocked) $matrixLocalPort $matrixBridgePort)
+                if ($preserveRelayNow) {
+                    try {
+                        $existingCfg = Get-Content -LiteralPath $existingRelay.Config -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                        $existingTask = Get-ScheduledTask -TaskName $existingRelay.TaskName -ErrorAction Stop
+                        $expectedWake = if ($autoStart) { '1' } else { '0' }
+                        $actionArgs = @($existingTask.Actions)
+                        $preserveRelayNow = ($actionArgs.Count -eq 1 -and
+                            [string]$actionArgs[0].Execute -ieq (Join-Path $env:SystemRoot 'System32\wscript.exe') -and
+                            [string]$existingTask.Principal.RunLevel -eq 'Limited' -and
+                            @($existingTask.Triggers).Count -eq 1 -and
+                            [string]$actionArgs[0].Arguments -match ('\s+"?' + $expectedWake + '"?\s*$') -and
+                            (ConvertTo-LatticeValeWslNetworkingMode ([string]$existingCfg.networkingMode)) -eq
+                            (ConvertTo-LatticeValeWslNetworkingMode ([string]$wslNetworkingModePolicy)))
+                    } catch { $preserveRelayNow = $false }
+                }
+                if ($preserveRelayNow) {
+                    $bridgePaths = $existingRelay
+                    $bridgeTaskReady = $true
+                    $bridgeReady = $true
+                    Write-Info 'Preserving verified existing Windows relay; no competing instance self-test or task registration required.'
+                    Write-RemoteAccessLog 'Verified existing relay preserved; final HTTPS checks still required.'
+                } else {
                 Write-Step 'Creating Windows-native WSL relay for Tailscale'
                 $bridgeBackendPorts = @()
                 if ($tailscaleDashboard -and -not $dashboardCleanupBlocked) { $bridgeBackendPorts += $dashboardLocalPort }
@@ -10158,6 +10214,7 @@ if ($tailscale) {
                 # Only the separate stack auto-start option grants permission to wake/recover WSL.
                 $bridgeTaskReady = Register-LatticeValeBridgeRefreshTask $bridgePaths $true $autoStart
                 if ($bridgeTaskReady) { $bridgeReady = Invoke-LatticeValeBridgeRefresh $bridgePaths 120 }
+                }
                 if ($bridgeReady) {
                     $bridgeTargetAddress = Get-LatticeValeBridgeLastTargetAddress $bridgePaths
                     $bridgeWslIp = Get-LatticeValeBridgeLastWslIp $bridgePaths
@@ -10567,9 +10624,11 @@ if ($deploymentCheck.Success -and $deploymentCheck.StdOut.Trim() -in @('ALIGNED'
 }
 if ($deploymentFinalStatus -eq 'MISMATCH') {
     Write-Warning 'Installation/configuration completed with managed deployment mismatch outstanding. Review the detailed audit before replacing any service.'
+    $script:InstallerTerminalOutcome = 'qualified-completion'
     Write-InstallerPhaseLog 'Completed with deployment mismatch outstanding'
 } elseif ($deploymentFinalStatus -eq 'UNVERIFIED') {
     Write-Warning 'Installation/configuration completed with deployment verification pending. The final managed deployment record was unavailable or inconclusive.'
+    $script:InstallerTerminalOutcome = 'qualified-completion'
     Write-InstallerPhaseLog 'Completed with deployment verification pending'
 } elseif ($deploymentFinalStatus -eq 'PRESERVED') {
     Write-Info 'Managed deployment assessment preserved custom or out-of-scope selections; full managed convergence is not asserted.'
@@ -10582,18 +10641,23 @@ if ($deploymentFinalStatus -in @('MISMATCH','UNVERIFIED')) {
     }
 } elseif ($deploymentFinalStatus -eq 'PRESERVED' -and $activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'assessed') {
     Write-Info 'Installation/configuration completed; custom deployment selections preserved.'
+    $script:InstallerTerminalOutcome = 'qualified-completion'
     Write-InstallerPhaseLog 'Completed with custom deployment selections preserved'
 } elseif (-not $honcho -and $activationCheck.Success -and $activationCheck.StdOut.Trim() -ne 'deferred') {
     Write-Host "`nInstallation/configuration complete." -ForegroundColor Green
+    $script:InstallerTerminalOutcome = 'complete'
     Write-InstallerPhaseLog 'Installer reached final completion; Honcho not selected'
 } elseif ($activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'deferred') {
     Write-Warning 'Installation/configuration completed with managed-plugin maintenance or activation deferred. See the Linux installer events; existing data was preserved.'
+    $script:InstallerTerminalOutcome = 'qualified-completion'
     Write-InstallerPhaseLog 'Completed with deferred managed-plugin maintenance'
 } elseif (-not $activationCheck.Success -or $activationCheck.StdOut.Trim() -ne 'assessed') {
     Write-Warning 'Installation/configuration completed; managed-plugin assessment was not established by the final status check.'
+    $script:InstallerTerminalOutcome = 'qualified-completion'
     Write-InstallerPhaseLog 'Completed; managed-plugin assessment unavailable'
 } else {
     Write-Host "`nInstallation/configuration complete." -ForegroundColor Green
+    $script:InstallerTerminalOutcome = 'complete'
     Write-InstallerPhaseLog 'Installer reached final completion; see component diagnostics for verification coverage'
 }
 Write-Host "Stack folder: $stackUnc"
@@ -10633,4 +10697,12 @@ if ($obsidian) {
         [void](Restore-LatticeValeVerifiedBridgeAfterFailedRepair $script:BridgeRestoreOnFailedRepair $DistroName $script:BridgeRestoreSpec)
     }
     throw
+}
+} catch {
+    if ($script:InstallerTerminalOutcome -ne 'cancelled') { $script:InstallerTerminalOutcome = 'failed' }
+    Write-InstallerPhaseLog ("Run failure: exception type={0}; source line={1}" -f $_.Exception.GetType().Name,$_.InvocationInfo.ScriptLineNumber)
+    throw
+} finally {
+    $modeForLog = Get-Variable -Name installMode -ValueOnly -ErrorAction SilentlyContinue
+    Write-InstallerPhaseLog ("Terminal outcome: {0}; run={1}; mode={2}; elapsed={3:N1}s" -f $script:InstallerTerminalOutcome,$script:InstallerRunId,$modeForLog,([DateTime]::UtcNow - $script:InstallerRunStarted).TotalSeconds)
 }

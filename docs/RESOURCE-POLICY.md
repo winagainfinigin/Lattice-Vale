@@ -1,6 +1,6 @@
-# LatticeVale 14.7.3 inherited resource policy (canonical schema 13, bounded runtime scheduler 14)
+# LatticeVale 14.7.4 inherited resource policy (canonical schema 13, bounded runtime scheduler 14)
 
-## v14.7.1 pending replacement recovery repository hotfix (2026-12-08)
+## v14.7.1 pending replacement recovery repository patch (2026-12-08)
 
 A later Compose recreation may change a managed container ID after a replacement
 recovery journal has already been staged. An owned running replacement must have
@@ -45,7 +45,7 @@ Option 1 stages the controller before final `--reconcile-static` and can
 continue a verified journal on the next run; this is source-tested behavior,
 not evidence of successful installation on a specific Windows/WSL host.
 
-## v14.7.0 same-version CPU delegation hotfix (December 2026)
+## v14.7.0 same-version CPU delegation patch (December 2026)
 
 The existing dynamic CPU controller could repeatedly report `no-transferable-cpu-headroom`
 while an active Ollama or QMD container was almost continuously cgroup-throttled.
@@ -98,7 +98,7 @@ normal preservation-first Windows installer Option 1. The existing timer
 remains ~25s between runs, so burst responsiveness is not identical to a
 shared parent-cgroup CPU budget.
 
-This is an in-place resource-controller hotfix, **not** a change to the
+This is an in-place resource-controller patch, **not** a change to the
 full-stack cgroup layout. Hierarchical work-conserving scheduling would
 require separately verified systemd/Docker cgroup ownership, aggregate
 CPU enforcement, migration, repair and rollback on disposable test systems;
@@ -106,7 +106,11 @@ weights alone cannot guarantee the 3.6-core example host reserve.
 
 
 
-## v14.7.3 Hotfix — resource-policy generation transitions
+## v14.7.4 independent verification and stable identity
+
+A matching saved/live vector is not sufficient: verify the effective Compose baseline, owned service identities, per-service resource bounds, swap and aggregate budgets, including fresh DirectML loan evidence. Native Windows Ollama process/API telemetry is not hardware identity; meaningful selected backend changes remain separately evaluated. Normalize hardware observations deterministically and retain raw diagnostic observations. A changed generation with authenticated unchanged topology can journal safe above-baseline decreases to meet a smaller aggregate envelope. Reductions preserve cgroup headroom, floors and swap allowance; the journal is retained when a later observation is unsafe. Per-service-cap incompatibility, changed topology and further replacement during unfinished recovery remain guarded cases, not proven general recovery. Never discard an unresolved journal to force convergence.
+
+## v14.7.4 Patch — resource-policy generation transitions
 
 A changed hardware/backend fingerprint may regenerate policy metadata even
 when the effective service quotas are unchanged. A completed old controller
@@ -207,7 +211,7 @@ model, particular RAM total, or vendor-specific hardware preset is introduced.
 
 ## v14.7.0 — release qualification and auditable bounded resource decisions
 
-The current source release is **14.7.3**; resource behavior includes bounded alternate-donor recovery with unchanged resource safety constraints. Install-options schema 24 and runtime-policy
+The current source release is **14.7.4**; resource behavior includes bounded alternate-donor recovery with unchanged resource safety constraints. Install-options schema 24 and runtime-policy
 schema 13 remain unchanged. The canonical installer policy is unchanged. The
 dynamic controller now keeps a bounded, credential-free history of host
 pressure, measured cgroup use, and per-service before/after limits. It still
@@ -249,22 +253,22 @@ RAM, which depends on actual resident memory and cache. Never infer that a
 healthy source manifest or timer alone proves actual runtime borrowing.
 
 
-See [14.7.0 review](RESOURCE-POLICY-14.7.0-REVIEW.md) for the release qualification boundaries and [the archived 14.6.9 review](RESOURCE-POLICY-14.6.9-REVIEW.md) for the prior hotfix details. The dynamic controller retains all prior identity, memory-charge, journal, rollback, and DirectML safety guards; under host memory/I/O PSI it may still lend *conserved* CPU to measured throttled services. Fresh cgroup memory.max events prevent designation as an idle donor. This policy does not prove a gateway watchdog fix.
+See [14.7.0 review](RESOURCE-POLICY-14.7.0-REVIEW.md) for the release qualification boundaries and [the archived 14.6.9 review](RESOURCE-POLICY-14.6.9-REVIEW.md) for the prior patch details. The dynamic controller retains all prior identity, memory-charge, journal, rollback, and DirectML safety guards; under host memory/I/O PSI it may still lend *conserved* CPU to measured throttled services. Fresh cgroup memory.max events prevent designation as an idle donor. This policy does not prove a gateway watchdog fix.
 
 # LatticeVale 14.6.7 Resource Scheduler v14 (Canonical Schema v13; 14.6.6 lineage)
 
 ## 14.6.8 second recurrence: replacement CPU quota, not just memory (2026-11-16)
 
-The initial +32 MiB replacement overage was recoverable from QMD and QMD Indexer. The next Option 1 stopped at `replacement allocation exceeds permitted CPU envelope`. Comparing the earlier 100m QMD Indexer reading with its now-canonical 150m ceiling, and the independently logged 1400m Ollama allocation (canonical 1350m), points to a 50m restored CPU donation. If the other quotas remained at their recorded values, this yields 3650m against the 3600m CPU budget; the exact live total was not printed in the failed installer log. The previous patch had **no CPU-rebind planner**, so it could not handle that class of CPU overage even when the memory recovery had a safe donor plan. This hotfix returns exactly the authenticated 50m replacement CPU donation and, when necessary, bounded priority-floor CPU from unchanged managed donors; it never silently adopts unrelated CPU drift.
+The initial +32 MiB replacement overage was recoverable from QMD and QMD Indexer. The next Option 1 stopped at `replacement allocation exceeds permitted CPU envelope`. Comparing the earlier 100m QMD Indexer reading with its now-canonical 150m ceiling, and the independently logged 1400m Ollama allocation (canonical 1350m), points to a 50m restored CPU donation. If the other quotas remained at their recorded values, this yields 3650m against the 3600m CPU budget; the exact live total was not printed in the failed installer log. The previous patch had **no CPU-rebind planner**, so it could not handle that class of CPU overage even when the memory recovery had a safe donor plan. This patch returns exactly the authenticated 50m replacement CPU donation and, when necessary, bounded priority-floor CPU from unchanged managed donors; it never silently adopts unrelated CPU drift.
 
 Both CPU and memory reductions use one durable pending journal, a strict managed-project/ID/Compose baseline gate, ordered Docker updates, verification after each change, and complete rollback or interruption resume. Missing cgroup charge or unsafe memory headroom still stops RAM reductions. A verified *fresh* DirectML idle loan remains optionally admissible by the pre-existing resource policy; a stale/unverified reserve is never silently borrowed.
 
 
-## 14.6.8 repair hotfix: bounded recovery when replacement donors restore 32 MiB (2026-11-16)
+## 14.6.8 repair patch: bounded recovery when replacement donors restore 32 MiB (2026-11-16)
 
 A live Ubuntu-D repair exposed 12 healthy containers with a valid 10,512-MiB saved snapshot but 10,544 MiB in live Docker ceilings. Two recreated QMD services (`qmd` and `qmd-indexer`) each restored 16 MiB that they had previously donated. The earlier budget-recovery algorithm **excluded all replaced containers from donors**, even when their exact saved allocation and current cgroup headroom proved they could safely return their own restored capacity. Option 1 therefore stopped with `no verified donor has 32 MiB of safe reclaimable cgroup headroom` despite 32 MiB being safely recoverable.
 
-This hotfix allows an authenticated replacement to return **only the capacity above its own previously verified saved allocation**, never less. The existing checks remain mandatory: canonical Compose identity/limits and project labels, matching policy fingerprint, original snapshot within budget, fixed 12-service topology, no unexplained drift, service floor, 20% cgroup charge headroom plus 64 MiB, 16-MiB increments, CPU/RAM envelope, lock, journal, rollback, and re-inspection after adjustment. Unchanged-container donors remain a fallback. Memory telemetry that is missing or insufficient still causes a safe refusal: no hotfix can promise recovery under unsafe conditions.
+This patch allows an authenticated replacement to return **only the capacity above its own previously verified saved allocation**, never less. The existing checks remain mandatory: canonical Compose identity/limits and project labels, matching policy fingerprint, original snapshot within budget, fixed 12-service topology, no unexplained drift, service floor, 20% cgroup charge headroom plus 64 MiB, 16-MiB increments, CPU/RAM envelope, lock, journal, rollback, and re-inspection after adjustment. Unchanged-container donors remain a fallback. Memory telemetry that is missing or insufficient still causes a safe refusal: no patch can promise recovery under unsafe conditions.
 
 The regression reproduces the exact 32-MiB live allocation, verifies QMD and its indexer each return 16 MiB without touching Ollama, and tests unavailable telemetry, Docker-update failure/rollback, and interrupted recovery. These are mocked source-level tests; Windows/WSL functional verification is still required.
 
@@ -286,7 +290,7 @@ journalctl -u latticevale-resource-burst.service --no-pager -n 50
 
 A failing `--verify` is a diagnostic result and must not be papered over with direct `docker update` calls. Use the verified complete repository installer, Option 1 with a safety backup, for supported recovery. Avoid manual static restoration while models are loaded: a decrease can fail the cgroup headroom gate. Focused source tests are not proof of live 12-container repair.
 
-> **v14.6.6 demand-matched resource hotfix:** The original v14 controller
+> **v14.6.6 demand-matched resource patch:** The original v14 controller
 > transferred quotas from every idle donor before checking what busy receivers
 > could accept. The follow-up allocates only confirmed demand, protects
 > priority-dependent idle-service CPU margins, reads cgroup `memory.current`
@@ -298,7 +302,7 @@ A failing `--verify` is a diagnostic result and must not be papered over with di
 > This is a source-level correction; throughput or responsiveness gains require
 > real host/WSL/Docker measurements before they can be claimed.
 
-> **v14.6.2 Hotfix:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The hotfix changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the hotfix and rerun the installer; no uninstall or data reset is required.
+> **v14.6.2 Patch:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The patch changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the patch and rerun the installer; no uninstall or data reset is required.
 
 
 > **v14.6.6 current-release update policy:** installer-managed application software now uses latest-supported stable upstream resolution when a managed refresh is due; Option 6 forces that refresh after the per-run pre-install backup choice. Mutating existing-stack modes (Options 1, 2, 4, 5, and 6) offer the backup skip choice with live progress. A per-run Ubuntu APT refresh choice appears when refresh is planned or its need cannot be determined; targeted package installs still run when skipped. Explicit overrides remain preserved, stateful database/cache majors stay compatibility-bounded, and PyTorch/DirectML remains a qualified ABI envelope. Exact resolved artifacts are recorded in `data/latticevale/managed-upstreams.json`.
@@ -341,9 +345,9 @@ that cannot fit active service minimums are rejected rather than overcommitted.
 Source and simulated Docker tests establish invariants only; measure real
 latency/throughput on the deployed host before claiming a performance gain.
 
-## v14.6.6 bounded resource-burst hotfix (scheduler policy v14)
+## v14.6.6 bounded resource-burst patch (scheduler policy v14)
 
-This hotfix preserves the canonical **runtime-policy schema 13** and the fixed
+This patch preserves the canonical **runtime-policy schema 13** and the fixed
 `POLICY_VERSION=13` fallback contract. `RESOURCE_BURST_STRATEGY=bounded-v14`
 enables a *separate runtime scheduling layer* after the canonical planner has
 validated WSL-visible hardware, selected services, hard memory floors, CPU
@@ -443,7 +447,7 @@ latticevale-resource-burst.service`, then
 ~/hermes-stack`. The next normal installer repair reconciles the policy and
 reactivates the timer when eligible.
 
-**Operational verification:** After applying the source hotfix through
+**Operational verification:** After applying the source patch through
 LatticeVale's Resume / repair installer flow, inspect:
 
 ```
@@ -465,9 +469,9 @@ checks prove calculation and transaction invariants, not Windows performance.
 Apply this ZIP **directly over the extracted complete LatticeVale v14.6.6
 repository tree**, allowing the matching files to be overwritten. The full
 replacement files include the prior demand-matched changes, so there is **no
-requirement to revert any previous hotfix first**. Keep the `Lattice-Vale/`
+requirement to revert any previous patch first**. Keep the `Lattice-Vale/`
 directory structure and all unchanged files. The package is designed for the
-current 14.6.6 source and the previous 14.6.6 source plus its hotfix overlay.
+current 14.6.6 source and the previous 14.6.6 source plus its patch overlay.
 The accompanying `installer/SOURCE-SHA256SUMS.txt` contains updated hashes
 for the modified source and documentation. From Windows PowerShell in the complete, merged `Lattice-Vale` directory,
 run `powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File
@@ -510,7 +514,7 @@ The persisted policy includes at least:
 
 DirectML runs on the WSL host, outside the Docker service memory budget. Its host reserve therefore remains valid even when Linux-native GPU enumeration is zero. The canonical calculation treats it independently from managed Ollama acceleration.
 
-For the v14.6.6 bounded-burst hotfix, ordinary host headroom scales from live WSL RAM (10% when managed Ollama is selected, otherwise 13%) with bounded safety floors/caps. When DirectML is selected, the total host reserve is raised to the larger of that ordinary reserve and a DirectML reserve derived from about 28% of live WSL RAM. The DirectML path uses a 2 GiB floor when the allocation can afford it, clamps against very small VMs so at least a minimal container-planning remainder exists, and caps the DirectML reserve at 8 GiB on large systems. The calculation uses integer-MiB scaling rather than coarse percentage rounding or RAM-size tiers, so increasing WSL RAM cannot make the calculated container budget go backward at a boundary.
+For the v14.6.6 bounded-burst patch, ordinary host headroom scales from live WSL RAM (10% when managed Ollama is selected, otherwise 13%) with bounded safety floors/caps. When DirectML is selected, the total host reserve is raised to the larger of that ordinary reserve and a DirectML reserve derived from about 28% of live WSL RAM. The DirectML path uses a 2 GiB floor when the allocation can afford it, clamps against very small VMs so at least a minimal container-planning remainder exists, and caps the DirectML reserve at 8 GiB on large systems. The calculation uses integer-MiB scaling rather than coarse percentage rounding or RAM-size tiers, so increasing WSL RAM cannot make the calculated container budget go backward at a boundary.
 
 These values are ceilings/budget partitions, not a promise that every selected model can run on every machine. Service minima, model VRAM admission, current host `MemAvailable`, and the live DirectML model self-test are separate gates. If the selected topology cannot fit safely, LatticeVale refuses the plan or leaves DirectML unavailable according to the configured fallback policy rather than overcommitting RAM.
 

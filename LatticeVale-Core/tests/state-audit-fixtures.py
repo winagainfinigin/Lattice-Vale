@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as td:
     assert r['overall']=='NEEDS_REPAIR'
 
 
-# Exact v13.x hotfix versions are current metadata, while an options/state mismatch
+# Exact v13.x patch versions are current metadata, while an options/state mismatch
 # must force repair. This prevents the old literal-"v13" audit bug.
 with tempfile.TemporaryDirectory() as td:
     s=Path(td)

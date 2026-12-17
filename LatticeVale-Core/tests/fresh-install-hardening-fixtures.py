@@ -5,12 +5,12 @@ ps=(root/'Install-LatticeVale.ps1').read_text()
 boot=(root/'linux/bootstrap.sh').read_text()
 cfg=(root/'stack/configure-stack.sh').read_text()
 version=(root/'VERSION.txt').read_text().strip()
-assert version in {'14.3.0','14.3.1','14.3.2','14.3.3','14.3.4','14.3.5','14.3.6','14.3.7','14.3.8','14.3.9','14.3.10','14.3.11','14.3.12','14.3.13','14.3.14','14.3.15','14.3.16','14.3.17','14.3.18','14.3.19','14.3.20','14.3.21','14.3.22','14.3.23','14.3.24','14.3.25','14.3.26','14.3.27','14.3.28','14.3.29','14.3.30','14.3.31','14.3.36','14.3.37','14.3.38','14.3.40','14.3.41','14.3.42','14.3.43','14.4.0','14.4.1','14.4.2','14.4.3','14.4.4','14.4.5','14.4.6','14.4.7','14.4.8','14.4.81','14.4.82','14.4.83','14.4.84','14.4.85','14.5.0','14.5.1','14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3'}
+assert version in {'14.3.0','14.3.1','14.3.2','14.3.3','14.3.4','14.3.5','14.3.6','14.3.7','14.3.8','14.3.9','14.3.10','14.3.11','14.3.12','14.3.13','14.3.14','14.3.15','14.3.16','14.3.17','14.3.18','14.3.19','14.3.20','14.3.21','14.3.22','14.3.23','14.3.24','14.3.25','14.3.26','14.3.27','14.3.28','14.3.29','14.3.30','14.3.31','14.3.36','14.3.37','14.3.38','14.3.40','14.3.41','14.3.42','14.3.43','14.4.0','14.4.1','14.4.2','14.4.3','14.4.4','14.4.5','14.4.6','14.4.7','14.4.8','14.4.81','14.4.82','14.4.83','14.4.84','14.4.85','14.5.0','14.5.1','14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'}
 assert "'VERSION.txt'" in ps
 assert 'installerVersion = $bundleVersion' in ps
 # Preserve the complete ordered Windows-to-WSL bootstrap contract, including the
 # scoped search-image argument added by the 14.7.2 corrective overlay.
-assert '$linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg, $scopedSearchImages)' in ps
+assert '$linuxUser, $optionsB64, $bundleVersion, $forceManagedUpdateArg, $windowsHardwareB64, $skipUbuntuAptRefreshArg, $refreshPrerequisitesOnlyArg, $scopedSearchImages, $script:InstallerRunId)' in ps
 for position, assignment in enumerate((
     'linux_user="${1:-}"', 'options_b64="${2:-}"',
     'installer_version="${3:-v13}"', 'force_managed_update="${4:-false}"',
@@ -76,6 +76,6 @@ assert 'com.docker.compose.project.working_dir' in cfg
 assert 'Refusing to reuse an ambiguous pre-existing network.' in cfg
 print('FRESH INSTALL HARDENING: PASS')
 print('- actual primary UID/GID used; no same-named-group assumption')
-print('- exact hotfix version participates in checkpoint identity')
+print('- exact patch version participates in checkpoint identity')
 print('- private WSL staging is streamed through stdin; no UNC write/0777 window')
 print('- fresh external-provider/profile TTY paths remain interactive')

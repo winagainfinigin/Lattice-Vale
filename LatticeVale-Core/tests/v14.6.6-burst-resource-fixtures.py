@@ -552,7 +552,7 @@ def snapshot_case(*, edits=None, active_override=False, pending=None, bad_finger
         store.parent.mkdir(parents=True)
         expected = {k: {'name': module.PAIRS[k], 'mem': x[0], 'cpu': x[2],
                         'floor': min(x[0], x[1])} for k, x in observed.items()}
-        state = {'POLICY_FINGERPRINT': 'audited-fingerprint', 'BUDGET_MIB':'10512',
+        state = {'POLICY_FINGERPRINT': 'audited-fingerprint', 'BUDGET_MIB':'10512','CPUS':'4',
                  'CPU_DOCKER_ENVELOPE_MILLI':'3600', 'DIRECTML_SELECTED':'false',
                  'CPU_DIRECTML_RESERVE_MILLI':'0', 'CPUS':'4'}
         live = {k: {'id': f'current-{k}', 'mem': x[1], 'cpu': x[3],
@@ -789,9 +789,9 @@ def simulate(*, missing_charge=False, corrupt_owner=False, extra_drift=False,
         store.parent.mkdir(parents=True)
         expect = {k: {'name': mod.PAIRS[k], 'mem': v[0], 'cpu': v[3], 'floor': v[4]}
                   for k,v in OBSERVED.items()}
-        state = {'POLICY_FINGERPRINT':'audit-2026-11-13', 'BUDGET_MIB':'10512',
+        state = {'POLICY_FINGERPRINT':'audit-2026-11-13', 'BUDGET_MIB':'10512','CPUS':'4',
                  'CPU_DOCKER_ENVELOPE_MILLI':'3600', 'DIRECTML_SELECTED':'false'}
-        current = {k:{'id':'current-'+k, 'mem':v[2], 'cpu':v[3], 'memory_current_mib':v[5]}
+        current = {k:{'id':'current-'+k, 'mem':v[2], 'cpu':v[3], 'swap':0, 'memory_current_mib':v[5]}
                    for k,v in OBSERVED.items()}
         saved = {k:{**v,'id': ('prior-'+k if k in ('synapse-db','searxng','honcho-db') else v['id']),
                     'up':2, 'idle':1} for k,v in current.items()}
@@ -920,9 +920,9 @@ def recover_audit_32(*, unavailable_indexer=False, fail_second=False, interrupte
         store.parent.mkdir(parents=True)
         expected = {k:{'name':mod.PAIRS[k], 'mem':v[0], 'cpu':150, 'floor':v[4]}
                     for k,v in AUDIT_32.items()}
-        state = {'POLICY_FINGERPRINT':'nov16-2026', 'BUDGET_MIB':'10512',
+        state = {'POLICY_FINGERPRINT':'nov16-2026', 'BUDGET_MIB':'10512','CPUS':'4',
                  'CPU_DOCKER_ENVELOPE_MILLI':'3600', 'DIRECTML_SELECTED':'false'}
-        live = {k:{'id':'new-'+k, 'mem':v[2], 'cpu':150,
+        live = {k:{'id':'new-'+k, 'mem':v[2], 'cpu':150, 'swap':0,
                    'memory_current_mib':v[3]} for k,v in AUDIT_32.items()}
         original = {k:{**live[k], 'mem':v[1],
                        'id':('old-'+k if k in ('hermes','qmd','qmd-indexer','searxng') else 'new-'+k),
@@ -996,7 +996,7 @@ assert err is None and live['qmd']['mem']==1024 and live['qmd-indexer']['mem']==
 assert final['pending'] is None and final.get('rebindBudgetRecovery') is None
 print('NOV16 replaced-donor interruption resume: PASS')
 
-# Nov 16 post-memory-hotfix Option 1 reproduced a SECOND failure. The +32 MiB
+# Nov 16 post-memory-patch Option 1 reproduced a SECOND failure. The +32 MiB
 # was recoverable, but a QMD Indexer replacement had also reinstated 50m of
 # previously donated CPU. Ollama retained its verified 1400m burst (1350m
 # canonical). The restored 50m made the live 3650m total exceed the 3600m
@@ -1033,10 +1033,10 @@ def cpu_recurrence(*, memory_excess=True, fail_cpu=False, crash_cpu=False,
         expect={k:{'name':module.PAIRS[k],'mem':v[0],
                    'cpu':AUDIT_CPU_CANONICAL[k], 'floor':v[2]}
                 for k,v in AUDIT_CPU.items()}
-        st={'POLICY_FINGERPRINT':'live-2026-11-16','BUDGET_MIB':'10512',
+        st={'POLICY_FINGERPRINT':'live-2026-11-16','BUDGET_MIB':'10512','CPUS':'4',
             'CPU_DOCKER_ENVELOPE_MILLI':'3600','DIRECTML_SELECTED':'false'}
         live={k:{'id':'current-'+k,'mem':v[1],
-                 'cpu':AUDIT_CPU_CANONICAL[k],
+                 'cpu':AUDIT_CPU_CANONICAL[k], 'swap':0,
                  'memory_current_mib':4 if k=='qmd-indexer' else
                    161 if k=='qmd' else 4975 if k=='ollama' else 100}
               for k,v in AUDIT_CPU.items()}
@@ -1307,7 +1307,7 @@ for name in full_expected:
         assert full_goal[name]['mem'] >= int(full_usage[name]['charged_mem'] * 1.20) + 64
 print('v14.7.0 12 GiB full-stack Hermes lending regression: PASS')
 
-# v14.6.9 same-version GPU admission hotfix. The original log reproduced a
+# v14.6.9 same-version GPU admission patch. The original log reproduced a
 # dedicated Radeon + DirectML text + managed CPU/Ollama fallback topology:
 # WSL 11,680 MiB; 12 selected services; protected minimum 9,440 MiB. The
 # unconditional DirectML reserve previously left 8,410 MiB for containers.
@@ -1630,7 +1630,7 @@ def mixed_replacement_recovery_fixture(direction='cpu', *, case='success'):
                         'mem': v['mem'], 'floor': v['floor']}
                     for k, v in audit_roles.items()}
         state = {'POLICY_FINGERPRINT': 'dec8-mixed-borrower-donor',
-                 'BUDGET_MIB': '11222', 'CPU_DOCKER_ENVELOPE_MILLI': '3600',
+                 'BUDGET_MIB': '11222', 'CPUS':'4', 'CPU_DOCKER_ENVELOPE_MILLI': '3600',
                  'DIRECTML_SELECTED': 'false'}
         charge = {k: min(v['mem'] - 64, v['floor']) for k,v in audit_roles.items()}
         charge.update(qmd=70, **{'qmd-indexer': 568})
@@ -1845,7 +1845,7 @@ def later_replacement_fixture(case='exact', *, compact=False):
             assert (budget, envelope) == (11222, 3600)
             assert sum(v['mem'] for v in saved.values()) == 11248
             assert sum(v['cpu'] for v in saved.values()) == 3950
-        state = {'POLICY_FINGERPRINT': 'later-replacement', 'BUDGET_MIB': str(budget),
+        state = {'POLICY_FINGERPRINT': 'later-replacement', 'BUDGET_MIB': str(budget), 'CPUS':'4',
                  'CPU_DOCKER_ENVELOPE_MILLI': str(envelope), 'DIRECTML_SELECTED': 'false'}
         record = {'policyFingerprint': state['POLICY_FINGERPRINT'], 'services': saved,
                   'pending': target, 'rebindBudgetRecovery': {'previousIds': prior, 'startedAt': 1}}
@@ -2529,3 +2529,73 @@ with tempfile.TemporaryDirectory() as tmp:
     failure_path.unlink();failure_path.symlink_to(Path(tmp)/'missing')
     assert collect(instant.timestamp()).returncode==2
 print('PASS bounded Linux failure metadata, stale-state refusal, selected fields and interactive transcript exclusion')
+
+# 14.7.4: equal saved/live state is not a proof of policy admission.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp); path=root/'data/latticevale/resource-burst-state.json'
+    expected={'hermes':{'name':'hermes-agent','mem':1024,'floor':768,'cpu':500},
+              'ollama':{'name':'hermes-ollama','mem':2048,'floor':1536,'cpu':1000}}
+    state={'POLICY_FINGERPRINT':'a'*64,'BUDGET_MIB':'3072','MEM_MIB':'4096','CPUS':'2',
+           'CPU_DOCKER_ENVELOPE_MILLI':'1500','CPU_DIRECTML_RESERVE_MILLI':'0','DIRECTML_SELECTED':'false'}
+    valid={k:{'id':'owned-'+k,'mem':v['mem'],'cpu':v['cpu'],'swap':2*v['mem']*module.MIB,'memory_current_mib':128} for k,v in expected.items()}
+    for name, changes in [('valid',{}),('memory-budget',{'mem':1152}),('cpu-budget',{'cpu':550}),('floor',{'mem':767}),('swap',{'swap':1}),('ceiling',{'cpu':1500})]:
+        actual=deepcopy(valid); actual['hermes'].update(changes)
+        module.write_json(path,{'policyFingerprint':state['POLICY_FINGERPRINT'],'services':actual,'pending':None})
+        with patch.object(module,'load_expected',return_value=(expected,state)), patch.object(module,'inspect_containers',return_value=actual):
+            if name=='valid': assert module.verify_snapshot(root)
+            else:
+                try: module.verify_snapshot(root)
+                except RuntimeError: pass
+                else: raise AssertionError('matching invalid vector verified: '+name)
+    actual=deepcopy(valid); actual['hermes']['cpu']=650; actual['hermes']['mem']=1152
+    desired={k:{'name':v['name'],'memory':v['mem']*module.MIB,'cpu':v['cpu']*10**6} for k,v in expected.items()}
+    def observe(*args): return deepcopy(actual)
+    def update(args,*unused,**kwargs):
+        key=next(k for k,v in actual.items() if v['id']==args[-1]); assert args[:2]==['docker','update']
+        if args[2]=='--cpus': actual[key]['cpu']=round(float(args[3])*1000)
+        else:
+            assert args[2]=='--memory'; actual[key]['mem']=int(args[3][:-1]); actual[key]['swap']=int(args[args.index('--memory-swap')+1][:-1])
+        return ''
+    old={'policyFingerprint':'b'*64,'services':deepcopy(actual),'pending':None}
+    module.write_json(path,old)
+    with patch.object(module,'load_expected',return_value=(expected,state)), patch.object(module,'inspect_containers',side_effect=observe), patch.object(module,'_static_compose_limits',return_value=desired), patch.object(module,'override_eligible',return_value=True), patch.object(module,'run',side_effect=update):
+        assert module.adopt_compatible_policy_generation(root,expected,state,old)
+        assert module.verify_snapshot(root)
+        assert actual['hermes']['cpu']==500 and actual['hermes']['mem']==1024
+        assert actual['hermes']['swap']==valid['hermes']['swap']-128*module.MIB
+        assert module.read_json(path)['pending'] is None
+print('PASS 14.7.4 independent resource-vector constraints and journaled unchanged-topology reduction')
+
+# Independent portable admission matrix (synthetic canonical allocations, not GPU execution).
+from itertools import product
+qualified=refused=recovered=0
+variants=[(False,False,False,False,False),(True,False,False,True,False),
+          (False,True,True,False,False),(False,False,False,True,True),(True,True,True,True,True)]
+for cpus,ram,accel,dml,selection in product((1,2,4,8,16,32),(4096,8192,16384,32768,65536),('cpu','vulkan','nvidia','amd'),(False,True),variants):
+    flags=dict(zip(('matrix','searxng','qmd','ollama','honcho'),selection))
+    args=dict(flags,hermes_floor=1024,ollama_floor=2048 if flags['ollama'] else 0)
+    budget=host_memory_budget(ram,accel,flags['ollama'],dml)['containerBudgetMiB']
+    envelope=cpu_envelope_plan(cpus,dml)
+    try:
+        mem=service_memory_plan(budget,**args)
+        meta=resource_burst_metadata(budget,**args)
+        cpu=cpu_quota_plan(cpus,1,3,accel,**flags,directml_selected=dml)
+    except ValueError:
+        refused+=1; continue
+    state={'BUDGET_MIB':str(budget),'MEM_MIB':str(ram),'CPUS':str(cpus),'CPU_DOCKER_ENVELOPE_MILLI':str(envelope['dockerEnvelopeMilli']),
+           'CPU_DIRECTML_RESERVE_MILLI':str(envelope['directmlReserveMilli']),'DIRECTML_SELECTED':str(dml).lower()}
+    expected={k:{'name':module.PAIRS[k],'mem':v,'floor':meta[k]['memoryFloorMiB'],'cpu':cpu[k]} for k,v in mem.items()}
+    actual={k:{'id':'owned-'+k,'mem':v,'cpu':cpu[k],'swap':2*v*module.MIB,'memory_current_mib':0} for k,v in mem.items()}
+    module.validate_resource_vector(expected,state,actual,{})
+    qualified+=1
+    # Simulate an authenticated above-baseline CPU allocation, only where a
+    # full 50m quantum fits the per-service cap. Existing envelope remains fixed.
+    for k in sorted(expected):
+        if actual[k]['cpu']+50<=module.cpu_service_ceiling(k,cpu[k],cpus):
+            actual[k]['cpu']+=50
+            goal=module._generation_reduction_plan(expected,state,actual)
+            module.validate_resource_vector(expected,state,{n:{**actual[n],**goal[n]} for n in actual},{})
+            assert all(goal[n]['mem']==actual[n]['mem'] and goal[n]['swap']==actual[n]['swap'] for n in actual)
+            recovered+=1;break
+assert qualified+refused==1200 and recovered>0
+print(f'PASS portable 1200-case matrix: admitted={qualified}; rejected by canonical qualification={refused}; verified decrease-only CPU scenarios={recovered}')

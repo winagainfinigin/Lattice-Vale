@@ -22,7 +22,7 @@ see [Security](SECURITY.md) and [Troubleshooting](TROUBLESHOOTING.md).
 
 > **v14.6.5:** Windows Tailscale setup validates the local relay, Serve listener, and Matrix client API without a second-device page challenge. Permitted tailnet devices use the displayed service URL; exact matching Serve rules remain in place without a restart. Existing Synapse identity stays authoritative; Matrix ID domains, Element URLs, and Tailscale hostnames remain separate. Existing-stack repairs include pre-install backup progress with a per-run skip, planned Ubuntu APT refresh progress with a per-run skip, streamed cleanup output, and a fast path that skips unnecessary cache/staging cleanup when the WSL root has at least 2 GiB free. Schema 24 remains compatible.
 
-> **v14.6.2 Hotfix:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The hotfix changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the hotfix and rerun the installer; no uninstall or data reset is required.
+> **v14.6.2 Patch:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The patch changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the patch and rerun the installer; no uninstall or data reset is required.
 
 
 > **v14.6.6 update policy:** Existing-install Option 1 checks current supported Ubuntu/Docker package candidates, installer-owned Docker image registry digests, the QMD npm release, and the official Honcho stable tag on every run, without a 30-day delay. It performs the existing compatibility-bounded managed refresh only when an update/missing managed component is established; otherwise it uses the local-first recovery path. Remote errors are reported as unverified and do not trigger a speculative refresh. Option 6 remains the explicit forced refresh. Selected user overrides, database major limits, native Windows Ollama ownership, and persistent state remain preserved. The deprecated `MANAGED_REPAIR_REFRESH_DAYS` value is retained for older metadata compatibility but is not a refresh trigger.
@@ -36,7 +36,7 @@ Use `./manage.sh diagnose`, `diagnose-gpu`, `diagnose-backends`, and `diagnose-p
 
 ## v14.5.47 WSL GPU recovery support
 
-## v14.5.47 Resume / repair resource-policy hotfix
+## v14.5.47 Resume / repair resource-policy patch
 
 If Option 1 previously stopped at `Adaptive runtime/RAM policy regeneration completed but failed live verification`, replace the release files with the revised v14.5.47 package and rerun Option 1. The failure could be caused by an internal writer/verifier mismatch, not by insufficient hardware: DirectML policy generation used the current bounded 25% WSL-host reserve while verification used an older tier table. The revised package uses one canonical calculation.
 
@@ -100,7 +100,7 @@ If `./manage.sh audit`, `verify`, or `repair --plan` reports `runtimePolicy PART
 
 ## v14.4.82: WSL recovered but installer still says no eligible distro
 
-If the installer prints `WSL launch recovered after wsl --shutdown` and then warns that the bounded helper exited with a long block of helper text ending in `0`, that is the v14.4.81 return-channel bug. Use v14.4.82. The WSL recovery itself succeeded; v14.4.82 keeps the helper output visible but returns only exit code `0`, causing the installer to re-probe the same distro and continue through normal eligibility. For an existing installer-managed stack, the existing 10 GiB Resume / repair free-space floor is then evaluated normally; this hotfix does not lower the 50 GiB true fresh-install reserve.
+If the installer prints `WSL launch recovered after wsl --shutdown` and then warns that the bounded helper exited with a long block of helper text ending in `0`, that is the v14.4.81 return-channel bug. Use v14.4.82. The WSL recovery itself succeeded; v14.4.82 keeps the helper output visible but returns only exit code `0`, causing the installer to re-probe the same distro and continue through normal eligibility. For an existing installer-managed stack, the existing 10 GiB Resume / repair free-space floor is then evaluated normally; this patch does not lower the 50 GiB true fresh-install reserve.
 
 ## v14.4.81 WSL `E_UNEXPECTED` launch recovery
 
@@ -204,7 +204,7 @@ The v14.4.3 RAM-efficiency and uninstaller behavior remains inherited. Historica
 
 ## v14.4.1 layout note
 
-v14.4.1 introduced the `installer/` public-launcher layout with lowercase `install.ps1` / `uninstall.ps1`. v14.4.83 Hotfix 2 made `installer\Install-LatticeVale.ps1` and `installer\Uninstall-LatticeVale.ps1` the canonical documented commands while retaining the lowercase launchers for backward compatibility; `installer\verify-release.ps1` is unchanged. This naming correction does not change runtime stack or repair semantics.
+v14.4.1 introduced the `installer/` public-launcher layout with lowercase `install.ps1` / `uninstall.ps1`. v14.4.83 Patch 2 made `installer\Install-LatticeVale.ps1` and `installer\Uninstall-LatticeVale.ps1` the canonical documented commands while retaining the lowercase launchers for backward compatibility; `installer\verify-release.ps1` is unchanged. This naming correction does not change runtime stack or repair semantics.
 
 ## v14.4.0 stable support note
 
@@ -264,7 +264,7 @@ For managed Ollama, `.latticevale-resource-state` records `OLLAMA_TEXT_ARTIFACT_
 
 ### Resource scheduler v14 support
 
-For CPU/memory performance issues after this 14.6.6 hotfix, collect the
+For CPU/memory performance issues after this 14.6.6 patch, collect the
 `latticevale-resource-burst.service` journal and the exact verified
 `resource-burst-state.json` alongside the existing resource-policy report.
 Explain whether the controller was enabled, statically held, or rebudgeted;

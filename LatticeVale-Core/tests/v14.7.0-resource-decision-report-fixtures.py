@@ -128,8 +128,8 @@ ro_expected = {
     'qmd-indexer': {'name': 'hermes-qmd-indexer', 'mem': 1024, 'cpu': 500, 'floor': 512},
 }
 ro_actual = {
-    'hermes': {'mem': 1024, 'cpu': 700, 'memory_current_mib': 850},
-    'qmd-indexer': {'mem': 1024, 'cpu': 500, 'memory_current_mib': 200},
+    'hermes': {'id': 'owned-hermes', 'mem': 1024, 'cpu': 700, 'swap': 2048 * 1024**2, 'memory_current_mib': 850},
+    'qmd-indexer': {'id': 'owned-qmd-indexer', 'mem': 1024, 'cpu': 500, 'swap': 2048 * 1024**2, 'memory_current_mib': 200},
 }
 ro_usage = {
     'hermes': {'mem': 870, 'cpu_pct': 65.0, 'charged_mem': 850},

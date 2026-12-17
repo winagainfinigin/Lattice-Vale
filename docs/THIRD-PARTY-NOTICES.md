@@ -1,6 +1,6 @@
 # Third-party notices
 
-> **v14.6.2 Hotfix:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The hotfix changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the hotfix and rerun the installer; no uninstall or data reset is required.
+> **v14.6.2 Patch:** fixes the original v14.6.2 Linux bootstrap staging typo that duplicated an `install -m 0644 ... \` command immediately before the `compatibility.conf` copy. The defect could stop Resume / repair or Update / repair with `install: target .../compatibility.conf: Not a directory`. The patch changes no schema, data layout, managed-update policy, database-major bounds, DirectML/PyTorch compatibility envelope, or explicit user overrides. Apply the patch and rerun the installer; no uninstall or data reset is required.
 
 
 > **v14.6.6 current-release update policy:** installer-managed application software now uses latest-supported stable upstream resolution when a managed refresh is due; Option 6 forces that refresh after the per-run pre-install backup choice. Mutating existing-stack modes (Options 1, 2, 4, 5, and 6) offer the backup skip choice with live progress. A per-run Ubuntu APT refresh choice appears when refresh is planned or its need cannot be determined; targeted package installs still run when skipped. Explicit overrides remain preserved, stateful database/cache majors stay compatibility-bounded, and PyTorch/DirectML remains a qualified ABI envelope. Exact resolved artifacts are recorded in `data/latticevale/managed-upstreams.json`.
@@ -26,7 +26,7 @@ v14.5.3 adds an **optional** DirectML path. LatticeVale does not redistribute Di
 
 v14.5.2 adds no new third-party runtime dependency and changes no third-party pin; Option 7 is implemented entirely with existing first-party installer/helper logic and already-present system/Docker commands. v14.5.1 adds no new third-party runtime dependency and changes no third-party pin. It modifies only first-party adaptive memory/audit behavior. v14.5.0 added no new third-party runtime dependency, binary, image, model, hosted service, or paid API requirement. Its new read-only planner/config-state reader/free-operation audit use only Python standard-library functionality and existing LatticeVale state/audit surfaces.
 
-The v14.4.7 web-extraction change, v14.4.8 Hermes clean/repair maintenance, v14.4.81/v14.4.82 WSL recovery hotfixes, and v14.4.83 runtime-policy/sysctl/Ubuntu-Pro-option-removal patch add no redistributed third-party binary, image, package, or license. Local browser support uses the Chromium/Playwright runtime already provided by the separately obtained Hermes Agent image.
+The v14.4.7 web-extraction change, v14.4.8 Hermes clean/repair maintenance, v14.4.81/v14.4.82 WSL recovery patches, and v14.4.83 runtime-policy/sysctl/Ubuntu-Pro-option-removal patch add no redistributed third-party binary, image, package, or license. Local browser support uses the Chromium/Playwright runtime already provided by the separately obtained Hermes Agent image.
 
 ## v14.3.38 notice
 

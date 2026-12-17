@@ -787,15 +787,19 @@ def honcho_runtime_observation(stack):
                 raise ValueError("runtime ownership unknown")
             seen.add(service)
             ids.append(c["Image"])
-        if any(i != tag for i in ids):
-            return "UNVERIFIED - local tag and running image IDs differ; no automatic replacement from this observation alone; see scoped build receipt check"
         if os.geteuid() != 0:
             helper = stack / "managed-upstreams.py"
             if helper.is_file() and not helper.is_symlink():
                 p = subprocess.run([sys.executable, "-B", str(helper), "honcho-runtime", "--stack", str(stack)], cwd=stack,
                                    capture_output=True, text=True, timeout=110, check=False)
                 if p.returncode == 0 and any(line in {"Managed Honcho runtime: running Honcho image identity matches local tag and managed build receipt", "Managed Honcho runtime: running Honcho image IDs match local tag and managed build receipt"} for line in p.stdout.splitlines()):
-                    return "CURRENT - running image IDs match local tag and managed build receipt"
+                    return "CURRENT - running platform image identity matches local tag and managed build receipt"
+                if p.returncode == 0 and "Managed Honcho runtime: running Honcho image identity matches local tag (build provenance not established)" in p.stdout.splitlines():
+                    return "UNVERIFIED - platform identity aligned; managed build provenance not established"
+                if p.returncode != 0:
+                    return "UNVERIFIED - scoped Honcho runtime identity/provenance not verified; no automatic replacement from this observation alone"
+        if any(i != tag for i in ids):
+            return "UNVERIFIED - local tag and running image IDs differ; no automatic replacement from this observation alone; see scoped build receipt check"
         return "CURRENT - running image IDs match local tag (source/build provenance not asserted by this probe)"
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         return "UNVERIFIED - effective image or container ownership could not be established"
@@ -910,7 +914,15 @@ def record_maintenance_status(stack, phase, result, *, profiles_observed=None):
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("invalid managed plugin status")
-    data[phase] = {"status": result, "observedAt": int(time.time())}
+    now = int(time.time())
+    prior = data.get(phase) if isinstance(data.get(phase), dict) else {}
+    data[phase] = {"status": result, "observedAt": now}
+    if result == "deferred":
+        first = prior.get("firstDeferredAt") if prior.get("status") == "deferred" else None
+        count = prior.get("consecutiveDeferrals") if prior.get("status") == "deferred" else 0
+        data[phase].update(firstDeferredAt=first if type(first) is int and 0 <= first <= now else now,
+                           consecutiveDeferrals=min(1000000, max(0, count if type(count) is int else 0)+1),
+                           reassessment="next applicable explicit repair or activation reassessment")
     if profiles_observed is not None:
         data[phase]["profiles"] = profiles_observed
         data[phase]["scope"] = "recorded per-profile fresh-agent activation/exclusion; not live memory I/O"

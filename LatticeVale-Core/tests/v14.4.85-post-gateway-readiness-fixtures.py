@@ -6,13 +6,13 @@ ROOT=Path(__file__).resolve().parents[1]
 cfg=(ROOT/'stack/configure-stack.sh').read_text(encoding='utf-8')
 manage=(ROOT/'stack/manage.sh').read_text(encoding='utf-8')
 version=(ROOT/'VERSION.txt').read_text(encoding='utf-8').strip()
-assert version in {'14.4.85','14.5.0','14.5.1','14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3'}, version
+assert version in {'14.4.85','14.5.0','14.5.1','14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'}, version
 
 stage=cfg[cfg.index('stage_reconcile()'):cfg.index('stage_kanban_gateway()')]
 restart=stage.index('start_or_restart_default_gateway_exact')
 post=stage.rindex("wait_hermes_gateway_surfaces 'reconcile gateway restart' 60")
 assert restart < post
-# v14.6.1 hotfix: API/Dashboard are gateway-owned surfaces. A stopped-stack repair
+# v14.6.1 patch: API/Dashboard are gateway-owned surfaces. A stopped-stack repair
 # must not gate on them before the default gateway start/restart that restores them.
 pre=stage[:restart]
 assert 'wait_http Hermes-API' not in pre

@@ -67,7 +67,7 @@ The user's Nov 20 WSL audit showed Hermes at ~97% of its own 1120 MiB cgroup cap
 - A fresh `memory.max` delta is a signal of memory reclaim and is *not* equivalent to OOM kill. It prevents use as an idle memory donor and can qualify receiver demand once the high-pressure gate permits redistribution.
 - Release qualification requires 151 deterministic regressions, static audit, manifest verification, both Windows PowerShell parsers, and an actual current-install resume/repair/soak test. Do not infer any of those from a single focused fixture.
 
-## v14.6.9 hotfix: per-container dynamic ceilings
+## v14.6.9 patch: per-container dynamic ceilings
 
 The bounded scheduler now limits optional CPU and RAM expansion for each
 service based on the installer-recorded WSL-visible CPU count and RAM.
@@ -82,7 +82,7 @@ minimum exceeds the percentage cap, the model floor takes precedence.
 This source-only change requires live WSL/Docker/agent load verification
 before claiming reduced hangs.
 
-### v14.6.9 DirectML GPU topology/admission hotfix
+### v14.6.9 DirectML GPU topology/admission patch
 
 The GPU selection path previously reserved 28% of WSL RAM unconditionally for a WSL-host DirectML process even when the selected Windows adapter had **verified dedicated** VRAM. In the reported twelve-service 11,680-MiB WSL configuration, this gave Docker 8,410 MiB against 9,440 MiB protected service floors. The installer correctly rejected the impossible plan, but the cause was a GPU-mode budgeting assumption, not a proven Docker OOM or bad per-process memory limit.
 

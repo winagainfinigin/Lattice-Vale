@@ -5,9 +5,9 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 cfg=(ROOT/'stack/configure-stack.sh').read_text(encoding='utf-8')
 version=(ROOT/'VERSION.txt').read_text(encoding='utf-8').strip()
-assert version in {'14.4.85','14.5.0','14.5.1','14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3'}, version
+assert version in {'14.4.85','14.5.0','14.5.1','14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'}, version
 
-# Regression observed on released Hotfix 1: docker compose reported all services up,
+# Regression observed on released Patch 1: docker compose reported all services up,
 # but hermes-ollama was only Running (healthcheck still starting). stage_reconcile then
 # finished and verify_reconcile immediately failed the repair with a generic message.
 assert 'wait_managed_ollama_healthy()' in cfg

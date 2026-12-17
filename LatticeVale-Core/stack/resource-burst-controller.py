@@ -337,6 +337,11 @@ def load_expected(root, *, allow_override=False):
         raise RuntimeError('canonical memory envelope exceeded')
     if sum(v['cpu'] for v in expected.values()) > int(state['CPU_DOCKER_ENVELOPE_MILLI']):
         raise RuntimeError('canonical CPU envelope exceeded')
+    if not allow_override:
+        desired = _static_compose_limits(root, expected)
+        if any(desired[k]['memory'] != expected[k]['mem'] * MIB or
+               desired[k]['cpu'] != expected[k]['cpu'] * 10**6 for k in expected):
+            raise RuntimeError('effective Compose differs from canonical dynamic resource policy')
     return expected, state
 
 
@@ -427,8 +432,11 @@ def safe_state(root, expected, state, actual):
     if (record.get('policyFingerprint') != state['POLICY_FINGERPRINT'] and
             (record.get('pending') is not None or record.get('rebindBudgetRecovery') is not None)):
         raise RuntimeError('pending controller transaction fingerprint mismatch; belongs to a different policy generation')
+    saved_services = record.get('services', {})
+    if not isinstance(saved_services, dict) or any(not isinstance(v, dict) for v in saved_services.values()):
+        raise RuntimeError('malformed controller snapshot service evidence')
     matching = (record.get('policyFingerprint') == state['POLICY_FINGERPRINT'] and
-                set(record.get('services', {})) == set(expected))
+                set(saved_services) == set(expected))
     if matching:
         for name, item in expected.items():
             saved = record['services'][name]
@@ -1011,7 +1019,7 @@ def recover_pending_transaction(root, expected, state, actual, record):
                desired[k]['cpu'] != expected[k]['cpu'] * 10**6 for k in expected):
             raise RuntimeError('effective Compose is not canonical during pending recovery')
     if record.get('ordinaryRecovery') and any(actual[k][m] != target[k][m] for k in expected for m in ('mem','cpu')):
-        # A withdrawn hotfix used this marker for a potentially partial prior
+        # A withdrawn patch used this marker for a potentially partial prior
         # vector. Accept it only as an already live, bounded state, never replay it.
         raise RuntimeError('withdrawn recovery journal requires an exact live bounded prior vector')
     # Prefer the previous verified vector. If the entire intended allocation
@@ -1205,7 +1213,7 @@ def _replacement_budget_plan(expected, state, actual, saved, replacements):
 def _replacement_cpu_envelope(state, record):
     """Honor ONLY a previously verified, still-fresh idle DirectML CPU loan.
 
-    This matches the pre-hotfix admission rule; new recovery may not silently
+    This matches the pre-patch admission rule; new recovery may not silently
     consume a host-reserved CPU slice if its idle proof has expired.
     """
     ceiling = int(state['CPU_DOCKER_ENVELOPE_MILLI'])
@@ -1580,12 +1588,41 @@ def reconcile_verified_replacements(root, expected, state, actual):
     return replacements
 
 
+def validate_resource_vector(expected, state, actual, snapshot):
+    """Check a complete owned vector against canonical resource constraints.
+
+    A matching journal is identity evidence, not authority to exceed policy.
+    Strict verification requires fresh proof for DirectML idle loans.
+    """
+    if set(actual) != set(expected) or len({v.get('id') for v in actual.values()}) != len(expected):
+        raise RuntimeError('resource vector topology or identity mismatch')
+    budget, cpus = int(state['BUDGET_MIB']), int(state['CPUS'])
+    host = int(state.get('MEM_MIB', budget))
+    envelope = _replacement_cpu_envelope(state, snapshot)
+    for k, row in actual.items():
+        cfg = expected[k]
+        if (not isinstance(row.get('id'), str) or not row['id'] or
+                any(type(row.get(m)) is not int for m in ('mem', 'cpu', 'swap'))):
+            raise RuntimeError(f'{k}: missing exact live resource or swap evidence')
+        if not cfg['floor'] <= row['mem'] <= memory_service_ceiling(k, cfg['mem'], host, budget):
+            raise RuntimeError(f'{k}: live memory outside canonical floor/ceiling')
+        if not 50 <= row['cpu'] <= cpu_service_ceiling(k, cfg['cpu'], cpus):
+            raise RuntimeError(f'{k}: live CPU outside canonical floor/ceiling')
+        if row['swap'] < -1 or 0 < row['swap'] < row['mem'] * MIB:
+            raise RuntimeError(f'{k}: incompatible live memory/swap ceiling')
+    if sum(row['mem'] for row in actual.values()) > budget:
+        raise RuntimeError('live resource vector exceeds canonical memory budget')
+    if sum(row['cpu'] for row in actual.values()) > envelope:
+        raise RuntimeError('live resource vector exceeds canonical CPU envelope')
+
+
 def verify_snapshot(root):
     expected, state = load_expected(root)
     actual = inspect_containers(root, expected)
     snapshot = safe_state(root, expected, state, actual)
     if snapshot.get('pending') is not None or snapshot.get('_requires_restore'):
         raise RuntimeError('controller transaction has not converged')
+    validate_resource_vector(expected, state, actual, snapshot)
     return True
 
 
@@ -1652,6 +1689,7 @@ def run_once(root, restore=False, *, prepare_repair=False):
             target = {k: {'mem': e['mem'], 'cpu': e['cpu']} for k, e in expected.items()}
             assert_safe_memory_reductions(actual, target)
             target = _transaction_target(actual, target)
+            validate_resource_vector(expected, state, {k: {**actual[k], **target[k]} for k in expected}, {})
             snapshot['services'] = {k: {**snapshot['services'][k], **actual[k]} for k in expected}
             snapshot['pending'] = target
             write_json(root / 'data/latticevale/resource-burst-state.json', snapshot)
@@ -1721,6 +1759,8 @@ def run_once(root, restore=False, *, prepare_repair=False):
             if not isinstance(history, list):
                 history = []
             target = _transaction_target(actual, target)
+            validation_snapshot = dict(snapshot, lastSample=sampled_at)
+            validate_resource_vector(expected, state, {k: {**actual[k], **target[k]} for k in expected}, validation_snapshot)
             snapshot['services'] = {k: {**snapshot['services'][k], **actual[k]} for k in expected}
             if any(actual[k][m] != target[k][m] for k in expected for m in ('mem','cpu')):
                 snapshot['pending'] = target
@@ -1882,6 +1922,44 @@ def _generation_compose(root, expected, state):
     return desired
 
 
+def _generation_reduction_plan(expected, state, actual):
+    """Return a decrease-only plan for exact owned leases under a smaller envelope.
+
+    Never reduce RAM using stale/absent charge data, or increase a live limit.
+    Canonical feasibility and per-service admission are checked independently.
+    """
+    budget, envelope = int(state['BUDGET_MIB']), int(state['CPU_DOCKER_ENVELOPE_MILLI'])
+    if (sum(v['mem'] for v in expected.values()) > budget or
+            sum(v['cpu'] for v in expected.values()) > envelope):
+        raise RuntimeError('new canonical resource baseline exceeds its envelope')
+    target = {k: {m: row[m] for m in ('mem', 'cpu')} for k, row in actual.items()}
+    for metric, cap in (('cpu', envelope), ('mem', budget)):
+        excess = sum(row[metric] for row in target.values()) - cap
+        # Return above-baseline capacity before considering any existing donor.
+        for k in sorted(expected, key=lambda k: (-(actual[k][metric]-expected[k][metric]), PRIORITY[k], k)):
+            if excess <= 0:
+                break
+            cfg, row = expected[k], actual[k]
+            if metric == 'mem':
+                charge = row.get('memory_current_mib')
+                if type(charge) is not int or charge < 0:
+                    continue
+                floor = max(cfg['mem'], memory_donor_floor(k, cfg['mem'], cfg['floor'], charge))
+                quantum = MEM_QUANTUM_MIB
+            else:
+                floor = max(cfg['cpu'], cpu_donor_floor(k, cfg['cpu']))
+                quantum = CPU_QUANTUM_MILLI
+            available = max(0, (row[metric] - floor) // quantum * quantum)
+            reduction = min(available, math.ceil(excess / quantum) * quantum)
+            target[k][metric] -= reduction
+            excess -= reduction
+        if excess > 0:
+            raise RuntimeError(f'new {metric} envelope cannot be reached by safe above-baseline reductions')
+    result = _transaction_target(actual, target)
+    validate_resource_vector(expected, state, {k: {**actual[k], **result[k]} for k in expected}, {})
+    return result
+
+
 def _finish_generation_recovery(root, expected, state, record):
     """Resume a decrease-only combined transition; never roll back into excess.
 
@@ -1904,18 +1982,23 @@ def _finish_generation_recovery(root, expected, state, record):
     desired = _generation_compose(root, expected, state)
     historical = info.get('previousServices')
     replacements = _generation_vectors(expected, state, historical, old)
-    if not replacements or info.get('replacements') != replacements:
-        raise RuntimeError('combined generation recovery lacks authenticated replacement evidence')
+    reduction_only = info.get('mode') == 'unchanged-topology-reduction'
+    if info.get('replacements') != replacements or (reduction_only and replacements) or (not reduction_only and not replacements):
+        raise RuntimeError('combined generation recovery lacks authenticated transition evidence')
     budget, envelope = int(state['BUDGET_MIB']), int(state['CPU_DOCKER_ENVELOPE_MILLI'])
     # Re-derive the exact authorized plan from the journaled observation, not
     # from later workload samples. Recheck live headroom before each reduction.
-    mem_plan = _replacement_budget_plan(expected, state, old, historical, replacements)
-    cpu_plan = _replacement_cpu_plan(expected, state, old, historical, replacements, envelope)
-    authorized = _transaction_target(old, {k: {
-        'mem': mem_plan[k]['mem'] if mem_plan else old[k]['mem'],
-        'cpu': cpu_plan[k] if cpu_plan else old[k]['cpu']} for k in expected})
+    if reduction_only:
+        authorized = _generation_reduction_plan(expected, state, old)
+    else:
+        mem_plan = _replacement_budget_plan(expected, state, old, historical, replacements)
+        cpu_plan = _replacement_cpu_plan(expected, state, old, historical, replacements, envelope)
+        authorized = _transaction_target(old, {k: {
+            'mem': mem_plan[k]['mem'] if mem_plan else old[k]['mem'],
+            'cpu': cpu_plan[k] if cpu_plan else old[k]['cpu']} for k in expected})
     if target != authorized or sum(v['mem'] for v in target.values()) > budget or sum(v['cpu'] for v in target.values()) > envelope:
         raise RuntimeError('combined generation recovery target differs from verified bounded plan')
+    validate_resource_vector(expected, state, {k: {**old[k], **target[k]} for k in expected}, {})
     for k, cfg in expected.items():
         prev, goal = old[k], target[k]
         if (not cfg['floor'] <= goal['mem'] <= prev['mem'] or
@@ -1973,7 +2056,10 @@ def _finish_generation_recovery(root, expected, state, record):
                                       'mode': 'verified-live-vector-preserved'}}
     write_json(path, committed)
     verify_snapshot(root)
-    print('Verified combined resource-policy generation transition and canonical replacement budget recovery: ' + ', '.join(replacements))
+    if reduction_only:
+        print('Verified resource-policy generation transition and safe unchanged-topology budget reduction')
+    else:
+        print('Verified combined resource-policy generation transition and canonical replacement budget recovery: ' + ', '.join(replacements))
     return True
 
 
@@ -2002,14 +2088,18 @@ def adopt_compatible_policy_generation(root, expected, state, record):
     target = None
     if excess:
         if not replaced:
-            return _generation_rejection('live vector exceeds new CPU/RAM envelope without authenticated replacements')
-        # Existing planners admit only proven replacement-restored capacity;
-        # historical DirectML-idle loans never cross a policy generation.
-        mem_plan = _replacement_budget_plan(expected, state, actual, saved, replaced)
-        cpu_plan = _replacement_cpu_plan(expected, state, actual, saved, replaced, envelope)
-        target = _transaction_target(actual, {k: {
-            'mem': mem_plan[k]['mem'] if mem_plan else actual[k]['mem'],
-            'cpu': cpu_plan[k] if cpu_plan else actual[k]['cpu']} for k in expected})
+            try:
+                target = _generation_reduction_plan(expected, state, actual)
+            except RuntimeError as exc:
+                return _generation_rejection(str(exc))
+        else:
+            # Existing planners admit only proven replacement-restored capacity;
+            # historical DirectML-idle loans never cross a policy generation.
+            mem_plan = _replacement_budget_plan(expected, state, actual, saved, replaced)
+            cpu_plan = _replacement_cpu_plan(expected, state, actual, saved, replaced, envelope)
+            target = _transaction_target(actual, {k: {
+                'mem': mem_plan[k]['mem'] if mem_plan else actual[k]['mem'],
+                'cpu': cpu_plan[k] if cpu_plan else actual[k]['cpu']} for k in expected})
     confirmed = inspect_containers(root, expected)
     if not _same_limits(confirmed, actual):
         raise RuntimeError('concurrent Docker identity/resource change during policy generation transition')
@@ -2027,6 +2117,8 @@ def adopt_compatible_policy_generation(root, expected, state, record):
         # It is authorization evidence, not a substitute for fresh telemetry.
         snapshot['generationRecovery'] = {'previousFingerprint': old_fp,
                                           'previousServices': saved, 'replacements': replaced}
+        if not replaced:
+            snapshot['generationRecovery']['mode'] = 'unchanged-topology-reduction'
         assert_safe_memory_reductions(confirmed, target)
         write_json(path, snapshot)
         return _finish_generation_recovery(root, expected, state, snapshot)
@@ -2199,6 +2291,7 @@ def explain_resources(root, as_json=False):
         saved = safe_state(root, expected, state, actual)
         if saved.get('pending') is not None or saved.get('_requires_restore'):
             raise RuntimeError('incomplete controller transaction; explanations require verified stable state')
+        validate_resource_vector(expected, state, actual, saved)
     except RuntimeError:
         # Useful observations even when a lease cannot be verified. Do not
         # present stale controller decisions as current or certify any loan.

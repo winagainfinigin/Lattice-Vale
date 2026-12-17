@@ -11,7 +11,7 @@ import tempfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
-assert (ROOT / "VERSION.txt").read_text(encoding="ascii").strip() in {"14.5.42", "14.5.43","14.5.44",'14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3'}
+assert (ROOT / "VERSION.txt").read_text(encoding="ascii").strip() in {"14.5.42", "14.5.43","14.5.44",'14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'}
 cfg = (ROOT / "stack/configure-stack.sh").read_text(encoding="utf-8")
 audit = (ROOT / "stack/state-audit.py").read_text(encoding="utf-8")
 compose = (ROOT / "stack/compose.yaml").read_text(encoding="utf-8")
@@ -336,3 +336,22 @@ result=subprocess.run([sys.executable,'-c',classifier],input=f'ERROR API server 
 assert result.returncode==0 and secret not in result.stdout+result.stderr
 assert '"api_start_error": 1' in result.stdout and '"receipt_timeout": 1' in result.stdout and '"dependency_error": 1' in result.stdout,result.stdout
 print('PASS pre-recovery evidence, proxy-independent local probe, strict management API and classified diagnostic privacy')
+
+from copy import deepcopy
+from latticevale_arch import stable_hardware_material, fingerprint
+original={'windows':{'gpus':[{'id':'gpu-a','vram':4096},{'id':'gpu-b','vram':8192}],
+                     'nativeOllama':{'installed':True,'apiReady':False,'processRunning':False}},
+          'wsl':{'cpuCount':4,'memoryMiB':8192,'nvidiaSmi':{'available':False,'exitCode':1,'error':'first'},
+                 'vulkan':{'probeSucceeded':False,'exitCode':1,'error':'first'}},
+          'qualification':{'observedCorePrerequisitesSatisfied':True},'directmlPrerequisites':{}}
+changed=deepcopy(original); changed['windows']['gpus'].reverse()
+changed['windows']['nativeOllama'].update(apiReady=True,processRunning=True,version='new')
+changed['wsl']['nvidiaSmi'].update(exitCode=2,error='second'); changed['wsl']['vulkan'].update(exitCode=2,error='second')
+assert fingerprint(original)!=fingerprint(changed)
+assert fingerprint(stable_hardware_material(original))==fingerprint(stable_hardware_material(changed))
+for key,new in [('cpuCount',8),('memoryMiB',16384)]:
+    modified=deepcopy(changed);modified['wsl'][key]=new
+    assert fingerprint(stable_hardware_material(original))!=fingerprint(stable_hardware_material(modified))
+changed['windows']['gpus'][0]['vram']=12288
+assert fingerprint(stable_hardware_material(original))!=fingerprint(stable_hardware_material(changed))
+print('PASS 14.7.4 hardware identity: order, readiness and probe noise stable; actual resource changes detected')
