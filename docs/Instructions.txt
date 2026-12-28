@@ -1,4 +1,6 @@
-LATTICEVALE v14.7.4 — INSTRUCTIONS
+LATTICEVALE v14.7.5 — INSTRUCTIONS
+
+V14.7.5: compatible per-profile Honcho timeout, managed plugin verify mode, and durable evidence checkpoints for exhaustive goal-mode research. Use normal Option 1 on verified 14.7.4 source; no new removal or forced upstream refresh. See docs/REPAIR.md and docs/TESTING.md.
 
 V14.7.4 PRE-TEST CORRECTIVE OVERLAY: Source cleanup validates the entire retirement list before deletion. CI checks the committed tree without modifying it. The direct Windows Tailscale HTTPS curl probe ignores automatic curl configuration and restricts protocol to HTTPS while retaining certificate validation. Apply source overlays to the matching full repository only, finalize retired files, review/stage Git deletions and verify the combined source manifest before using the installer. See docs/RELEASE.md and docs/TESTING.md. Full native Windows/WSL and live qualification remains outstanding.
 

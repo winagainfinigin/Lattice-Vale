@@ -1,5 +1,12 @@
 # Changelog
 
+## 14.7.5 plugin maintenance and research reliability
+
+- **Honcho compatibility:** the adaptive transport timeout is written to each eligible managed profile's supported `config.yaml` `honcho.timeout` fallback rather than the removed legacy JSON key. Preserve explicit YAML/environment settings and migrate only a provable former local timeout without touching host identities. An upstream schema-2 backup may provide the former setting; ambiguous or custom selections defer.
+- **Managed plugin verification:** `python3 -B ./managed-plugins.py verify --stack "$PWD"` as the stack owner separates catalog availability, generated manifest identity, live dependency activation, fresh-profile effective timeout, and Honcho HTTP readiness. It does not update plugins, grant consent, clear journals, restart services, or assert actual memory I/O. Existing active chats may retain their original configuration.
+- **Kanban research:** the existing generated policy declares `provides_hooks: [pre_tool_call]`. Strongly identified exhaustive research created through supported Hermes tool calls gets workload-bounded goal mode and an append-only evidence contract, subject to explicit goal-mode opt-out. The completion/review hook reconciles source pages, dates, unique document IDs/URLs, attachment digests, and reviewed/untruncated item records. It does not guarantee the truth of remotely reported totals or the model's reading, or intercept direct operator CLI/dashboard transitions. No new upstream plugin, package, or global update authority is introduced.
+- **Preservation:** install-options schema 24 and runtime policy schema 13 are unchanged; a consistent 14.7.4 -> 14.7.5 repair stages the updated integration revision without forcing unrelated software refresh. Retain backups and verify live Windows/WSL, gateway, and research workloads separately.
+
 ## 14.7.4 cumulative patches and reliability
 
 ### Same-version pre-test corrective overlay

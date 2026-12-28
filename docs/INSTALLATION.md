@@ -1,8 +1,10 @@
 # LatticeVale Installation Guide
 
-## v14.7.4 source update and qualification
+## v14.7.5 source update and qualification
 
-For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates. Use the verified full installer or verified corrected source and retain the pre-install safety backup for controlled existing-stack testing.
+For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. The v14.7.5 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates. Use the verified full installer or verified corrected source and retain the pre-install safety backup for controlled existing-stack testing.
+
+For 14.7.4 -> 14.7.5, extract the overwrite ZIP into the verified source root and run the ordinary source manifest verifier, then Option 1. No new retired paths, no forced image refresh solely due to version.
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 
@@ -21,7 +23,7 @@ LatticeVale services do not need to be running before launching the Windows inst
 
 ## Historical v14.6.1 Tailscale remote-access behavior
 
-Earlier releases required a second-device proof even after local service checks passed. Current v14.7.4 source inherits the removal of that page challenge. They verify the Windows Tailscale client, inbound preference/system policy, tailnet IPv4, MagicDNS hostname, HTTPS capability, Windows-to-WSL relay, Serve listeners, and selected service through the final HTTPS hostname while connecting directly to the Tailscale 100.x address.
+Earlier releases required a second-device proof even after local service checks passed. Current v14.7.5 source inherits the removal of that page challenge. They verify the Windows Tailscale client, inbound preference/system policy, tailnet IPv4, MagicDNS hostname, HTTPS capability, Windows-to-WSL relay, Serve listeners, and selected service through the final HTTPS hostname while connecting directly to the Tailscale 100.x address.
 
 No second-device challenge is requested during v14.6.5 installation. Local route checks establish installer status; permitted remote devices use the displayed service URL after installation.
 

@@ -2087,6 +2087,22 @@ def main() -> int:
                 # Config-only proof is distinct from actual provider selection/activation.
                 if "HERMES_HONCHO_HOST" in env_keys(home / ".env"):
                     status, reason = "preserved", "explicit profile host override; effective selection not asserted"
+                # Record only timeout mechanism/validated numeric value; environment takes precedence.
+                # A profile file cannot establish a multiplexed gateway's effective process environment.
+                import math
+                timeout_scope={"source":"plugin_default_or_runtime_override","effective":"NOT_TESTED"}
+                timeout_cfg=profile_cfg.get("honcho")
+                if "HONCHO_TIMEOUT" in env_keys(home / ".env") or "HONCHO_TIMEOUT" in env_keys(root / "data/hermes/.env"):
+                    timeout_scope["source"]="environment_override_present"
+                elif isinstance(timeout_cfg,dict):
+                    for key in ("timeout","request_timeout"):
+                        value=timeout_cfg.get(key)
+                        try:
+                            number=float(value) if not isinstance(value,bool) else 0
+                            if math.isfinite(number) and number>0:
+                                timeout_scope.update(source="profile_config",configuredSeconds=number)
+                                break
+                        except (TypeError,ValueError):pass
                 journal_path = root / "data/latticevale/managed-plugin-activation-pending.json"
                 journal = read_json(journal_path, None) if journal_path.exists() else {}
                 activation = "NOT_TESTED"
@@ -2095,7 +2111,7 @@ def main() -> int:
                 elif name in journal.get("profiles",[]):
                     activation = "PENDING"
                 report["honchoProfiles"].append({"name":name,"status":{"eligible":"CONFIGURED","preserved":"PRESERVED","deferred":"UNVERIFIED"}[status],
-                    "detail":reason,"activation":activation})
+                    "detail":reason,"activation":activation,"timeout":timeout_scope,"functionalOperation":"NOT_TESTED"})
             except Exception:
                 report["honchoProfiles"].append({"name":name,"status":"UNVERIFIED","detail":"profile configuration unavailable","activation":"NOT_TESTED"})
         report["notes"].append("Honcho service health and profile host configuration do not establish serving dependency activation or memory reads/writes.")
@@ -2406,6 +2422,8 @@ def main() -> int:
         if report.get("honchoProfiles"):
             print("Health scope: service/configuration checks; live per-profile activation and memory I/O are not asserted by this audit.")
             for item in report["honchoProfiles"]:
+                if item.get("timeout"):
+                    print("  Honcho timeout " + item["name"] + ": " + json.dumps(item["timeout"],sort_keys=True))
                 recorded = item.get("recordedActivation")
                 if recorded:
                     print("  Recorded Honcho activation " + item["name"] + ": " + recorded["status"] + " (historical; not live memory I/O)")

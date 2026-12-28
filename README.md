@@ -1,10 +1,16 @@
-# LatticeVale v14.7.4
+# LatticeVale v14.7.5
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 
-> **Qualification status:** The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](docs/TESTING.md) for the remaining qualification gates.
+> **Qualification status:** The v14.7.5 source remains a pre-test candidate, not a fully qualified public release. See [Testing](docs/TESTING.md) for the remaining qualification gates.
 
-## What’s new in 14.7.4 — cumulative patches and reliability
+## What’s new in 14.7.5 — plugin maintenance and research reliability
+
+- **Honcho compatibility:** the adaptive transport timeout is written to each eligible managed profile's supported `config.yaml` `honcho.timeout` fallback rather than the removed legacy JSON key. Preserve explicit YAML/environment settings and migrate only a provable former local timeout without touching host identities. An upstream schema-2 backup may provide the former setting; ambiguous or custom selections defer.
+- **Managed plugin verification:** `python3 -B ./managed-plugins.py verify --stack "$PWD"` as the stack owner separates catalog availability, generated manifest identity, live dependency activation, fresh-profile effective timeout, and Honcho HTTP readiness. It does not update plugins, grant consent, clear journals, restart services, or assert actual memory I/O. Existing active chats may retain their original configuration.
+- **Kanban research:** the existing generated policy declares `provides_hooks: [pre_tool_call]`. Strongly identified exhaustive research created through supported Hermes tool calls gets workload-bounded goal mode and an append-only evidence contract, subject to explicit goal-mode opt-out. The completion/review hook reconciles source pages, dates, unique document IDs/URLs, attachment digests, and reviewed/untruncated item records. It does not guarantee the truth of remotely reported totals or the model's reading, or intercept direct operator CLI/dashboard transitions. No new upstream plugin, package, or global update authority is introduced.
+- **Preservation:** install-options schema 24 and runtime policy schema 13 are unchanged; a consistent 14.7.4 -> 14.7.5 repair stages the updated integration revision without forcing unrelated software refresh. Retain backups and verify live Windows/WSL, gateway, and research workloads separately.
+
 
 - **Pre-test corrective overlay:** strict committed-tree validation, safer source-patch cleanup, and HTTPS-only direct Tailscale curl probes insulated from user curl configuration. For repository updates, follow [source overlay cleanup](docs/RELEASE.md#source-overwrite-patch-cleanup); patch ZIPs are not standalone installers.
 
@@ -18,11 +24,12 @@ See [CHANGELOG](docs/CHANGELOG.md), [PATCH-NOTES](docs/PATCH-NOTES.md), [resourc
 
 ## Release history — major features and their introduction
 
-Selected feature-bearing milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.4; later releases may change their implementation, defaults, or prerequisites. Routine bug fixes, documentation-only releases and maintenance-only releases without major capabilities are omitted. Same-version feature overlays are included under their release number. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
+Selected feature-bearing milestones in the development of LatticeVale, newest first. The version identifies when a capability was introduced or substantially expanded, not its current support or availability status. Many of these capabilities are carried forward in v14.7.5; later releases may change their implementation, defaults, or prerequisites. Routine bug fixes, documentation-only releases and maintenance-only releases without major capabilities are omitted. Same-version feature overlays are included under their release number. For current behavior, see [Features](docs/FEATURES.md); for the full release record, see the [Changelog](docs/CHANGELOG.md).
 
 | Introduced or expanded in | Major feature improvement |
 | --- | --- |
-| **v14.7.4** | Cumulative patches: policy and replacement recovery, dependency/storage/shortcut reliability, relay and WSL/Matrix compatibility, resource verification and diagnostics. |
+| **v14.7.5** | Profile-scoped Honcho timeout compatibility, layered plugin verification, and evidence-gated exhaustive research continuation. |
+| v14.7.4 | Cumulative patches: policy and replacement recovery, dependency/storage/shortcut reliability, relay and WSL/Matrix compatibility, resource verification and diagnostics. |
 | v14.7.3 | Security hardening, alternate-donor resource recovery, WinGet classification and optional Honcho embedding verification. |
 | v14.7.2 | Automatic official Honcho catalog plugin maintenance with profile-level activation checks; scoped Valkey/SearXNG, Honcho and QMD reconciliation; exact build receipts, deployed-image alignment audit, QMD indexing records, structured Windows phase/Linux operation logs, timed audit probes, manifest-based QC and statistics-based database maintenance; eligible catalog updates protect user pins and upstream consent, with activation assessed separately. |
 | v14.7.1 | **New Dashboard: upstream gateway-hosted Hermes Webapp**, with authenticated migration, preserved ports/credentials/public URL/Tailscale routes and guarded rollback; upstream Kanban and multi-agent surfaces, with possible re-sign-in, no legacy parity guarantee, deferred customized layouts and no native Webapp-only bootstrap; PostgreSQL collation maintenance with validated logical backups; private QMD network and authenticated DirectML gateway. |
@@ -82,9 +89,9 @@ Read-only diagnosis includes `./manage.sh repair --plan`; the secret-free
 `resource-policy-report.txt` records derived resource budgets. Derivation proceeds
 **options → hardware → backend capability/health → resource policy → generated runtime configuration**.
 
-For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.4 installer source release and choose **Resume / repair installation**.
+For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.5 installer source release and choose **Resume / repair installation**.
 Changed-files ZIPs are **source-tree overlays**; never extract it directly into a live `~/hermes-stack`.
-Historical patch archives are **not a v14.7.4 installation requirement**.
+Historical patch archives are **not a v14.7.5 installation requirement**.
 The v14.6.6 update-on-availability policy uses the v14.6.2 upstream resolver **without an elapsed-day gate**;
 a **bundle-version change by itself** does not trigger an unrelated managed software refresh.
 
@@ -92,7 +99,7 @@ a **bundle-version change by itself** does not trigger an unrelated managed soft
 
 The v14.6.2 bootstrap staging correction, v14.6.6 CPU/RAM demand scheduler,
 v14.6.7/8 transaction/rebind protections and v14.6.9 memory-pressure safeguards
-are inherited by v14.7.4. Their individual patch instructions belong in
+are inherited by v14.7.5. Their individual patch instructions belong in
 [CHANGELOG.md](docs/CHANGELOG.md), not this current-release guide.
 
 The earlier **Ubuntu Pro integration removed** policy does not uninstall an

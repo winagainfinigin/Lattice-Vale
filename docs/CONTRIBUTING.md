@@ -1,6 +1,6 @@
 # Contributing
 
-## v14.7.4 source overlay and CI rule
+## v14.7.5 source overlay and CI rule
 
 Retire obsolete paths from both the checkout and Git index before committing; use the finalizer only when applying an overlay, not to sanitize CI. Keep the tracked-source syntax gate strict, update relevant documentation and regenerate the full source manifest after the final edit. Review the exact changed-file set and stage intended retired tracked paths explicitly. See [Release](RELEASE.md#source-overwrite-patch-cleanup).
 

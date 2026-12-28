@@ -50,6 +50,13 @@ foreach ($case in @(
     Assert-Equal $result.Supported $case.Supported 'supported version'
 }
 
+# Scoped same-schema 14.7.4 -> 14.7.5 maintenance upgrade.
+$script:StateVersion='14.7.4'
+$opts=[pscustomobject]@{ installerVersion='14.7.4'; schema=24 }
+$result=Get-LatticeValeRepairOriginInfo 'fixture' 'fixture' '/home/fixture' $opts '14.7.5' 24 13
+Assert-Equal $result.NeedsMigration $false '14.7.5 scoped maintenance migration'
+Assert-Equal $result.Supported $true '14.7.5 supported upgrade'
+
 function Get-ScheduledTask { [CmdletBinding()] param($TaskName) [pscustomobject]@{ State=$script:TaskState } }
 function Start-ScheduledTask { [CmdletBinding()] param($TaskName)
     $script:StartCalls++

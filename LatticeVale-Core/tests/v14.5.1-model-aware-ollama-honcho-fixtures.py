@@ -9,9 +9,9 @@ manage=(ROOT/'stack/manage.sh').read_text(encoding='utf-8')
 audit=(ROOT/'stack/state-audit.py').read_text(encoding='utf-8')
 boot=(ROOT/'linux/bootstrap.sh').read_text(encoding='utf-8')
 version=(ROOT/'VERSION.txt').read_text(encoding='ascii').strip()
-assert version in {'14.5.1','14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'}
+assert version in {'14.5.1','14.5.2','14.5.3','14.5.4','14.5.42','14.5.43','14.5.44','14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4','14.7.5'}
 
-policy_marker = 'POLICY_VERSION=13' if version in {'14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'} else 'POLICY_VERSION=11'
+policy_marker = 'POLICY_VERSION=13' if version in {'14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4','14.7.5'} else 'POLICY_VERSION=11'
 for marker in (
     policy_marker, 'ollama_model_manifest_mib() {', 'resource_ollama_model_metrics() {',
     '[OLLAMA_TEXT_ARTIFACT_MIB]="$ollama_text_mib"', '[OLLAMA_EMBED_ARTIFACT_MIB]="$ollama_embed_mib"', '[OLLAMA_CONTEXT_LENGTH]="$ollama_context"',
@@ -19,7 +19,7 @@ for marker in (
     'Managed Ollama model artifacts are now measurable',
 ):
     assert marker in cfg, marker
-if version in {'14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'}:
+if version in {'14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4','14.7.5'}:
     assert 'runtime-policy.py verify' in cfg
     assert 'runtime-policy.py ollama-floor' in cfg
     assert 'model-aware policy v13 ceiling' in cfg
@@ -57,26 +57,43 @@ pos_reconcile=cfg.index('reconcile_model_aware_ollama_resources || return 1')
 pos_verify=cfg.index('verify_honcho_embedding_model "$(opt_text localEmbeddingModel)"')
 assert pos_reconcile < pos_verify
 
-# Honcho timeout is a supported root-level value and LatticeVale only updates values it owns.
-for marker in ('choose_honcho_timeout() {','apply_honcho_timeout_policy() {','.latticevale-timeout-auto',"cfg['timeout']=recommended",'Preserving user-set Honcho request timeout'):
+# Honcho 1.3.3 resolves transport timeout from profile YAML or HONCHO_TIMEOUT,
+# not schema-2 JSON. Test actual embedded policy with isolated profile files.
+import shutil,yaml
+for marker in ('choose_honcho_timeout() {','apply_honcho_timeout_policy() {','.latticevale-timeout-auto',"h['timeout']", 'Preserving user-set Honcho request timeout'):
     assert marker in cfg,marker
-m=re.search(r"python3 - \"\$path\" \"\$marker\" \"\$recommended\" <<'PY_HONCHO_TIMEOUT'\n(.*?)\nPY_HONCHO_TIMEOUT",cfg,re.S)
-assert m,'Honcho timeout ownership heredoc not found'
-timeout_code=m.group(1)
-with tempfile.TemporaryDirectory(prefix='lv151-honcho-timeout-') as td:
-    td=Path(td); hp=td/'honcho.json'; marker=td/'honcho.json.latticevale-timeout-auto'
-    hp.write_text(json.dumps({'baseUrl':'http://honcho-api:8000','hosts':{'hermes':{'enabled':True}}}),encoding='utf-8')
-    r=subprocess.run([sys.executable,'-',str(hp),str(marker),'180'],input=timeout_code,text=True,capture_output=True,timeout=10)
-    assert r.returncode==0,r.stderr
-    assert json.loads(hp.read_text())['timeout']==180
-    assert marker.read_text().strip()=='180'
-    # User edit breaks ownership; the next policy pass must preserve it and retire the marker.
-    data=json.loads(hp.read_text()); data['timeout']=240; hp.write_text(json.dumps(data),encoding='utf-8')
-    r=subprocess.run([sys.executable,'-',str(hp),str(marker),'150'],input=timeout_code,text=True,capture_output=True,timeout=10)
-    assert r.returncode==0,r.stderr
-    assert json.loads(hp.read_text())['timeout']==240
-    assert not marker.exists()
-
+timeout_code=cfg.split("<<'PY_HONCHO_TIMEOUT'",1)[1].split('\n',1)[1].split('\nPY_HONCHO_TIMEOUT',1)[0]
+with tempfile.TemporaryDirectory(prefix='lv175-honcho-timeout-') as td:
+    td=Path(td); shutil.copy2(ROOT/'stack/managed-plugins.py',td/'managed-plugins.py')
+    home=td/'default';home.mkdir(); hp=home/'honcho.json'
+    old=home/'honcho.json.latticevale-timeout-auto'; yp=home/'config.yaml'
+    marker=home/'config.yaml.latticevale-honcho-timeout-auto'
+    schema2={'hosts':{'hermes':{'schemaVersion':2,'enabled':True,'baseUrl':'http://honcho-api:8000','peerName':'preserve'}}}
+    hp.write_text(json.dumps(schema2),encoding='utf-8'); before=hp.read_bytes()
+    yp.write_text('memory: {provider: honcho}\nmodel: {default: keep}\n')
+    def run(home,profile,seconds):
+        r=subprocess.run([sys.executable,'-B','-',str(home/'honcho.json'),str(home/'honcho.json.latticevale-timeout-auto'),str(seconds),profile],input=timeout_code,cwd=td,text=True,capture_output=True,timeout=10)
+        assert r.returncode==0,r.stderr
+    def timeout(path):return yaml.safe_load(path.read_text())['honcho']['timeout']
+    run(home,'default',180);assert timeout(yp)==180 and marker.read_text().strip()=='180' and hp.read_bytes()==before
+    run(home,'default',150);assert timeout(yp)==150
+    data=yaml.safe_load(yp.read_text());data['honcho']['timeout']=240
+    yp.write_text(yaml.safe_dump(data));run(home,'default',90)
+    assert timeout(yp)==240 and not marker.exists()
+    worker=td/'profiles'/'worker';worker.mkdir(parents=True)
+    (worker/'honcho.json').write_text(json.dumps({'hosts':{'hermes_worker':{'schemaVersion':2,'enabled':True,'baseUrl':'http://honcho-api:8000'}}}))
+    (worker/'config.yaml').write_text('memory: {provider: honcho}\n')
+    (worker/'honcho.json.pre-schema-2.bak').write_text(json.dumps({'baseUrl':'http://honcho-api:8000','timeout':210,'hosts':{'hermes_worker':{'enabled':True}}}))
+    run(worker,'worker',150);assert timeout(worker/'config.yaml')==210 and timeout(yp)==240
+    (worker/'config.yaml').write_text('memory: {provider: honcho}\n')
+    (worker/'honcho.json.latticevale-timeout-auto').write_text('210\n')
+    run(worker,'worker',120);assert timeout(worker/'config.yaml')==120
+    (worker/'.env').write_text('HONCHO_TIMEOUT=250\n')
+    run(worker,'worker',90);assert timeout(worker/'config.yaml')==120
+    (worker/'.env').unlink()
+    (worker/'config.yaml').write_text('memory: {provider: other}\n')
+    run(worker,'worker',90);assert 'honcho:' not in (worker/'config.yaml').read_text()
+    assert hp.read_bytes()==before
 # Existing profile files must be preserved byte-for-byte; absent profiles use
 # the upstream canonical host and retain the proven default memory identities.
 import shutil

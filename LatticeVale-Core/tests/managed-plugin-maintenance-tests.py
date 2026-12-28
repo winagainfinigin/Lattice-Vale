@@ -677,5 +677,50 @@ class SharedRosterRegressionTests(unittest.TestCase):
                 self.assertFalse(worker.shared_roster_matches(root, 'assistant', 123))
 
 
+class ExplicitVerificationTests(unittest.TestCase):
+    def test_nested_generated_manifest_paths_and_hook(self):
+        with tempfile.TemporaryDirectory() as td:
+            stack=Path(td).resolve(); home=stack/'data/hermes'
+            kanban=home/'plugins/latticevale-kanban-policy';kanban.mkdir(parents=True)
+            web=home/'plugins/web/latticevale-web-extract';web.mkdir(parents=True)
+            (home/'config.yaml').write_text('web: {extract_backend: latticevale-local}\n')
+            (kanban/'plugin.yaml').write_text('name: latticevale-kanban-policy\nprovides_hooks: [pre_tool_call]\n')
+            (web/'plugin.yaml').write_text('name: latticevale-web-extract\n')
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertTrue(host.generated_plugin_diagnostics(stack,{'kanban':True,'searxng':True},[('default','/opt/data')]))
+            self.assertIn('/opt/data/plugins/web/latticevale-web-extract',output.getvalue())
+            (kanban/'plugin.yaml').write_text('name: latticevale-kanban-policy\n')
+            self.assertFalse(host.generated_plugin_diagnostics(stack,{'kanban':True},[('default','/opt/data')]))
+
+    def test_verify_never_applies_or_changes_journal(self):
+        with tempfile.TemporaryDirectory() as td:
+            stack=Path(td)
+            with patch.object(host,'safe_stack',return_value=(stack,{'honcho':True})), patch.object(host,'profiles',return_value=[('default','/opt/data')]), patch.object(host,'generated_plugin_diagnostics',return_value=True), patch.object(host,'maintain_stack',return_value=0) as catalog, patch.object(host,'container',return_value='a'*64), patch.object(host,'read_pending',return_value=set()), patch.object(host,'worker',return_value={**response('current'),'effectiveConfig':'verified','timeoutSeconds':150,'timeoutSource':'profile_config','serviceReadiness':'ready'}) as activation, patch.object(host,'write_pending') as write, patch.object(host,'record_maintenance_status') as status, contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(host.verify_stack(stack),0)
+                catalog.assert_called_once_with(stack,'check')
+                self.assertEqual(activation.call_args.args[4],'verify')
+                write.assert_not_called();status.assert_not_called()
+                self.assertIn('functional memory I/O=NOT_TESTED',output.getvalue())
+
+    def test_effective_honcho_timeout_from_profile_not_legacy_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            home=Path(td);target=home/'plugins/honcho';target.mkdir(parents=True)
+            config=types.SimpleNamespace(host='hermes',enabled=True,base_url='http://honcho-api:8000',timeout=None,bound_config_path=lambda:home/'honcho.json')
+            client=types.SimpleNamespace(__file__=str(target/'client.py'),HonchoClientConfig=types.SimpleNamespace(from_global_config=lambda:config),_resolve_optional_float=lambda *a:next((float(x) for x in a if x is not None),None),_DEFAULT_HTTP_TIMEOUT=30)
+            memory=types.ModuleType('plugins.memory');memory.import_provider_module=lambda *a:client
+            cfg=types.ModuleType('hermes_cli.config');cfg.load_config=lambda:{'honcho':{'timeout':150}}
+            opener=Mock();opener.open.return_value.__enter__=Mock(return_value=types.SimpleNamespace(status=200));opener.open.return_value.__exit__=Mock(return_value=False)
+            with patch.dict(sys.modules,{'plugins.memory':memory,'hermes_cli.config':cfg}),patch('urllib.request.build_opener',return_value=opener):
+                observed=worker.observe_effective_honcho(home,'default',target)
+                self.assertEqual(observed['timeoutSeconds'],150)
+                self.assertEqual(observed['timeoutSource'],'profile_config')
+                self.assertEqual(observed['serviceReadiness'],'ready')
+                self.assertEqual(observed['functionalOperation'],'not_tested')
+                config.timeout=210
+                self.assertEqual(worker.observe_effective_honcho(home,'default',target)['timeoutSeconds'],210)
+                config.host='hermes_other'
+                self.assertEqual(worker.observe_effective_honcho(home,'default',target)['effectiveConfig'],'unverified')
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

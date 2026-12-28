@@ -1,5 +1,9 @@
 # Security and ownership
 
+## v14.7.5 verification scope
+
+The research hook is an acceptance guard for managed model-tool calls, not a security boundary or a replacement for upstream consent. It checks the claimed board/task, durable comments and attachment paths, size and digests, and does not fetch arbitrary URLs or grant extra tools or permissions. Report unavailable or incomplete sources rather than allowing unsupported completeness claims. Existing security rules and managed-plugin consent remain unchanged.
+
 ## v14.7.4 pre-test corrective hardening
 
 The direct Windows Tailscale HTTPS curl probe disables automatic curl configuration loading (`--disable` as the first argument), restricts the transfer protocol to HTTPS (`--proto =https`), bypasses proxies and retains hostname-based TLS certificate validation through `--resolve`. The IPv4-first/IPv6 fallback behavior is unchanged. This prevents automatically loaded curl configuration from silently changing the direct probe; it is not a general guarantee about every network client or host trust store.

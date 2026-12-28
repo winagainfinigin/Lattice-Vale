@@ -15,7 +15,7 @@ sys.path.insert(0, str(STACK_SRC))
 from latticevale_readonly import StackSnapshot, options_hash  # noqa: E402
 
 version = (ROOT / "VERSION.txt").read_text(encoding="ascii").strip()
-assert version in {"14.5.0", "14.5.1","14.5.2","14.5.3","14.5.4","14.5.42","14.5.43","14.5.44",'14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'}, version
+assert version in {"14.5.0", "14.5.1","14.5.2","14.5.3","14.5.4","14.5.42","14.5.43","14.5.44",'14.5.45','14.5.46','14.5.47','14.6.0','14.6.1','14.6.2','14.6.3','14.6.4','14.6.5','14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4','14.7.5'}, version
 
 metadata = json.loads((STACK_SRC / "checkpoint-metadata.json").read_text())
 assert metadata["schema"] == 1
@@ -32,7 +32,7 @@ expected_revisions = {
     "matrix_profiles": 3,
     "matrix_cross_signing": 1,
     "matrix_profile_cross_signing": 3,
-    "integrations": 4,
+    "integrations": 5 if version == "14.7.5" else 4,
     "reconcile": 5,
     "kanban_gateway": 5,
     "finalize": 2,

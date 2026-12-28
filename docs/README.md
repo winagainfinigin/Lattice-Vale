@@ -1,6 +1,11 @@
-# LatticeVale v14.7.4 — Stable
+# LatticeVale v14.7.5 — Stable
 
-> **v14.7.4 security and reliability candidate (stable release line, qualification pending):** The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates.  See [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Testing](TESTING.md). Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
+> **v14.7.5 plugin maintenance and research candidate (stable release line, qualification pending):** The v14.7.5 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates.  See [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Testing](TESTING.md). Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
+
+- **Honcho compatibility:** the adaptive transport timeout is written to each eligible managed profile's supported `config.yaml` `honcho.timeout` fallback rather than the removed legacy JSON key. Preserve explicit YAML/environment settings and migrate only a provable former local timeout without touching host identities. An upstream schema-2 backup may provide the former setting; ambiguous or custom selections defer.
+- **Managed plugin verification:** `python3 -B ./managed-plugins.py verify --stack "$PWD"` as the stack owner separates catalog availability, generated manifest identity, live dependency activation, fresh-profile effective timeout, and Honcho HTTP readiness. It does not update plugins, grant consent, clear journals, restart services, or assert actual memory I/O. Existing active chats may retain their original configuration.
+- **Kanban research:** the existing generated policy declares `provides_hooks: [pre_tool_call]`. Strongly identified exhaustive research created through supported Hermes tool calls gets workload-bounded goal mode and an append-only evidence contract, subject to explicit goal-mode opt-out. The completion/review hook reconciles source pages, dates, unique document IDs/URLs, attachment digests, and reviewed/untruncated item records. It does not guarantee the truth of remotely reported totals or the model's reading, or intercept direct operator CLI/dashboard transitions. No new upstream plugin, package, or global update authority is introduced.
+- **Preservation:** install-options schema 24 and runtime policy schema 13 are unchanged; a consistent 14.7.4 -> 14.7.5 repair stages the updated integration revision without forcing unrelated software refresh. Retain backups and verify live Windows/WSL, gateway, and research workloads separately.
 
 See [the historical 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [optional audit tools](TOOLS.md), and [Windows/WSL qualification matrix](WINDOWS-INTEGRATION-TEST-MATRIX.md).
 
@@ -14,10 +19,10 @@ See [the historical 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [o
 > **v14.6.6 update policy:** Existing-install Option 1 checks current supported Ubuntu/Docker package candidates, installer-owned Docker image registry digests, the QMD npm release, and the official Honcho stable tag on every run, without a 30-day delay. It performs the existing compatibility-bounded managed refresh only when an update/missing managed component is established; otherwise it uses the local-first recovery path. Remote errors are reported as unverified and do not trigger a speculative refresh. Option 6 remains the explicit forced refresh. Selected user overrides, database major limits, native Windows Ollama ownership, and persistent state remain preserved. The deprecated `MANAGED_REPAIR_REFRESH_DAYS` value is retained for older metadata compatibility but is not a refresh trigger.
 
 
-> **Current documentation set:** v14.7.4. Repository/release packaging rules are documented in [GITHUB-REPOSITORY.md](GITHUB-REPOSITORY.md); historical v13 notes are repository-only archives.
+> **Current documentation set:** v14.7.5. Repository/release packaging rules are documented in [GITHUB-REPOSITORY.md](GITHUB-REPOSITORY.md); historical v13 notes are repository-only archives.
 
 
-**Current source candidate:** v14.7.4 retains the canonical architecture and latest-supported managed upstream resolution while preserving hardware discovery, backend capability/health/selection, resource-policy calculation, canonical validation, diagnostics, and repair dependency tracking. Start with [QUICKSTART.md](QUICKSTART.md); task-oriented current docs are now separate from historical changelog material.
+**Current source candidate:** v14.7.5 retains the canonical architecture and latest-supported managed upstream resolution while preserving hardware discovery, backend capability/health/selection, resource-policy calculation, canonical validation, diagnostics, and repair dependency tracking. Start with [QUICKSTART.md](QUICKSTART.md); task-oriented current docs are now separate from historical changelog material.
 
 **Architecture:** durable choices stay in `install-options.json`; generated Windows/WSL hardware, backend, health, and resource-policy state lives under `data/latticevale/` with explicit schemas and fingerprints. DirectML, CUDA, ROCm, Vulkan, native-Windows Ollama, and CPU are capabilities rather than vendor assumptions.
 
@@ -25,7 +30,7 @@ See [the historical 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [o
 
 **GPU paths:** managed Ollama supports Auto, CPU, NVIDIA CUDA, AMD/ROCm, and Vulkan; DirectML remains an optional WSL-host text backend with Ollama fallback; native Windows Ollama remains user-owned. Vulkan requires an existing WSL `/dev/dri/renderD*` device and real `ollama ps` offload proof before GPU execution is trusted. LatticeVale never installs/replaces Windows/vendor display drivers.
 
-**Release qualification:** the current v14.7.4 release requires exactly 154 deterministic fixtures across six shards, both resume simulations, source-tree contamination checks, the 14.6.2 and 14.6.4 upgrade baselines, exact declarative release-content/source-manifest verification, and fresh-extraction ZIP byte equivalence before artifacts are publishable.
+**Release qualification:** the current v14.7.5 release requires exactly 154 deterministic fixtures across six shards, both resume simulations, source-tree contamination checks, the 14.6.2 and 14.6.4 upgrade baselines, exact declarative release-content/source-manifest verification, and fresh-extraction ZIP byte equivalence before artifacts are publishable.
 
 **Resource diagnostics:** `~/hermes-stack/resource-policy-report.txt` remains the secret-free explanation of resource policy v13, GPU/offload state, generated ceilings, and hardware/policy fingerprints; `./manage.sh audit` independently verifies the same state.
 
