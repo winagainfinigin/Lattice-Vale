@@ -1,4 +1,4 @@
-# LatticeVale v14.7.5 — Complete Features and Install Options Reference
+# LatticeVale v14.7.4 — Complete Features and Install Options Reference
 
 **v14.7.4 pre-test corrective overlay:** safer source retirement and strict committed-tree validation; direct Tailscale HTTPS probes ignore automatic curl configuration and restrict protocol to HTTPS. No installer option, schema or resource allocation change. See [Testing](TESTING.md) and [Security](SECURITY.md).
 
@@ -31,7 +31,7 @@ Resume/repair and normal stack start first give a just-started shared gateway a 
 - DirectML host-gateway recovery is isolated from healthy Docker infrastructure; `/health` remains responsive during model-load locking, the supervisor confirms misses before replacement, and installer self-test uses bounded readiness convergence.
 - Missing ephemeral Hermes `gateway-default` / profile s6 slots can be re-registered from preserved profile state through Hermes' runtime service-manager API instead of forcing profile recreation.
 - For recognized older stacks, mutating Options **1, 2, 4, 5, and 6** perform cumulative preservation-first migration before their mode-specific action. Options **3** and **8** remain read-only; Option **7** remains isolated cleanup.
-- The current v14.7.5 release deterministic contract is **154 fixtures** across six shards, including live Hermes gateway-convergence and Matrix identity/route regressions for the 14.6.2 and 14.6.3 upgrade baselines.
+- The current v14.7.4 release deterministic contract is **154 fixtures** across six shards, including live Hermes gateway-convergence and Matrix identity/route regressions for the 14.6.2 and 14.6.3 upgrade baselines.
 
 ## v14.6.0 schema-23 / policy-13 additions
 
@@ -41,7 +41,7 @@ Resume/repair and normal stack start first give a just-started shared gateway a 
 - Conserved automatic CPU allocation: system/DirectML reservations are removed before enabled Docker services share one aggregate envelope.
 - DirectML generation uses `torch.no_grad()`; no-fallback mode cannot create or retain forced-Ollama fallback markers.
 
-> **Current managed software/source policy (v14.7.5):** installer-owned application references resolve to latest-supported stable upstream channels during a due/forced refresh. Stateful majors and the DirectML ABI remain compatibility-bounded; explicit overrides remain user-owned.
+> **Current managed software/source policy (v14.7.4):** installer-owned application references resolve to latest-supported stable upstream channels during a due/forced refresh. Stateful majors and the DirectML ABI remain compatibility-bounded; explicit overrides remain user-owned.
 
 > **v14.6.0 architecture:** canonical hardware/backend/resource state separates durable user intent from machine-derived capability. Current task docs: `QUICKSTART.md`, `INSTALLATION.md`, `REPAIR.md`, `GPU-BACKENDS.md`, `DIAGNOSTICS.md`, `RESOURCE-POLICY.md`, and `ARCHITECTURE.md`.
 
@@ -358,7 +358,7 @@ Pending activation alone is not grounds to rebuild a valid identity.
 
 ## 3.9 Windows Tailscale private remote access
 
-**Current v14.7.5 remote-health contract:** installation verifies Windows Tailscale client/authentication prerequisites, the Windows-native relay, deterministic Serve listeners, and the Matrix client/API path locally. It deliberately does **not** require or create a second-device page challenge, so installer `PASS` means the managed local Tailscale/Serve path is configured and responding; actual reachability from another tailnet device remains a separate integration qualification test.
+**Current v14.7.4 remote-health contract:** installation verifies Windows Tailscale client/authentication prerequisites, the Windows-native relay, deterministic Serve listeners, and the Matrix client/API path locally. It deliberately does **not** require or create a second-device page challenge, so installer `PASS` means the managed local Tailscale/Serve path is configured and responding; actual reachability from another tailnet device remains a separate integration qualification test.
 
 
 **Prompt:** Use Windows Tailscale for private remote access?
@@ -1219,10 +1219,3 @@ Current package: v14.6.8. For safety and release details see [CHANGELOG](CHANGEL
 ### Independently maintained Hermes plugins (14.7.2)
 
 The local Honcho selection includes conditional catalog plugin maintenance in Options 1 and 6. This is distinct from the Honcho server Git tag, Docker builds and user-installed plugins.
-
-## v14.7.5 plugin and research maintenance
-
-- **Honcho compatibility:** the adaptive transport timeout is written to each eligible managed profile's supported `config.yaml` `honcho.timeout` fallback rather than the removed legacy JSON key. Preserve explicit YAML/environment settings and migrate only a provable former local timeout without touching host identities. An upstream schema-2 backup may provide the former setting; ambiguous or custom selections defer.
-- **Managed plugin verification:** `python3 -B ./managed-plugins.py verify --stack "$PWD"` as the stack owner separates catalog availability, generated manifest identity, live dependency activation, fresh-profile effective timeout, and Honcho HTTP readiness. It does not update plugins, grant consent, clear journals, restart services, or assert actual memory I/O. Existing active chats may retain their original configuration.
-- **Kanban research:** the existing generated policy declares `provides_hooks: [pre_tool_call]`. Strongly identified exhaustive research created through supported Hermes tool calls gets workload-bounded goal mode and an append-only evidence contract, subject to explicit goal-mode opt-out. The completion/review hook reconciles source pages, dates, unique document IDs/URLs, attachment digests, and reviewed/untruncated item records. It does not guarantee the truth of remotely reported totals or the model's reading, or intercept direct operator CLI/dashboard transitions. No new upstream plugin, package, or global update authority is introduced.
-- **Preservation:** install-options schema 24 and runtime policy schema 13 are unchanged; a consistent 14.7.4 -> 14.7.5 repair stages the updated integration revision without forcing unrelated software refresh. Retain backups and verify live Windows/WSL, gateway, and research workloads separately.

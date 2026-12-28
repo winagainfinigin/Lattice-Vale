@@ -3325,11 +3325,6 @@ function Get-LatticeValeRepairOriginInfo(
         ($stateVersion -eq '' -or $stateVersion -eq $optionVersion) -and $optionSchema -eq $CurrentSchema) {
         $maintenanceUpgrade = $true
     }
-    # 14.7.5 adds scoped integration maintenance without changing schemas.
-    if ($BundleVersion -eq '14.7.5' -and $optionVersion -eq '14.7.4' -and
-        ($stateVersion -eq '' -or $stateVersion -eq $optionVersion) -and $optionSchema -eq $CurrentSchema) {
-        $maintenanceUpgrade = $true
-    }
     $needsMigration = ($versionMismatch -and -not $maintenanceUpgrade) -or $schemaMismatch -or $metadataMismatch
 
     $origin = if (-not [string]::IsNullOrWhiteSpace($optionVersion)) { $optionVersion } elseif (-not [string]::IsNullOrWhiteSpace($stateVersion)) { $stateVersion } else { 'legacy/unknown' }

@@ -584,47 +584,7 @@ def verify_memory_provider(home, profile, target):
     return "deferred", reason, generation[2:4] if state == "stale" else None
 
 
-def observe_effective_honcho(home, profile, target):
-    # Explicit verification only: same profile scope and audited client resolver.
-    # No inference, memory upload/query, configuration writes or dependency update.
-    import math
-    result={"effectiveConfig":"unverified","timeoutSeconds":None,"timeoutSource":"unverified",
-            "serviceReadiness":"not_tested","functionalOperation":"not_tested"}
-    try:
-        from plugins.memory import import_provider_module
-        from hermes_cli.config import load_config
-        client=import_provider_module("honcho","client")
-        if Path(client.__file__).resolve().parent!=target.resolve():return result
-        cfg=client.HonchoClientConfig.from_global_config()
-        if (cfg.host!=honcho_profile_key(profile) or Path(cfg.bound_config_path()).resolve()!=(home/"honcho.json").resolve()
-                or cfg.enabled is not True or cfg.base_url not in {"http://honcho-api:8000","http://honcho-api:8000/"}):return result
-        timeout=getattr(cfg,"timeout",None)
-        source="client_environment"
-        if timeout is None:
-            data=load_config().get("honcho",{})
-            if not isinstance(data,dict):return result
-            parse=getattr(client,"_resolve_optional_float",None)
-            if not callable(parse):return result
-            timeout=parse(data.get("timeout"),data.get("request_timeout"))
-            source="profile_config"
-            if timeout is None:
-                timeout=getattr(client,"_DEFAULT_HTTP_TIMEOUT",None); source="plugin_default"
-        if isinstance(timeout,bool) or not isinstance(timeout,(int,float)) or not math.isfinite(timeout) or timeout<=0:return result
-        result.update(effectiveConfig="verified",timeoutSeconds=timeout,timeoutSource=source)
-        # The worker is short-lived; a current gateway generation does not prove
-        # that an already-running chat reread a changed YAML transport setting.
-    except Exception:return result
-    try:
-        import urllib.request
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self,*args,**kwargs):return None
-        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-        with opener.open("http://honcho-api:8000/health",timeout=5) as response:
-            result["serviceReadiness"]="ready" if 200<=response.status<300 else "unverified"
-    except Exception:result["serviceReadiness"]="unverified"
-    return result
-
-def verify_existing_activation(home, profile, diagnostics=False):
+def verify_existing_activation(home, profile):
     from hermes_constants import get_hermes_home
     if Path(get_hermes_home()) != home or home.is_symlink() or not home.is_dir():
         raise Deferred("Hermes profile home does not match the requested home")
@@ -646,8 +606,7 @@ def verify_existing_activation(home, profile, diagnostics=False):
     from agent.runtime_scope import bind_profile_scope
     with bind_profile_scope(home, hydrate_secrets=True):
         state, detail, restart = verify_memory_provider(home, profile, owned[0])
-        observation=observe_effective_honcho(home,profile,owned[0]) if diagnostics else {}
-    return {"status": state, **observation, "reason": detail, "changed": False,
+    return {"status": state, "reason": detail, "changed": False,
             "pluginRevision": owned[1],
             "restart_required": isinstance(restart, tuple),
             "restart_target": restart[0] if isinstance(restart, tuple) else None,
@@ -695,7 +654,6 @@ def main():
         else:
             with contextlib.redirect_stdout(sys.stderr):
                 result = (verify_existing_activation(home, profile) if mode == "activate" else
-                          verify_existing_activation(home, profile, diagnostics=True) if mode == "verify" else
                           maintain(home, profile, mode == "apply"))
     except DependencyWriteDeferred as exc:
         result = {"status": "deferred", "reason": "upstream dependency lock " + str(exc) + "; catalog mutation deferred", "changed": False, "no_change": True}
@@ -985,76 +943,6 @@ def plugin_update_verdict(available, unknown):
     return "available" if available else ("unknown" if unknown else "none")
 
 
-def generated_plugin_diagnostics(stack, opts, names):
-    # Only the two installer-generated roles and their exact relative paths.
-    # A bare leaf cannot identify a category-scoped plugin in Hermes doctor.
-    import yaml
-    overall=True
-    for name,container_home in names:
-        home=stack/"data/hermes" if name=="default" else stack/"data/hermes/profiles"/name
-        try:
-            path=home/"config.yaml"
-            if path.is_symlink() or not path.is_file():raise ValueError()
-            config=yaml.safe_load(path.read_text(encoding="utf-8"))
-            if not isinstance(config,dict):raise ValueError()
-            web=config.get("web") or {}
-            roles=[]
-            if opts.get("kanban") is True:roles.append(("latticevale-kanban-policy",True))
-            if opts.get("searxng") is True and isinstance(web,dict) and web.get("extract_backend")=="latticevale-local":
-                roles.append(("web/latticevale-web-extract",False))
-            for role,hook in roles:
-                directory=home/"plugins"/role
-                manifest=directory/"plugin.yaml"
-                OK=False
-                if directory.resolve()==directory and not manifest.is_symlink() and manifest.is_file() and manifest.stat().st_size<=65536:
-                    doc=yaml.safe_load(manifest.read_text(encoding="utf-8"))
-                    OK=isinstance(doc,dict) and doc.get("name")==role.split("/")[-1] and (not hook or "pre_tool_call" in (doc.get("provides_hooks") or []))
-                print(f"Managed generated plugin {name}/{role}: {'manifest verified' if OK else 'UNVERIFIED'}; doctor path={container_home}/plugins/{role}; functional operation not tested",flush=True)
-                overall &= OK
-        except (OSError,ValueError,TypeError,AttributeError,yaml.YAMLError):
-            overall=False
-            print(f"Managed generated plugin {name}: UNVERIFIED - profile/manifest unavailable",flush=True)
-    return overall
-
-
-def verify_stack(stack):
-    stack,opts=safe_stack(stack)
-    names=list(profiles(stack))
-    generated_ok=generated_plugin_diagnostics(stack,opts,names)
-    rc=maintain_stack(stack,"check")
-    if opts.get("honcho") is not True:
-        return 0 if rc==0 and generated_ok else 2
-    cid=container(stack)
-    deadline=time.monotonic()+240
-    all_ok=rc==0 and generated_ok
-    try:
-        journal=read_pending(stack)
-        print(f"Managed activation journal: {len(journal)} pending profile(s); unchanged by verify",flush=True)
-        all_ok &= not journal
-    except (OSError,ValueError,TypeError):
-        print("Managed activation journal: UNVERIFIED; unchanged by verify",flush=True)
-        all_ok=False
-    for name,home in names:
-        try:
-            remaining=int(deadline-time.monotonic())-15
-            if remaining<10 or container(stack)!=cid:raise ValueError()
-            r=worker(stack,cid,name,home,"verify",min(remaining,45))
-            cfg=r.get("effectiveConfig")
-            ready=r.get("serviceReadiness")
-            timeout=r.get("timeoutSeconds")
-            source=r.get("timeoutSource")
-            valid_timeout=type(timeout) in (int,float) and 0<timeout<float("inf")
-            source=source if source in {"client_environment","profile_config","plugin_default"} else "unverified"
-            print(f"Managed plugin {name}/honcho: activation={r['status']}; effective configuration={'verified' if cfg=='verified' else 'unverified'}; timeout={timeout if valid_timeout else 'unverified'}s ({source}); service readiness={'ready' if ready=='ready' else 'unverified'}; functional memory I/O=NOT_TESTED",flush=True)
-            all_ok &= (r["status"]=="current" and cfg=="verified" and ready=="ready" and valid_timeout) or (r["status"]=="preserved" and r.get("activation_excluded") is True)
-        except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
-            all_ok=False
-            print(f"Managed plugin {name}/honcho: live verification UNVERIFIED",flush=True)
-    if container(stack)!=cid:all_ok=False
-    print("Verification scope: catalog, generated manifests, fresh-agent dependency activation, profile config and service health. Existing chats and functional memory I/O NOT_TESTED.",flush=True)
-    return 0 if all_ok else 2
-
-
 def maintain_stack(stack, mode, *, review_required=False):
     stack, opts = safe_stack(stack)
     if mode in {"clear-activation", "probe-activation", "reassess-activation"}:
@@ -1200,7 +1088,7 @@ def maintain_stack(stack, mode, *, review_required=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("check", "verify", "apply", "clear-activation", "probe-activation", "reassess-activation"))
+    parser.add_argument("mode", choices=("check", "apply", "clear-activation", "probe-activation", "reassess-activation"))
     parser.add_argument("--stack", required=True)
     parser.add_argument("--review-required", action="store_true",
                         help="explicit operator review of updates refused by upstream; never used by automatic repair")
@@ -1212,10 +1100,10 @@ def main():
         return 2
     try:
         stack = Path(args.stack)
-        rc = verify_stack(stack) if args.mode == "verify" else maintain_stack(stack, args.mode, review_required=args.review_required)
+        rc = maintain_stack(stack, args.mode, review_required=args.review_required)
         return rc
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        if args.mode not in {"check", "verify"}:
+        if args.mode != "check":
             try:
                 owned, _ = safe_stack(Path(args.stack))
                 record_maintenance_status(owned, "catalogRuntime" if args.mode == "apply" else "activation", "deferred")

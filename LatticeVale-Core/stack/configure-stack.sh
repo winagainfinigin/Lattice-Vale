@@ -3281,7 +3281,7 @@ checkpoint_revision() {
     kanban_gateway) printf '5' ;;
     finalize) printf '2' ;;
     reconcile) printf '5' ;;
-    integrations) printf '5' ;;
+    integrations) printf '4' ;;
     prepare_config|infrastructure|matrix_bootstrap|provider_setup|profiles|matrix_cross_signing) printf '1' ;;
     *) printf '1' ;;
   esac
@@ -4604,7 +4604,7 @@ for name,p in paths:
         plugin=p.parent/'plugins'/'latticevale-kanban-policy'
         manifest=(plugin/'plugin.yaml').read_text(encoding='utf-8') if (plugin/'plugin.yaml').exists() else ''
         code=(plugin/'__init__.py').read_text(encoding='utf-8') if (plugin/'__init__.py').exists() else ''
-        if 'version: "1.3.0"' not in manifest or 'pre_tool_call' not in (yaml.safe_load(manifest) or {}).get('provides_hooks',[]): raise SystemExit(1)
+        if 'version: "1.2.0"' not in manifest: raise SystemExit(1)
         if '_guard_kanban_tool' not in code or '_modify' not in code or 'HERMES_KANBAN_TASK' not in code: raise SystemExit(1)
         if '"action": "modify"' not in code: raise SystemExit(1)
     else:
@@ -4918,87 +4918,33 @@ apply_honcho_timeout_policy() {
   marker="${path}.latticevale-timeout-auto"
   python3 - "$path" "$marker" "$recommended" <<'PY_HONCHO_TIMEOUT'
 from pathlib import Path
-import json,sys,os,math,re,tempfile,runpy
-import yaml
-path=Path(sys.argv[1]); legacy_marker=Path(sys.argv[2]); recommended=float(sys.argv[3])
-home=path.parent; profile=sys.argv[4] if len(sys.argv)>4 else ('default' if home.parent.name!='profiles' else home.name)
-config=home/'config.yaml'; marker=home/'config.yaml.latticevale-honcho-timeout-auto'
-def defer():
-    print('Honcho timeout reconciliation deferred: unsafe, ambiguous or unavailable profile configuration.')
+import json,sys
+path=Path(sys.argv[1]); marker=Path(sys.argv[2]); recommended=float(sys.argv[3])
+if path.is_symlink() or marker.is_symlink():
+    print('Honcho timeout update deferred: linked configuration/marker preserved.'); raise SystemExit(0)
+try: cfg=json.loads(path.read_text(encoding='utf-8'))
+except (OSError,ValueError):
+    print('Honcho timeout update deferred: configuration unavailable or invalid.'); raise SystemExit(0)
+if not isinstance(cfg,dict): raise SystemExit('Honcho config root must be an object')
+if any(isinstance(block,dict) and type(block.get('schemaVersion')) in (int,float) and block['schemaVersion']>=2 for block in (cfg.get('hosts') or {}).values()):
+    print('Honcho schema-2 settings preserved; legacy top-level timeout is not rewritten.')
     raise SystemExit(0)
-def number(value):
-    if isinstance(value,bool): return None
-    try:
-        parsed_number=float(value)
-        return parsed_number if math.isfinite(parsed_number) and parsed_number>0 else None
-    except (ValueError,TypeError): return None
-def read_marker(p):
-    if not p.is_file(): return None
-    return number(p.read_text(encoding='utf-8').strip())
-def atomic(p,text):
-    fd,tmp=tempfile.mkstemp(prefix='.'+p.name+'.',dir=p.parent)
-    try:
-        with os.fdopen(fd,'w',encoding='utf-8') as out:
-            out.write(text); out.flush(); os.fsync(out.fileno())
-        os.replace(tmp,p)
-    finally: Path(tmp).unlink(missing_ok=True)
-def env_override(p):
-    return p.is_file() and any(re.match(r'^\s*(?:export\s+)?(?:HONCHO_TIMEOUT|HERMES_HONCHO_HOST)\s*=', line)
-        for line in p.read_text(encoding='utf-8-sig').splitlines())
-try:
-    if home.resolve()!=home.absolute() or any(p.is_symlink() for p in (path,config,marker,legacy_marker,home/'.env')): defer()
-    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}',profile): defer()
-    cfg=json.loads(path.read_text(encoding='utf-8'))
-    policy=runpy.run_path('managed-plugins.py')
-    status,_,host=policy['local_honcho_host'](cfg,profile)
-    if status!='eligible': defer()
-    settings=yaml.safe_load(config.read_text(encoding='utf-8'))
-    if not isinstance(settings,dict): defer()
-    memory=settings.get('memory') or {}; plugins=settings.get('plugins') or {}
-    if not isinstance(memory,dict) or not isinstance(plugins,dict): defer()
-    disabled=plugins.get('disabled') or []
-    if isinstance(disabled,str): disabled=[disabled]
-    if not isinstance(disabled,list) or memory.get('provider')!='honcho' or any(x in ('honcho','memory/honcho') for x in disabled): defer()
-    if os.environ.get('HONCHO_TIMEOUT') or os.environ.get('HERMES_HONCHO_HOST') or env_override(home/'.env'):
-        print('Honcho timeout: existing environment override preserved.'); raise SystemExit(0)
-    h=settings.get('honcho')
-    if h is None and 'honcho' not in settings: h={}
-    if not isinstance(h,dict): defer()
-    previous=read_marker(marker)
-    # A setting already present in YAML without a matching private auto marker is user-owned.
-    present='timeout' in h or 'request_timeout' in h
-    if 'request_timeout' in h or (present and (previous is None or number(h.get('timeout'))!=previous)):
-        marker.unlink(missing_ok=True)
-        print('Preserving user-set Honcho request timeout in profile config.yaml.'); raise SystemExit(0)
-    # Once upstream schema 2 has removed JSON timeout keys, examine its profile-local
-    # pre-migration backup only if it establishes the same local provider.
-    legacy=cfg
-    backup=path.with_name('honcho.json.pre-schema-2.bak')
-    if not any(k in cfg or k in cfg['hosts'][host] for k in ('timeout','requestTimeout')) and backup.is_file() and not backup.is_symlink():
-        old=json.loads(backup.read_text(encoding='utf-8'))
-        oldstatus,_,oldhost=policy['local_honcho_host'](old,profile)
-        if oldstatus=='eligible': legacy=old; host=oldhost
-    block=legacy['hosts'][host]
-    # Preserve any explicit former value; conflicting aliases are ambiguous and need review.
-    vals=[x[k] for x in (block,legacy) for k in ('timeout','requestTimeout') if k in x]
-    old_values=[number(x) for x in vals]
-    if vals and (None in old_values or len(set(old_values))!=1): defer()
-    old=old_values[0] if old_values else None
-    legacy_owned=read_marker(legacy_marker)
-    # If a YAML auto value is already established, do not apply a stale legacy backup again.
-    migrate_user=not present and old is not None and old!=legacy_owned
-    value=old if migrate_user else recommended
-    if not present or number(h.get('timeout'))!=value:
-        h['timeout']=int(value) if value.is_integer() else value
-        settings['honcho']=h
-        atomic(config,yaml.safe_dump(settings,sort_keys=False,allow_unicode=True))
-    if migrate_user:
-        marker.unlink(missing_ok=True)
-        print('Preserved explicit legacy Honcho timeout using supported profile config.yaml setting.')
-    else:
-        if previous!=recommended: atomic(marker,str(int(recommended))+'\n')
-        print(f'Honcho request timeout: LatticeVale-managed {recommended:g}s (profile config.yaml; effective runtime separately verified)')
-except (OSError,ValueError,TypeError,KeyError,AttributeError,yaml.YAMLError): defer()
+current=cfg.get('timeout', cfg.get('requestTimeout'))
+previous=None
+try: previous=float(marker.read_text(encoding='utf-8').strip()) if marker.is_file() else None
+except Exception: previous=None
+owned=(current is None) or (previous is not None and isinstance(current,(int,float)) and float(current)==previous)
+if owned:
+    cfg.pop('requestTimeout',None)
+    cfg['timeout']=recommended
+    path.write_text(json.dumps(cfg,indent=2)+'\n',encoding='utf-8')
+    path.chmod(0o600)
+    marker.write_text(str(int(recommended) if recommended.is_integer() else recommended)+'\n',encoding='utf-8')
+    marker.chmod(0o600)
+    print(f'Honcho request timeout: LatticeVale-managed {recommended:g}s ({path})')
+else:
+    marker.unlink(missing_ok=True)
+    print(f'Preserving user-set Honcho request timeout={current} ({path})')
 PY_HONCHO_TIMEOUT
 }
 
@@ -7160,7 +7106,6 @@ block='\n'.join([
     '- Before naming an assignee, use the live Hermes profile roster. Use only exact installed profile names. Prefer the configured orchestrator for a root routing card when known; otherwise use a real current profile and let the triage decomposer route children.',
     '- If a Kanban tool reports a missing/unknown task id, do not retry the same call. Determine whether the turn is unbound, list/read the board with an exact id when appropriate, or create a triage root card instead.',
     '- Dispatcher-spawned workers begin with `kanban_show()` (no task-id argument), work only their claimed card, heartbeat during long work, and terminate exactly once with complete, review, or block according to Hermes worker protocol.',
-    '- For exhaustive multi-source or date-bounded research, preserve the complete user scope in the card body, enable supported goal_mode with a finite workload-sized goal_max_turns, and use LATTICEVALE_RESEARCH_V1 durable coverage checkpoints. Never treat empty search, snippets, partial pages, or a completed worker run as exhaustive coverage.',
     '- Do not duplicate cards after creator-session wakeups or retries. Inspect the current board/task state before creating follow-up work when provenance is uncertain.',
     '- After a task completes, prefer `kanban_show`, `kanban_attachments`, and the task result/declared artifacts. Scratch workspaces may be removed after completion; do not repeatedly probe stale workspace paths when durable attachments exist.',
     '- When the user asks for the results of completed work, answer from the substantive task results/artifacts unless they explicitly ask for board mechanics or status. Do not substitute a queue-status recap for the requested deliverable content.',
@@ -7227,8 +7172,8 @@ opts=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
 root=Path(sys.argv[2]); managed=Path(sys.argv[3])
 names=[x.strip() for x in managed.read_text(encoding='utf-8').splitlines() if x.strip()] if managed.exists() else []
 homes=[root]+[root/'profiles'/n for n in names if (root/'profiles'/n).is_dir()]
-manifest='name: latticevale-kanban-policy\nversion: "1.3.0"\ndescription: LatticeVale triage and Kanban task-context guard.\nprovides_hooks:\n  - pre_tool_call\n'
-code=r'''from pathlib import Path
+manifest='name: latticevale-kanban-policy\nversion: "1.2.0"\ndescription: LatticeVale triage and Kanban task-context guard.\n'
+code='''from pathlib import Path
 import os
 
 
@@ -7289,229 +7234,6 @@ def _modify(**changes):
     return {"action": "modify", "args": changes}
 
 
-import datetime
-import hashlib
-import json
-import re
-from urllib.parse import urlsplit, urlunsplit
-
-_RESEARCH_MARKER = "[LATTICEVALE_RESEARCH_V1]"
-_RESEARCH_DATE_MARKER = "[LATTICEVALE_RESEARCH_DATE_BOUNDARY]"
-_RESEARCH_ANCHOR_MARKER = "[LATTICEVALE_RESEARCH_ANCHOR_REQUIRED]"
-_RESEARCH_PREFIX = "LV-RESEARCH "
-_RESEARCH_INSTRUCTIONS = """[LATTICEVALE_RESEARCH_V1]
-Exhaustive research acceptance: use authoritative publisher/API inventories, verify scope and dates
-(publication versus effective date, exact anchor wording when applicable), follow every page until a documented
-terminal condition, deduplicate, and read every in-scope full body. Empty search or a snippet is not coverage.
-Resume by kanban_show and kanban_attachments: durable LV-RESEARCH comments and attachments are the checkpoint,
-not memory or scratch alone. Add one JSON object per kanban_comment on this card, beginning LV-RESEARCH .
-scope: {"type":"scope","start":"YYYY-MM-DD or null","end":"YYYY-MM-DD or null","boundary":"why these boundaries",
-"sources":[{"id":"official","url":"https://...","method":"documented inventory/pagination semantics","total":null}]}
-page: {"type":"page","source":"official","cursor":"START","next":null,"terminal":"documented final-page evidence",
-"attachment":123,"sha256":"64 hex digest","items":[{"id":"official ID","url":"https://...","date":"YYYY-MM-DD or null"}]}
-Use next cursor verbatim for the next page; terminal must be null until next is null. Inventory only in-scope
-items, but attach complete source pages including boundary/excluded evidence. Source total is in-scope count
-or null if the source has no total; explain the documented terminal/count rule. Use canonical URLs, preserving
-meaningful query parameters; duplicate pages or IDs must agree. Attach the full retrieved body (not a snippet).
-item: {"type":"item","url":"https://...","status":"complete","attachment":124,"sha256":"64 hex digest",
-"reviewed":true,"truncated":false,"findings":"material findings or explicit none, citing the source"}
-For date anchor add {"type":"anchor","url":"https://...","published":"YYYY-MM-DD","effective":"YYYY-MM-DD or not stated",
-"quote":"exact official wording","attachment":125,"sha256":"64 hex digest"}; anchor attachment must contain the quote.
-For access failures record item status partial/unavailable with reason, preserve progress, and report exact gaps
-using a genuine dependency/needs_input block if appropriate. Do not complete or request review as complete until
-scope, every cursor chain, source count and each unique item reconcile. Continue in finite goal-mode turns; if budget
-runs out the board retains evidence and waits for review. Before claiming completeness, compare the actual
-acceptance criteria with the ledger; the ledger gate validates structure and evidence presence, not remote truth.
-"""
-
-def _research_task_shape(args):
-    text = (str(args.get("title") or "") + " " + str(args.get("body") or "")).lower()
-    exhaustive = re.search(r"\b(?:all|every|entire|exhaustive|comprehensive|complete|full)\b", text)
-    research = re.search(r"\b(?:research|summari[sz]e|enumerate|review|analy[sz]e|compare|compile|inventory|patch notes|changelog|updates|announcements|sources)\b", text)
-    inventory = re.search(r"\b(?:sources?|documents?|announcements?|articles?|updates?|patch(?:es| notes)?|releases?|reports?|records?|publications?|pages?|studies)\b", text)
-    if not (exhaustive and research and inventory):
-        return None
-    count = max([int(n) for n in re.findall(r"\b([0-9]{1,4})\s+(?:sources|documents|announcements|articles|updates|patches|releases|reports|records|pages)\b",text)] or [0])
-    date_bound = bool(re.search(r"\b(?:since|between|from .*? to|through|until|after|date.range)\b", text))
-    anchor_required = date_bound and bool(re.search(r"\b(?:since|after)\b",text)) and bool(re.search(r"\b(?:change|changed|shortened|introduced|announcement|update that|patch that)\b",text))
-    return min(96,max(24,48 if date_bound else 24, 12+2*min(count,42))),date_bound,anchor_required
-
-def _research_create(args):
-    shape = _research_task_shape(args)
-    # Explicit goal-mode false/opt-out is preserved; never override a user budget.
-    if shape is None or args.get("goal_mode") is False:
-        return {}
-    try:
-        from tools.kanban_tools_schemas import KANBAN_CREATE_SCHEMA
-        supported=KANBAN_CREATE_SCHEMA["parameters"]["properties"]
-        if not {"goal_mode","goal_max_turns","body"} <= set(supported):
-            return {}
-    except (ImportError,KeyError,TypeError):
-        return {}
-    turns,date_bound,anchor_required=shape
-    body=str(args.get("body") or "")
-    changes={"goal_mode":True}
-    if args.get("goal_max_turns") is None: changes["goal_max_turns"]=turns
-    if _RESEARCH_MARKER not in body:
-        changes["body"]=body+"\n\n"+(_RESEARCH_DATE_MARKER+"\n" if date_bound else "")+(_RESEARCH_ANCHOR_MARKER+"\n" if anchor_required else "")+_RESEARCH_INSTRUCTIONS
-    return changes
-
-def _public_url(value):
-    if not isinstance(value,str) or len(value)>4096: raise ValueError("invalid public source URL")
-    parts=urlsplit(value)
-    if parts.scheme not in {"https","http"} or not parts.hostname or parts.username or parts.password:
-        raise ValueError("invalid public source URL")
-    return urlunsplit((parts.scheme.lower(),parts.netloc.lower(),parts.path or "/",parts.query,""))
-
-def _date(value):
-    if value is None:return None
-    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",value):
-        raise ValueError("date must be ISO YYYY-MM-DD")
-    return datetime.date.fromisoformat(value)
-
-def _text(value):
-    return isinstance(value,str) and bool(value.strip())
-
-class _CoverageError(ValueError):
-    pass
-
-def _require(condition,message):
-    if not condition:raise _CoverageError(message)
-
-def _coverage(records, evidence, date_bound, anchor_required=False):
-    # Ledger is append-only. Same checkpoint may be repeated; conflicting immutable
-    # pages/scope are not silently replaced. Item status can advance on recovery.
-    scope=None; pages={}; items={}; anchor=None
-    for row in records:
-        _require(isinstance(row,dict),"invalid research checkpoint")
-        kind=row.get("type")
-        if kind=="scope":
-            _require(scope is None or scope==row,"conflicting scope checkpoints")
-            scope=row
-        elif kind=="page":
-            key=(row.get("source"),row.get("cursor"))
-            _require(all(_text(v) for v in key),"page source/cursor missing")
-            _require(key not in pages or pages[key]==row,"conflicting page checkpoint")
-            pages[key]=row
-        elif kind=="item":items[_public_url(row.get("url"))]=row
-        elif kind=="anchor":
-            _require(anchor is None or anchor==row,"conflicting anchor checkpoints")
-            anchor=row
-        else: raise ValueError("unknown research checkpoint type")
-    _require(scope is not None and _text(scope.get("boundary")),"scope and boundary evidence missing")
-    start,end=_date(scope.get("start")),_date(scope.get("end"))
-    _require((start is None)==(end is None) and (start is None or start<=end),"invalid date boundaries")
-    if date_bound:
-        _require(start is not None and end is not None,"date-bound research requires verified start and end")
-    if anchor_required or anchor is not None:
-        _require(anchor is not None and _text(anchor.get("quote")),"verified anchor wording missing")
-        published=_date(anchor.get("published"))
-        effective=anchor.get("effective")
-        effective_date=None if effective=="not stated" else _date(effective)
-        _require(published is not None and start in {published,effective_date},"anchor dates do not reconcile with start")
-        _public_url(anchor.get("url")); evidence(anchor,quote=anchor["quote"])
-    sources=scope.get("sources")
-    _require(isinstance(sources,list) and 0<len(sources)<=100,"authoritative source inventory missing")
-    source_ids=set(); unique=set(); used_pages=set(); body_refs=set(); page_refs=set(); dates={}
-    for source in sources:
-        _require(isinstance(source,dict) and _text(source.get("id")) and _text(source.get("method")),"source identity/pagination method missing")
-        sid=source["id"]; _public_url(source.get("url"))
-        _require(sid not in source_ids,"duplicate source identity");source_ids.add(sid)
-        total=source.get("total")
-        _require(total is None or type(total) is int and total>=0,"invalid authoritative count")
-        cursor="START"; seen_ids={}
-        while cursor is not None:
-            key=(sid,cursor)
-            _require(key not in used_pages and key in pages,"pagination gap, cycle, or unverified terminal page")
-            used_pages.add(key); page=pages[key]
-            ref=page.get("attachment")
-            _require(type(ref) is int and ref not in page_refs,"each cursor page requires its own source attachment")
-            page_refs.add(ref)
-            rows=page.get("items")
-            _require(isinstance(rows,list) and len(rows)<=10000,"invalid page inventory")
-            needles=[]
-            for item in rows:
-                _require(isinstance(item,dict) and _text(item.get("id")),"inventory item missing stable id")
-                url=_public_url(item.get("url")); date=_date(item.get("date"))
-                _require(start is None or date is not None and start<=date<=end,"inventory date outside accepted scope or unverified")
-                identity=(url,date)
-                _require(item["id"] not in seen_ids or seen_ids[item["id"]]==identity,"conflicting source item identity")
-                _require(url not in dates or date==dates[url],"conflicting cross-source publication date")
-                dates[url]=date; seen_ids[item["id"]]=identity; unique.add(url)
-                needles.append((item["id"],url))
-            evidence(page,needles=needles)
-            cursor=page.get("next")
-            if cursor is None:_require(_text(page.get("terminal")),"terminal pagination evidence missing")
-            else:_require(_text(cursor) and page.get("terminal") is None,"invalid next cursor/terminal")
-        _require(total is None or total==len(seen_ids),"source count does not reconcile")
-    _require(set(pages)==used_pages,"unreconciled source pages")
-    _require(set(items)<=unique,"item checkpoint not in source inventory")
-    for url in sorted(unique):
-        row=items.get(url)
-        _require(row is not None,"inventory contains an unreviewed item")
-        _require(row.get("status")=="complete" and row.get("reviewed") is True and row.get("truncated") is False and _text(row.get("findings")),"inventory contains partial/unavailable/unreviewed body")
-        ref=row.get("attachment")
-        _require(type(ref) is int and ref not in body_refs,"distinct items must have distinct full-body evidence")
-        body_refs.add(ref); evidence(row)
-    return len(unique)
-
-def _research_completion(bound, board=None):
-    # Only read the exact worker's upstream board and durable attachment records.
-    # No DB edits, new privileges, remote fetches or invented continuation APIs.
-    try:
-        from agent.delegation_context import is_dispatcher_owned_worker_context
-        if not is_dispatcher_owned_worker_context(): return None
-        from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
-        conn=kbc.connect(board=board)
-    except Exception:
-        # Ordinary tasks should not be blocked solely by a missing optional API.
-        # The goal judge remains the upstream backstop when the hook cannot identify a card.
-        return None
-    try:
-        task=kb.get_task(conn,bound)
-        body=getattr(task,"body",None) or ""
-        if _RESEARCH_MARKER not in body:return None
-        records=[]
-        for comment in sorted(kb.list_comments(conn,bound),key=lambda c:c.id):
-            text=comment.body
-            if text.startswith(_RESEARCH_PREFIX):
-                _require(len(text)<=2_000_000 and len(records)<10000,"research ledger exceeds safe verification bound")
-                records.append(json.loads(text[len(_RESEARCH_PREFIX):]))
-        attachments={att.id:att for att in kb.list_attachments(conn,bound)}
-        root=kb.task_attachments_dir(bound,board=board).resolve()
-        cached={}
-        def evidence(row,quote=None,needles=()):
-            ref=row.get("attachment"); digest=row.get("sha256")
-            _require(type(ref) is int and isinstance(digest,str) and re.fullmatch(r"[0-9a-f]{64}",digest),"attachment ID and SHA-256 required")
-            att=attachments.get(ref)
-            _require(att is not None and att.task_id==bound and 0<att.size<=25*1024*1024,"durable source attachment unavailable")
-            p=Path(att.stored_path)
-            _require(p.is_absolute() and p.parent.resolve()==root and not p.is_symlink() and p.is_file(),"source attachment path unsafe or missing")
-            _require(p.stat().st_size==att.size,"source attachment size differs")
-            if ref not in cached:
-                with p.open("rb") as f:
-                    hasher=hashlib.sha256()
-                    for chunk in iter(lambda:f.read(1024*1024),b""): hasher.update(chunk)
-                cached[ref]=hasher.hexdigest()
-            _require(cached[ref]==digest,"source attachment digest differs")
-            if quote is not None or needles:
-                text=p.read_text(encoding="utf-8",errors="replace")
-                if quote is not None:
-                    _require(" ".join(quote.split()) in " ".join(text.split()),"anchor quote not found in attached evidence")
-                for identity,url in needles:
-                    _require(identity in text or url in text,"inventory item missing from attached source page")
-        _coverage(records,evidence,_RESEARCH_DATE_MARKER in body,_RESEARCH_ANCHOR_MARKER in body)
-        return None
-    except Exception as exc:
-        # Do not disclose source data, credentials, paths or raw tool error messages.
-        detail=str(exc) if isinstance(exc,_CoverageError) else "ledger or evidence could not be verified"
-        if len(detail)>110 or not re.fullmatch(r"[a-zA-Z0-9 /,;_.-]+",detail):detail="ledger or evidence could not be verified"
-        return _block("Research coverage incomplete: "+detail+". Preserve progress in LV-RESEARCH comments and attachments; continue or report a genuine unresolved blocker.")
-    finally:
-        try: conn.close()
-        except Exception: pass
-
-
 def _guard_kanban_tool(tool_name, args, **kwargs):
     if not isinstance(args, dict):
         args={}
@@ -7519,12 +7241,9 @@ def _guard_kanban_tool(tool_name, args, **kwargs):
     bound=str(os.environ.get("HERMES_KANBAN_TASK") or "").strip()
     explicit=str(args.get("task_id") or "").strip()
 
-    rewrite={}
-    if _is_placeholder_task_id(explicit) and bound:
-        rewrite["task_id"]=bound
-        explicit=bound
-        args=dict(args,task_id=bound)
-    elif _is_placeholder_task_id(explicit):
+    if _is_placeholder_task_id(explicit):
+        if bound:
+            return _modify(task_id=bound)
         return _block(
             "Do not pass HERMES_KANBAN_TASK as literal text. This process has no bound worker task. Use an exact task id returned by the board, or route/create work instead of retrying the placeholder."
         )
@@ -7548,11 +7267,9 @@ def _guard_kanban_tool(tool_name, args, **kwargs):
         # A root card created from a normal user/orchestrator turn belongs in triage.
         # Hermes pre_tool_call modification is shallow, so only the triage field is
         # changed and every other model-supplied argument is preserved.
-        changes={**rewrite,**_research_create(args)}
         if not bound and args.get("triage") is not True:
-            if not changes: return _modify(triage=True)
-            changes["triage"]=True
-        return _modify(**changes) if changes else None
+            return _modify(triage=True)
+        return None
 
     worker_only={
         "kanban_complete", "kanban_request_review", "kanban_request_changes",
@@ -7568,10 +7285,6 @@ def _guard_kanban_tool(tool_name, args, **kwargs):
                 f"{tool_name} is bound to task {bound}, but the call supplied a different task id. Work only the claimed task and omit task_id unless the tool explicitly requires it."
             )
 
-    if bound and tool_name in {"kanban_complete", "kanban_request_review"}:
-        refused=_research_completion(bound,args.get("board"))
-        if refused is not None: return refused
-
     if tool_name in {"kanban_show", "kanban_attachments"} and not bound and not explicit:
         return _block(
             f"{tool_name} has no bound worker task in this normal session. Supply an exact real task_id from the board, or use kanban_list/kanban_create as appropriate."
@@ -7581,7 +7294,7 @@ def _guard_kanban_tool(tool_name, args, **kwargs):
         return _block(
             "kanban_comment requires an exact real task_id in an ordinary/orchestrator session. Do not use a shell-variable placeholder."
         )
-    return _modify(**rewrite) if rewrite else None
+    return None
 
 
 def register(ctx):

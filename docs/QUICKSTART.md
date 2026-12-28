@@ -1,6 +1,6 @@
-# LatticeVale 14.7.5 Quickstart
+# LatticeVale 14.7.4 Quickstart
 
-For the 14.7.4 to 14.7.5 source overlay, extract the changed-files ZIP into the complete verified repository root, not the installed WSL stack. Verify the resulting source manifest before Option 1. No new retired paths are introduced; the historical cleanup procedure in [Release](RELEASE.md#source-overwrite-patch-cleanup) applies only if an older development checkout still contains retired files. The 14.7.5 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding Windows/WSL and live qualification gates.
+For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates.
 
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 

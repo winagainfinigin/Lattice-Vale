@@ -1,4 +1,4 @@
-# LatticeVale 14.7.5 Troubleshooting
+# LatticeVale 14.7.4 Troubleshooting
 
 ## Source validation reports retired or missing files
 
@@ -159,7 +159,3 @@ If catalog publication succeeded but activation remains unverified, preserve the
 - The resource-only refresh exits before installer state initialization. Configuration state is atomically published with execution identity and a per-stack directory lock; state history and prior interrupted-run evidence are retained. This does not serialize every external Windows/bootstrap operation.
 - Stopped-runtime preflight is deferred, APT selection matches managed backend prerequisites more closely, valid shortcuts are preserved, and Serve mapping observations no longer claim connectivity. Audit output distinguishes unavailable storage measurements, profile configuration, activation, recorded maintenance and backup candidates. Normal repair may remove only old controller temporary files older than authoritative state while holding the existing controller lock and with no pending transaction. The resource controller is unchanged.
 - Baseline `df4815147c4b74f7d8436842045f83677a314621`. No live Windows/WSL qualification is claimed. No speculative deletion of Tailscale routes or removal of distinct readiness checks is included.
-
-## v14.7.5 Honcho 30-second timeout and research coverage
-
-Honcho 1.3.3 ignores former JSON timeout settings; inspect effective timeout with the LatticeVale verify command. A timeout even after correction may still indicate slow inference or a server/queue issue; do not infer the cause from elapsed time. For unfinished exhaustive research use the durable card ledger, not repeated blind unblocks; an unreachable source must remain explicit. If a generated plugin doctor cannot resolve a bare name, use the full nested path printed by verify.

@@ -1,4 +1,4 @@
-# LatticeVale 14.7.5 Architecture (canonical policy 13; bounded scheduler 14)
+# LatticeVale 14.7.4 Architecture (canonical policy 13; bounded scheduler 14)
 
 The pre-test corrective overlay changes source-tree validation and direct Tailscale HTTPS probe isolation only; it does not change architecture schemas, resource allocation or stack topology. See [Release](RELEASE.md) for source lifecycle and [Security](SECURITY.md) for probe boundaries.
 

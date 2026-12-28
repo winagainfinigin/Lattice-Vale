@@ -1,4 +1,4 @@
-# LatticeVale 14.7.5 Diagnostics (including inherited checks)
+# LatticeVale 14.7.4 Diagnostics (including inherited checks)
 
 ## Direct Tailscale HTTPS evidence
 
@@ -185,12 +185,3 @@ The normal `state-audit.py` text output includes a `Floating image tags (recorde
 ### Gateway API readiness failure evidence (14.7.0 follow-up)
 
 If the final post-resource API/Dashboard barrier fails, compare the logged pre-resource readiness observation, the immutable image/container ID, host PID, restart/OOM state, configured hard limits, internal HTTP identity, port publication, s6 status, cgroup counters and listener presence. The default gateway log tail is sampled to 256 KiB and emits fixed category counts only; empty samples, lifetime counters and classified historical matches cannot establish an incident or its cause. The existing exact recovery remains bounded and runs only after capturing evidence. A local HTTP probe bypasses inherited proxies. Management start/restart/update also requires actual Hermes JSON identity for API health, not an unrelated HTTP status. Missing `pnpm` alone is not a failure diagnosis: the upstream Dockerfile intentionally omits it from the runtime image. No automatic dependency install, canary adoption or resource-budget change is included.
-
-## v14.7.5 managed plugin verification
-
-- **Honcho compatibility:** the adaptive transport timeout is written to each eligible managed profile's supported `config.yaml` `honcho.timeout` fallback rather than the removed legacy JSON key. Preserve explicit YAML/environment settings and migrate only a provable former local timeout without touching host identities. An upstream schema-2 backup may provide the former setting; ambiguous or custom selections defer.
-- **Managed plugin verification:** `python3 -B ./managed-plugins.py verify --stack "$PWD"` as the stack owner separates catalog availability, generated manifest identity, live dependency activation, fresh-profile effective timeout, and Honcho HTTP readiness. It does not update plugins, grant consent, clear journals, restart services, or assert actual memory I/O. Existing active chats may retain their original configuration.
-- **Kanban research:** the existing generated policy declares `provides_hooks: [pre_tool_call]`. Strongly identified exhaustive research created through supported Hermes tool calls gets workload-bounded goal mode and an append-only evidence contract, subject to explicit goal-mode opt-out. The completion/review hook reconciles source pages, dates, unique document IDs/URLs, attachment digests, and reviewed/untruncated item records. It does not guarantee the truth of remotely reported totals or the model's reading, or intercept direct operator CLI/dashboard transitions. No new upstream plugin, package, or global update authority is introduced.
-- **Preservation:** install-options schema 24 and runtime policy schema 13 are unchanged; a consistent 14.7.4 -> 14.7.5 repair stages the updated integration revision without forcing unrelated software refresh. Retain backups and verify live Windows/WSL, gateway, and research workloads separately.
-
-The passive state audit shows configured timeout source (not live effective values). Run the explicit verify command for effective fresh-profile timeout and readiness; neither check performs memory I/O. For an actual synthetic embedding test use the existing `./manage.sh verify-honcho-embedding` separately.

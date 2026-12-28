@@ -56,7 +56,7 @@ Before dispatching, confirm Docker is running in that WSL distro, the selected s
 > **Historical v14.6.1 remote-validation baseline:** this prior behavior required a second-device challenge. It is retained here as historical context; v14.6.3 removes that installer step. Continue to verify the Windows-native relay, IPv4/IPv6 listeners, `/versions`, client well-known, and `/login` through the final hostname locally.
 
 
-> **Current source candidate: v14.7.5.** This matrix separates deterministic evidence from live qualification and requires adaptive testing across qualified resource envelopes rather than one reference PC. Live cases should vary Windows/WSL builds, WSL CPU/RAM limits, enabled-service sets, model/context requirements, GPU vendor/count/topology, and backend availability.
+> **Current source candidate: v14.7.4.** This matrix separates deterministic evidence from live qualification and requires adaptive testing across qualified resource envelopes rather than one reference PC. Live cases should vary Windows/WSL builds, WSL CPU/RAM limits, enabled-service sets, model/context requirements, GPU vendor/count/topology, and backend availability.
 
 ## v14.6.5 installer and remote-access qualification
 
@@ -266,7 +266,3 @@ On a representative existing Windows/WSL installation, Option 6 should prove bac
 - Verify a staged clean source tree passes syntax/manifest gates, and a tree with an obsolete tracked or untracked path fails without CI mutating it.
 - Exercise the direct Tailscale HTTPS probe with benign test curl configuration present, a valid certificate, an invalid certificate and IPv4-to-IPv6 fallback; verify neither configuration nor proxy state can bypass the intended direct HTTPS checks. Use controlled test endpoints.
 - Repeat the outstanding resource-policy refresh fixture and interruption/resume simulation on suitable supported environments. Record actual Windows/WSL/Docker outcomes separately from mocked fixtures.
-
-## v14.7.5 live cases
-
-Test ordinary 14.7.4 -> 14.7.5 Option 1 on a backed-up disposable stack; confirm adaptive per-profile YAML timeout and retained explicit overrides, nested doctor paths, fresh-agent Honcho memory I/O, existing chat behavior, and an actual eligible catalog update with upstream consent unchanged. Create exhaustive date-bounded research via kanban_create, interrupt between pages, resume from comments/attachments, and verify refusal with an omitted body or incomplete index. Test both judge availability and no judge, explicit opt-out, and normal nonresearch cards. Direct CLI/dashboard completion is outside this model-tool hook. No live Windows/WSL qualification is claimed.

@@ -10,7 +10,7 @@ The original 14.7.4 validation run failed because cleanup removed files still tr
 > **v14.6.6 current-release update policy:** installer-managed application software now uses latest-supported stable upstream resolution when a managed refresh is due; Option 6 forces that refresh after the per-run pre-install backup choice. Mutating existing-stack modes (Options 1, 2, 4, 5, and 6) offer the backup skip choice with live progress. A per-run Ubuntu APT refresh choice appears when refresh is planned or its need cannot be determined; targeted package installs still run when skipped. Explicit overrides remain preserved, stateful database/cache majors stay compatibility-bounded, and PyTorch/DirectML remains a qualified ABI envelope. Exact resolved artifacts are recorded in `data/latticevale/managed-upstreams.json`.
 
 
-This document describes the LatticeVale **v14.7.5** repository/release contract for GitHub.
+This document describes the LatticeVale **v14.7.4** repository/release contract for GitHub.
 
 The tag, `LatticeVale-Core/VERSION.txt`, verified source manifest, release ZIP, SHA-256 sidecar, and provenance record must identify the same source commit. Release assets are built by the pinned-action workflow from the tagged checkout, never from a separate working directory. The archive must contain exactly one `Lattice-Vale/` root and no `.git` metadata, bytecode, unmanifested files, or path escapes.
 
@@ -58,7 +58,7 @@ Installed LatticeVale systems must use the full release and **Resume / repair in
 
 ## Pre-publication checks
 
-Before publishing v14.7.5:
+Before publishing v14.7.4:
 
 - version/schema/policy/fixture-count documentation must agree with source;
 - all 154 deterministic fixtures across the six current shards and both resume simulations must pass in their supported environments;
@@ -68,6 +68,6 @@ Before publishing v14.7.5:
 - both ZIPs must have the required `Lattice-Vale/` root, valid CRCs, portable paths, no duplicate/case-colliding members, and byte-for-byte source equivalence; and
 - no individual repository file may exceed 100 MiB.
 
-The next full release is built from the qualified `main` commit. The new `14.7.5` tag must identify that exact commit before publication; do not move historical tags or publish a ZIP against an older tag target.
+The next full release is built from the qualified `main` commit. The new `14.7.4` tag must identify that exact commit before publication; do not move historical tags or publish a ZIP against an older tag target.
 
 GitHub's community-health checklist is a recommendation rather than a special LatticeVale runtime requirement. LatticeVale keeps its existing README, MIT license, contribution, security, support, issue-template, pull-request, and CI metadata synchronized so repository users receive current guidance.

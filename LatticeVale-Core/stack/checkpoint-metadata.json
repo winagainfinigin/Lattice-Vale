@@ -52,7 +52,7 @@
     },
     "integrations": {
       "order": 90,
-      "revision": 5,
+      "revision": 4,
       "description": "Apply and verify Hermes integrations",
       "recovery": "forward-fix"
     },

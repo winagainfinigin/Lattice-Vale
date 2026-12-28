@@ -1,4 +1,4 @@
-# LatticeVale 14.7.5 backup inspection and manual recovery
+# LatticeVale 14.7.4 backup inspection and manual recovery
 
 **v14.7.4 source overlay:** Repository patch cleanup is separate from installed-stack repair. For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. Keep the safety backup for live testing and treat deferred plugin maintenance or an unverified resource result as outstanding rather than complete.
 
@@ -192,19 +192,3 @@ A Honcho runtime/tag mismatch cannot establish which legacy image was built from
 - The resource-only refresh exits before installer state initialization. Configuration state is atomically published with execution identity and a per-stack directory lock; state history and prior interrupted-run evidence are retained. This does not serialize every external Windows/bootstrap operation.
 - Stopped-runtime preflight is deferred, APT selection matches managed backend prerequisites more closely, valid shortcuts are preserved, and Serve mapping observations no longer claim connectivity. Audit output distinguishes unavailable storage measurements, profile configuration, activation, recorded maintenance and backup candidates. Normal repair may remove only old controller temporary files older than authoritative state while holding the existing controller lock and with no pending transaction. The resource controller is unchanged.
 - Baseline `df4815147c4b74f7d8436842045f83677a314621`. No live Windows/WSL qualification is claimed. No speculative deletion of Tailscale routes or removal of distinct readiness checks is included.
-
-## v14.7.5 plugin and research verification
-
-- **Honcho compatibility:** the adaptive transport timeout is written to each eligible managed profile's supported `config.yaml` `honcho.timeout` fallback rather than the removed legacy JSON key. Preserve explicit YAML/environment settings and migrate only a provable former local timeout without touching host identities. An upstream schema-2 backup may provide the former setting; ambiguous or custom selections defer.
-- **Managed plugin verification:** `python3 -B ./managed-plugins.py verify --stack "$PWD"` as the stack owner separates catalog availability, generated manifest identity, live dependency activation, fresh-profile effective timeout, and Honcho HTTP readiness. It does not update plugins, grant consent, clear journals, restart services, or assert actual memory I/O. Existing active chats may retain their original configuration.
-- **Kanban research:** the existing generated policy declares `provides_hooks: [pre_tool_call]`. Strongly identified exhaustive research created through supported Hermes tool calls gets workload-bounded goal mode and an append-only evidence contract, subject to explicit goal-mode opt-out. The completion/review hook reconciles source pages, dates, unique document IDs/URLs, attachment digests, and reviewed/untruncated item records. It does not guarantee the truth of remotely reported totals or the model's reading, or intercept direct operator CLI/dashboard transitions. No new upstream plugin, package, or global update authority is introduced.
-- **Preservation:** install-options schema 24 and runtime policy schema 13 are unchanged; a consistent 14.7.4 -> 14.7.5 repair stages the updated integration revision without forcing unrelated software refresh. Retain backups and verify live Windows/WSL, gateway, and research workloads separately.
-
-For the built-in verification run from the installed WSL stack:
-
-```bash
-cd ~/hermes-stack
-python3 -B ./managed-plugins.py verify --stack "$PWD"
-```
-
-An available catalog pin is not an instruction to install it blindly. Normal repair retains consent and restart gates; do not use the verifier to infer that existing chats reread config. For generated nested plugin doctor use the full path reported by verify (default: `/opt/data/plugins/web/latticevale-web-extract`; named profiles under `/opt/data/profiles/<profile>/plugins/web/latticevale-web-extract`). The upstream doctor diagnostic is separate from updater scope.
