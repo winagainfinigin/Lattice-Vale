@@ -10,6 +10,10 @@ $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('lv-source-metadata-' + [guid]::NewGuid().ToString('N'))
 $manifestFixture = Join-Path $fixture 'installer\SOURCE-SHA256SUMS.txt'
 $metadataNames = @('.gitattributes','.gitignore','.github/ISSUE_TEMPLATE/config.yml')
+# Explicit no-BOM encoding is required: Windows PowerShell 5.1's
+# [Text.Encoding]::UTF8 emits an EF BB BF preamble. Release PowerShell files
+# must contain ASCII bytes only, including in this synthetic regression.
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
 
 function Assert-Rejected([scriptblock]$Action, [string]$Pattern, [string]$Label) {
     $rejected = $false
@@ -42,7 +46,10 @@ try {
     foreach ($relative in $files.Keys) {
         $target = Join-Path $fixture ($relative.Replace('/', '\'))
         New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-        [IO.File]::WriteAllText($target, [string]$files[$relative], [Text.Encoding]::UTF8)
+        [IO.File]::WriteAllText($target, [string]$files[$relative], $utf8NoBom)
+        # Exercise the production encoding invariant before computing the fixture
+        # digest, so a BOM cannot be accidentally accepted by the fixture manifest.
+        Assert-LatticeValePowerShellSourceEncoding -Path $target -RelativePath $relative
         $digest = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
         $manifestLines += "$digest  $relative"
     }
@@ -52,7 +59,7 @@ try {
     foreach ($name in $metadataNames) {
         $path = Join-Path $fixture ($name.Replace('/', '\'))
         New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
-        [IO.File]::WriteAllText($path, 'modified repository metadata', [Text.Encoding]::UTF8)
+        [IO.File]::WriteAllText($path, 'modified repository metadata', $utf8NoBom)
     }
     Assert-Verified 'modified repository metadata'
     foreach ($name in $metadataNames) {
@@ -103,7 +110,7 @@ try {
     $policy = Get-Content -LiteralPath $policyFile -Raw | ConvertFrom-Json
     $policy.repositoryOnlyPaths = @('installer/Install-LatticeVale.ps1')
     try {
-        [IO.File]::WriteAllText($policyFile, ($policy | ConvertTo-Json -Depth 6), [Text.Encoding]::UTF8)
+        [IO.File]::WriteAllText($policyFile, ($policy | ConvertTo-Json -Depth 6), $utf8NoBom)
         Assert-Rejected { Get-LatticeValeReleaseContentPolicy -ReleaseRoot $fixture } 'Unapproved repository-only metadata path' 'policy tries to exempt executable source'
     } finally { [IO.File]::WriteAllBytes($policyFile, $policyBytes) }
     Assert-Verified 'final clean tree'
