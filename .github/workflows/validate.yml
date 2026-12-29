@@ -155,6 +155,12 @@ jobs:
       - name: Isolated installer behavior on PowerShell 7
         shell: pwsh
         run: .\LatticeVale-Core\tests\v14.7.3-windows-regression.ps1
+      - name: Regression - optional repository metadata on Windows PowerShell 5.1
+        shell: powershell
+        run: .\LatticeVale-Core\tests\v14.7.4-source-manifest-regression.ps1
+      - name: Regression - optional repository metadata on PowerShell 7
+        shell: pwsh
+        run: .\LatticeVale-Core\tests\v14.7.4-source-manifest-regression.ps1
       - name: Verify source manifest
         shell: pwsh
         run: .\installer\verify-release.ps1

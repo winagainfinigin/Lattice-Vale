@@ -5,5 +5,10 @@
     "docs/legacy-patch-notes/",
     "LatticeVale-Core/stack/__pycache__/"
   ],
-  "notes": "Normal LatticeVale release archives contain current installer/runtime/source/test documentation. Historical v13 patch-note archives and generated Python bytecode caches remain repository-only."
+  "notes": "Release ZIPs exclude exact, non-executable repository metadata paths listed above, plus the existing repository-only prefixes. Installer/runtime sources remain manifest-verified.",
+  "repositoryOnlyPaths": [
+    ".gitattributes",
+    ".gitignore",
+    ".github/ISSUE_TEMPLATE/config.yml"
+  ]
 }

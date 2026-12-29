@@ -23,7 +23,7 @@ function Get-LatticeValeReleaseContentPolicy {
     param([Parameter(Mandatory=$true)][string]$ReleaseRoot)
     Set-StrictMode -Version 2.0
     $policyPath = Join-Path $ReleaseRoot 'LatticeVale-Core\release\release-content.json'
-    $default = [pscustomobject]@{ schema = 1; repositoryOnlyPrefixes = @() }
+    $default = [pscustomobject]@{ schema = 1; repositoryOnlyPrefixes = @(); repositoryOnlyPaths = @() }
     if (-not (Test-Path -LiteralPath $policyPath -PathType Leaf)) { return $default }
     try { $policy = Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json }
     catch { throw "Release-content policy is invalid JSON: $policyPath`n$($_.Exception.Message)" }
@@ -37,7 +37,28 @@ function Get-LatticeValeReleaseContentPolicy {
         Assert-LatticeValePortableReleaseRelativePath ($prefix.TrimEnd('/'))
         $prefixes += $prefix
     }
-    return [pscustomobject]@{ schema = 1; repositoryOnlyPrefixes = @($prefixes) }
+    # Only these non-executable, repository-hosting files may be optional in an
+    # installation tree. Do not permit a policy edit to exempt installer code.
+    $allowedMetadata = @('.gitattributes', '.gitignore', '.github/ISSUE_TEMPLATE/config.yml')
+    $metadata = @()
+    $seen = @{}
+    $rawPaths = @()
+    if ($null -ne $policy.PSObject.Properties['repositoryOnlyPaths']) {
+        $rawPaths = @($policy.repositoryOnlyPaths)
+    }
+    foreach ($rawPath in $rawPaths) {
+        $relative = [string]$rawPath
+        Assert-LatticeValePortableReleaseRelativePath $relative
+        if ($relative.Contains('\')) { throw "Repository-only metadata path must use forward slashes: $relative" }
+        if ($allowedMetadata -cnotcontains $relative) {
+            throw "Unapproved repository-only metadata path: $relative"
+        }
+        $key = $relative.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { throw "Duplicate repository-only metadata path: $relative" }
+        $seen[$key] = $true
+        $metadata += $relative
+    }
+    return [pscustomobject]@{ schema = 1; repositoryOnlyPrefixes = @($prefixes); repositoryOnlyPaths = @($metadata) }
 }
 
 function Test-LatticeValeRepositoryOnlyRelativePath {
@@ -46,6 +67,13 @@ function Test-LatticeValeRepositoryOnlyRelativePath {
         [Parameter(Mandatory=$true)]$Policy
     )
     $normalized = $RelativePath.Replace('\','/').TrimStart('/')
+    $metadataPaths = @()
+    if ($null -ne $Policy.PSObject.Properties['repositoryOnlyPaths']) {
+        $metadataPaths = @($Policy.repositoryOnlyPaths)
+    }
+    foreach ($metadataPath in $metadataPaths) {
+        if ($normalized.Equals([string]$metadataPath,[StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
     foreach ($prefix in @($Policy.repositoryOnlyPrefixes)) {
         if ($normalized.StartsWith([string]$prefix,[StringComparison]::OrdinalIgnoreCase)) { return $true }
         if (($normalized + '/').Equals([string]$prefix,[StringComparison]::OrdinalIgnoreCase)) { return $true }
@@ -91,6 +119,9 @@ function Test-LatticeValeSourceManifest {
         if ($line -notmatch '^([0-9A-Fa-f]{64})  (.+)$') { throw "Malformed source-manifest line: $line" }
         $expected=$Matches[1].ToLowerInvariant(); $manifestRelative=$Matches[2].Replace('\','/')
         Assert-LatticeValePortableReleaseRelativePath $manifestRelative
+        if (Test-LatticeValeRepositoryOnlyRelativePath -RelativePath $manifestRelative -Policy $releasePolicy) {
+            throw "Repository-only metadata must not be listed in source manifest: $manifestRelative"
+        }
         $manifestKey=$manifestRelative.ToLowerInvariant()
         if ($listed.ContainsKey($manifestKey)) { throw "Duplicate/case-colliding source-manifest entry: $manifestRelative" }
         $listed[$manifestKey]=$true
