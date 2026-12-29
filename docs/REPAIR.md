@@ -1,5 +1,7 @@
 # LatticeVale 14.7.4 backup inspection and manual recovery
 
+> **Qualification repair:** Option 1 now rechecks WSL memory after releasing an idle owned DirectML gateway, and matches native adapter names after stripping trailing NUL padding. The existing gateway is restored after an unsuccessful trial; never stop unrelated services to make the trial fit. Completion explicitly distinguishes pending local inference compatibility. Requalify after the source-bound receipt changes.
+
 > **DirectML / Hermes context:** Option 1 repairs the provider endpoint, chat-completions mode, credential and applicable cloned profile context. A valid selected-model receipt avoids repeating qualification; a stale receipt requires approval to requalify. A failed trial retains the previous model and runtime. Incompatible local inference is reported separately from core repair. See [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
 
 Supporting infrastructure: Honcho dependency startup now uses a bounded CPU-aware Compose timeout. A port-binding conflict is diagnosed without automatically stopping an unrelated instance or broadening local repair into image refresh. Container OOM evidence is reported separately from Compose exit codes.

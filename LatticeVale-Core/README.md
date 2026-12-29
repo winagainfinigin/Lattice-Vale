@@ -1,5 +1,7 @@
 # LatticeVale v14.7.4 — Technical README
 
+DirectML qualification repair: Option 1 now reclaims only verified idle managed gateway resources when needed, rechecks unchanged memory reserves, normalizes native adapter-name padding, and requires a unique exact candidate adapter. Pending local Hermes compatibility is reported separately from successful supporting-stack setup. See [GPU backends](../docs/GPU-BACKENDS.md#directml-64k-candidate-qualification).
+
 > **DirectML context compatibility correction:** An explicitly approved, hardware-qualified Qwen3.5 runtime is integrated into the normal Windows installer; the legacy model remains capped at 32,768 tokens or less. See [GPU backends](../docs/GPU-BACKENDS.md#directml-64k-candidate-qualification).
 
 > **v14.7.4 pre-test candidate:** The corrective overlay hardens source cleanup, committed-tree validation and the direct Tailscale HTTPS probe. See [Release](../docs/RELEASE.md) and [Testing](../docs/TESTING.md). Active stress/inference qualification belongs on a dedicated disposable stack; normal existing-stack repair and passive verification are separate.

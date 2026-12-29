@@ -3445,12 +3445,18 @@ PY_STATE_LEGACY
 }
 
 state_finish() {
-  python3 - "$STATE_FILE" <<'PY_STATE_FINISH'
+  python3 - "$STATE_FILE" "${directml_context_status:-NOT_SELECTED}" <<'PY_STATE_FINISH'
 from pathlib import Path
 from latticevale_arch import atomic_write_json
 import json,sys,datetime
 p=Path(sys.argv[1]); d=json.loads(p.read_text(encoding='utf-8')); now=datetime.datetime.now(datetime.timezone.utc).isoformat()
 d.pop('activeRun',None); d['status']='complete'; d['currentStage']=None; d['lastCompletedAt']=now; d.pop('lastError',None); d.pop('lastErrorStage',None)
+# Core reconciliation can finish independently of the selected model's
+# compatibility. Persist the same-run result for the Windows terminal outcome.
+context_status=sys.argv[2]
+if context_status not in ('NOT_SELECTED','PENDING','CONFIGURATION_CHECK_PASSED'):
+    raise ValueError('invalid DirectML context observation')
+d['directmlHermesContext']={'status':context_status,'runId':d.get('runId'),'observedAt':now}
 atomic_write_json(p,d)
 log=Path('logs/installer-events.jsonl'); log.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
 with log.open('a',encoding='utf-8') as f: f.write(json.dumps({'at':now,'stage':'installer','status':'complete','runId':d.get('runId')},separators=(',',':'))+'\n')
@@ -8497,10 +8503,11 @@ run_stage integrations 'Apply and verify Hermes integrations' verify_integration
 run_stage reconcile 'Reconcile and health-check the complete Docker stack' verify_reconcile stage_reconcile
 # Context validation is diagnostic only: preserve Option 1's ability to repair
 # unrelated services, while clearly reporting this provider cannot be qualified.
-directml_context_pending=false
+directml_context_status=NOT_SELECTED
 if [[ "$(opt_bool hermesLocalAI)" == true ]] && directml_text_enabled; then
+  directml_context_status=CONFIGURATION_CHECK_PASSED
   if ! verify_managed_directml_context_floor; then
-    directml_context_pending=true
+    directml_context_status=PENDING
     echo 'WARNING: DirectML/Hermes context is incompatible or unverified; local chat may fail. Repairing other selected services continues.' >&2
   fi
 fi
@@ -8549,7 +8556,7 @@ deployment_status="$(python3 -B -c 'import json; from pathlib import Path; print
 if [[ "$deployment_status" != ALIGNED && "$deployment_status" != PRESERVED ]]; then
   echo "WARNING: Managed deployment alignment is $deployment_status; configuration completed but software convergence remains unverified or mismatched. Review ./manage.sh audit before replacement."
 fi
-if [[ "$directml_context_pending" == true ]]; then
+if [[ "$directml_context_status" == PENDING ]]; then
   echo 'Recovery-aware configuration completed with local DirectML/Hermes inference INCOMPATIBLE or UNVERIFIED; run Option 1 and qualify a compatible model. Other service verification is independent.'
 elif [[ "$deployment_status" != ALIGNED && "$deployment_status" != PRESERVED ]]; then
   echo 'Recovery-aware configuration completed with deployment verification or maintenance outstanding.'

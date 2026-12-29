@@ -1,5 +1,7 @@
 # LatticeVale Installation Guide
 
+> **Qualification admission:** The explicitly approved candidate trial handles idle gateway memory reclamation and native DirectML adapter-name padding automatically. Finish model work first; if the gateway cannot be verified idle or memory remains insufficient, the trial defers safely. A completed supporting stack with incompatible/unverified local context is not reported as full installation success.
+
 > **DirectML context:** In fresh install and Option 1, type `QUALIFY` at the explicit compatibility prompt to test and authorize the pinned long-context replacement. A passing trial continues normal installation; a failed or declined trial retains the prior selection. See [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
 
 ## v14.7.4 source update and qualification

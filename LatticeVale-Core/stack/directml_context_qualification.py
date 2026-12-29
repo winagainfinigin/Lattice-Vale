@@ -22,6 +22,13 @@ def _positive_int(value: Any) -> int:
     return value
 
 
+def normalized_adapter_name(value: str) -> str:
+    """Native DirectML names can include C-string terminators; preserve identity."""
+    # Remove only surrounding whitespace and terminal NUL padding, never
+    # embedded characters, punctuation, model suffixes or vendor distinctions.
+    return value.rstrip("\x00 \t\r\n").strip()
+
+
 def native_model_context(config: Mapping[str, Any]) -> int:
     """Read an explicit native bound; never infer unvalidated RoPE scaling."""
     if not isinstance(config, Mapping):
@@ -494,11 +501,9 @@ def run_candidate(host_reserve_mib: int, selected_percent: int) -> int:
         spec.loader.exec_module(gateway)
         # Use the same adapter-selection code as the managed gateway. This
         # process does not import or alter the original venv.
-        device, index, capacity, name, source = gateway._directml_device_and_vram(torch_directml)
+        device, index, capacity, name, source = gateway._directml_device_and_vram(torch_directml, require_exact=True)
         if capacity <= 0 or gateway.DECLARED_VRAM_MIB <= 0:
             raise RuntimeError("trusted dedicated DirectML capacity unavailable")
-        if gateway.REQUESTED_ADAPTER_NAME and name.casefold() != gateway.REQUESTED_ADAPTER_NAME.casefold():
-            raise RuntimeError("candidate adapter did not exactly match saved adapter")
         capacity = min(capacity, gateway.DECLARED_VRAM_MIB)
         progress(stage, torch=TORCH_VERSION, transformers=TRANSFORMERS,
                  adapter_index=index, capacity_mib=capacity, capacity_source=source,

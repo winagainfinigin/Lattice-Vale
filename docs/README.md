@@ -1,5 +1,7 @@
 # LatticeVale v14.7.4 — Stable
 
+The installer and `./manage.sh audit` distinguish a recorded pending DirectML/Hermes context check from supporting-service health. The recorded result is not a live inference test; see [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
+
 > **v14.7.4 security and reliability candidate (stable release line, qualification pending):** The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates.  See [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Testing](TESTING.md). Manifest-built release artifacts and opt-in live Windows/WSL qualification are available; target hardware qualification remains separate.
 
 See [the historical 14.7.0 release review](RESOURCE-POLICY-14.7.0-REVIEW.md), [optional audit tools](TOOLS.md), and [Windows/WSL qualification matrix](WINDOWS-INTEGRATION-TEST-MATRIX.md).

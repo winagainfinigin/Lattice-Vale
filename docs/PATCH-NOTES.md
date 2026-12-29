@@ -1,3 +1,7 @@
+## v14.7.4 DirectML qualification repair follow-up
+
+Incremental overwrite against the preceding `LatticeVale-v14.7.4-DirectML-Hermes-hotfix-overwrite.zip` (SHA-256 `882fb5daa25b653891a2841bdee287f0d00e79363e6fc5cf27b17b6b1f6bd149`). Correct the confirmed early WSL headroom rejection and native adapter-name NUL mismatch. Preserve strict unique identity and live resource admission; serialize trials, restore the prior gateway, and record pending Hermes context compatibility in same-run Windows completion. No source deletions, changes to credentials, resource budgets or dependency pins. Real GPU trial and Matrix chat remain required.
+
 ## v14.7.4 DirectML and Hermes compatibility correction
 
 Targets the uploaded LatticeVale-Release-20261228-205256.zip (SHA-256 `eb3eef78646e48c6ac620b5657c0f5521dccecb3b7fcb6a9ca8d2e4cf0162630`). No required source deletions. Correct the swallowed provider verifier, native context limit, managed provider/clone configuration, Honcho schema-2 timeout policy and Kanban hook declaration. The installer can qualify and activate the explicitly approved pinned Qwen3.5 runtime and continue normal reconciliation. Unqualified runtime or hardware is reported rather than assigned a fabricated context. Existing resource budgets, bearer authentication, fallback/embedding roles and profile independence are retained. See [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification). Live Windows/WSL, GPU and Matrix verification is still required.

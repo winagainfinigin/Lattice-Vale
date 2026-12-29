@@ -44,7 +44,7 @@ FALLBACK_ENABLED = FALLBACK_POLICY != "none"
 STACK_DIR = Path(os.environ.get("LATTICEVALE_STACK_DIR", os.getcwd())).resolve()
 HF_HOME = Path(os.environ.get("HF_HOME", str(STACK_DIR / "data" / "directml" / "hf-cache"))).resolve()
 from directml_context_qualification import (CANDIDATE, QUALIFIED_CONTEXT, read_receipt,
-    load_candidate, bounded_generate, render_candidate, parse_candidate_tools)
+    load_candidate, bounded_generate, render_candidate, parse_candidate_tools, normalized_adapter_name)
 CANDIDATE_SELECTED = MODEL_ID == CANDIDATE
 MAX_CONTEXT = max(1024, min(int(os.environ.get("LATTICEVALE_DIRECTML_CONTEXT", "8192")),
                             QUALIFIED_CONTEXT if CANDIDATE_SELECTED else 32768))
@@ -56,7 +56,7 @@ NATIVE_FALLBACK_URL = os.environ.get("LATTICEVALE_NATIVE_OLLAMA_URL", "").rstrip
 GATEWAY_BEARER_TOKEN = os.environ.get("LATTICEVALE_DIRECTML_BEARER_TOKEN", "")
 HANDLER_READ_TIMEOUT_SECONDS = 30
 MAX_HTTP_HANDLERS = 8
-REQUESTED_ADAPTER_NAME = os.environ.get("LATTICEVALE_DIRECTML_ADAPTER_NAME", "").strip()
+REQUESTED_ADAPTER_NAME = normalized_adapter_name(os.environ.get("LATTICEVALE_DIRECTML_ADAPTER_NAME", ""))
 REQUESTED_GPU_VENDOR = os.environ.get("LATTICEVALE_DIRECTML_GPU_VENDOR", "").strip().lower()
 try:
     DECLARED_VRAM_MIB = max(0, min(int(os.environ.get("LATTICEVALE_DIRECTML_VRAM_MIB", "0")), 1024 * 1024))
@@ -207,7 +207,7 @@ def _adapter_vendor(name: str) -> str:
     return "other"
 
 
-def _directml_device_and_vram(torch_directml: Any) -> tuple[Any, int, int, str, str]:
+def _directml_device_and_vram(torch_directml: Any, *, require_exact: bool = False) -> tuple[Any, int, int, str, str]:
     count = 0
     try:
         count = int(torch_directml.device_count())
@@ -219,13 +219,23 @@ def _directml_device_and_vram(torch_directml: Any) -> tuple[Any, int, int, str, 
     adapters: list[tuple[int, str, str]] = []
     for idx in range(count):
         try:
-            name = str(torch_directml.device_name(idx))
+            name = normalized_adapter_name(str(torch_directml.device_name(idx)))
         except Exception:
             name = f"DirectML adapter {idx}"
+        if not name or "\x00" in name:
+            # Invalid native names must not qualify as an exact identity.
+            name = f"DirectML adapter {idx}" if not require_exact else ""
         adapters.append((idx, name, _adapter_vendor(name)))
 
     index: int | None = None
-    if REQUESTED_ADAPTER_NAME:
+    if require_exact:
+        wanted = normalized_adapter_name(REQUESTED_ADAPTER_NAME).casefold()
+        exact = [idx for idx, name, _vendor in adapters
+                 if wanted and "\x00" not in wanted and name.casefold() == wanted]
+        if len(exact) != 1:
+            raise RuntimeError("candidate adapter did not uniquely and exactly match saved adapter")
+        index = exact[0]
+    elif REQUESTED_ADAPTER_NAME:
         wanted = REQUESTED_ADAPTER_NAME.lower()
         exact = [idx for idx, name, _vendor in adapters if name.lower() == wanted]
         partial = [idx for idx, name, _vendor in adapters if wanted in name.lower() or name.lower() in wanted]
@@ -446,7 +456,7 @@ def probe_dependencies() -> dict[str, Any]:
                 receipt = read_receipt(STACK_DIR, VRAM_LIMIT_PCT)
                 if MAX_CONTEXT != receipt["context"]:
                     raise RuntimeError("DirectML configuration does not match qualified context")
-            device, device_index, vram_mib, device_name, vram_source = _directml_device_and_vram(torch_directml)
+            device, device_index, vram_mib, device_name, vram_source = _directml_device_and_vram(torch_directml, require_exact=CANDIDATE_SELECTED)
             # A real operation proves more than merely constructing the device handle.
             value = (torch.tensor([1.0], dtype=torch.float32).to(device) + 2.0).cpu().item()
             if abs(float(value) - 3.0) > 0.001:

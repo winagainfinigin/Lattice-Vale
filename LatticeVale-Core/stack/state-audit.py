@@ -1534,6 +1534,16 @@ def main() -> int:
     if local_text_backend not in {"ollama", "directml"}:
         local_text_backend = "ollama"
     directml_selected = local_ai and gpu_acceleration_enabled and local_text_backend == "directml"
+    context_record = state.get("directmlHermesContext")
+    context_status = "NOT_SELECTED"
+    if directml_selected:
+        context_status = "UNVERIFIED"
+        if (state.get("status") == "complete" and state.get("runId") and
+                isinstance(context_record, dict) and context_record.get("runId") == state["runId"] and
+                context_record.get("status") in ("PENDING", "CONFIGURATION_CHECK_PASSED")):
+            context_status = context_record["status"]
+    report["directmlHermesContextObservation"] = {"status": context_status,
+        "scope": "recorded installer context configuration check; not a live inference test"}
     directml_model = str(opts.get("directmlTextModel") or "Qwen/Qwen2.5-1.5B-Instruct").strip()
     try:
         directml_port = int(opts.get("directmlPort", 11436) or 11436)
@@ -2336,7 +2346,7 @@ def main() -> int:
     if any(item["status"] in ("OUTDATED","PARTIAL") for item in report["maintenanceFindings"]) and report["overall"] == "HEALTHY":
         report["overall"] = "NEEDS_REPAIR"
         bad.append("managedMaintenance")
-    report["verificationPending"] = (networking_observation["status"] in {"UNVERIFIED", "DISCONNECTED", "MISMATCH"} or
+    report["verificationPending"] = (context_status in ("PENDING", "UNVERIFIED") or networking_observation["status"] in {"UNVERIFIED", "DISCONNECTED", "MISMATCH"} or
         report["deployment"]["status"] == "UNVERIFIED" or
         any(item.get("status") == "UNVERIFIED" for item in report["deployment"].get("services",{}).values()) or
         any(item["status"] == "UNKNOWN" for item in report["maintenanceFindings"]) or
@@ -2421,6 +2431,8 @@ def main() -> int:
             print("QMD indexer observation: " + json.dumps(report["qmdIndexObservation"],sort_keys=True))
         if report["workerReadiness"]:
             print("Dependency/worker readiness (queue execution not asserted): " + json.dumps(report["workerReadiness"],sort_keys=True))
+        if directml_selected:
+            print("DirectML/Hermes context (recorded, not live inference): " + context_status)
         if any(report["inferenceVerification"][key] == "NOT_TESTED" for key in ("ollama", "honchoEmbedding", "directml")):
             print("Inference verification (separate from service health): " + json.dumps(report["inferenceVerification"], sort_keys=True))
         if networking_observation["status"] != "NOT_SELECTED":

@@ -58,6 +58,49 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(assess(replace(self.good, selected_backend_verified='true')).state, 'unverified')
 
 
+class AdapterIdentityTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "fixture_gateway", Path(__file__).resolve().parents[1] / "stack/directml-gateway.py")
+        self.gateway = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.gateway)
+        self.gateway.REQUESTED_ADAPTER_NAME = "AMD Radeon RX 6700 XT"
+        self.gateway.REQUESTED_GPU_VENDOR = "amd"
+        self.gateway.DECLARED_VRAM_MIB = 12242
+
+    def select(self, names, exact=True):
+        class FakeDirectML:
+            def device_count(self): return len(names)
+            def device_name(self, index): return names[index]
+            def device(self, index): return index
+        return self.gateway._directml_device_and_vram(FakeDirectML(), require_exact=exact)
+
+    def test_native_nul_padding_matches_saved_exact_identity(self):
+        for name in ("AMD Radeon RX 6700 XT\x00", " amd radeon rx 6700 xt\x00\x00 "):
+            with self.subTest(name=name):
+                result = self.select(["AMD Radeon RX 6600", name])
+                self.assertEqual(result[1], 1)
+                self.assertNotIn("\x00", result[3])
+                self.assertEqual(result[2], 12242)
+
+    def test_candidate_refuses_partial_vendor_only_ambiguous_or_embedded_nul(self):
+        for names in (["AMD Radeon RX 6700"], ["AMD Radeon RX 6800 XT"],
+                      ["AMD Radeon RX 6700 XT", "AMD Radeon RX 6700 XT\x00"],
+                      ["AMD Radeon RX\x00 6700 XT"]):
+            with self.subTest(names=names), self.assertRaises(RuntimeError):
+                self.select(names)
+
+    def test_missing_selected_name_does_not_qualify_vendor(self):
+        self.gateway.REQUESTED_ADAPTER_NAME = ""
+        with self.assertRaises(RuntimeError):
+            self.select(["AMD Radeon RX 6700 XT"])
+
+    def test_legacy_selection_still_normalizes_adapter_name(self):
+        self.assertEqual(self.select(["AMD Radeon RX 6700 XT\x00"], False)[3],
+                         "AMD Radeon RX 6700 XT")
+
+
 class CandidateBudgetTests(unittest.TestCase):
     def setUp(self):
         self.config = {"text_config": {"model_type": "qwen3_5_text",

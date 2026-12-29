@@ -608,6 +608,14 @@ qualify_candidate() (
   [[ ! -L "$state_dir" && ! -L "$candidate_root" && ! -L "$candidate_venv" ]] || return 1
   mkdir -p "$candidate_root"
   [[ ! -L "$report" && ! -L "$dep_log" && ! -L "$candidate_root/hf-cache" ]] || return 1
+  # Serialize the whole trial, including dependency provisioning and report
+  # writes, not only GPU execution. Never touch a second trial's evidence.
+  [[ ! -L "$candidate_root/qualification.lock" ]] || return 1
+  exec 7>"$candidate_root/qualification.lock"
+  if ! flock -n 7; then
+    echo 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"another qualification is active"}'
+    return 1
+  fi
   : >"$report"
   note() { printf '%s\n' "$*" | tee -a "$report"; }
   note 'DIRECTML_QUALIFICATION {"stage":"begin","result":"isolated-runtime-qualification"}'
@@ -661,19 +669,116 @@ qualify_candidate() (
   local saved_reserve
   saved_reserve="$(sed -n 's/^DIRECTML_HOST_RESERVE_MIB=//p' .latticevale-resource-state 2>/dev/null | head -n1 || true)"
   if [[ "$saved_reserve" =~ ^[0-9]+$ ]] && (( saved_reserve > host_reserve )); then host_reserve="$saved_reserve"; fi
-  available="$(awk '/^MemAvailable:/ {print int($2/1024); exit}' /proc/meminfo)"
-  if [[ ! "$available" =~ ^[0-9]+$ ]] || (( available < host_reserve + 3072 )); then
-    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"insufficient live WSL headroom for isolated staging"}'
-    return 1
-  fi
   local free_mib
   free_mib="$(df -Pm "$candidate_root" | awk 'NR==2 {print $4}')"
   if [[ ! "$free_mib" =~ ^[0-9]+$ ]] || (( free_mib < 6144 )); then
     note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"less than 6 GiB free for isolated environment and model"}'
     return 1
   fi
-  # No gateway stop is necessary during dependency downloads. Keep the old
-  # runtime serving until we are ready to test, and never reuse its venv.
+  # Do not kill a live generation to run an experimental candidate. Wait for
+  # the managed gateway's own idle-unload, then stop only proven-owned processes.
+  # The trial was explicitly approved in the installer. Restore exactly its
+  # previous running/stopped choice on exit; no autostart change.
+  [[ -e "$disabled_file" ]] && initially_disabled=true
+  cleanup_candidate() {
+    local code=$?
+    trap - EXIT
+    # Release the supervisor exclusion before restoring the previous worker.
+    if [[ "${candidate_lock:-false}" == true ]]; then flock -u 8 || true; exec 8>&-; fi
+    if [[ "$restore" == true ]]; then
+      # A new supervisor must not inherit the qualification lock.
+      if (exec 7>&-; start_gateway); then
+        note 'DIRECTML_QUALIFICATION {"stage":"restore","result":"previous gateway restarted"}'
+      else
+        note 'DIRECTML_QUALIFICATION {"stage":"restore","result":"failed","reason":"previous gateway could not be restored"}'
+        code=1
+      fi
+    fi
+    if [[ "$initially_disabled" == true ]]; then touch "$disabled_file"; fi
+    exit "$code"
+  }
+  trap cleanup_candidate EXIT
+  trap 'exit 130' INT TERM HUP
+  local candidate_lock=false trial_prepared=false
+  prepare_isolated_trial() {
+    [[ "$trial_prepared" == false ]] || return 0
+    local health previous_supervisor previous_worker
+    if previous_supervisor="$(owned_supervisor_pid 2>/dev/null)" >/dev/null 2>&1; then
+      local idle=false
+      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"waiting for owned gateway idle unload"}'
+      for _ in $(seq 1 66); do
+        if health="$(curl --config <(directml_curl_auth_config) -fsS --noproxy '*' --connect-timeout 2 --max-time 8 "$(health_url)" 2>/dev/null)" &&
+           jq -e '.model_loaded == false and (.inference_busy == false) and .directml_ready == true' <<<"$health" >/dev/null 2>&1; then
+          idle=true
+          break
+        fi
+        sleep 5
+      done
+      if [[ "$idle" != true ]]; then
+        note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"existing gateway did not reach verified idle state"}'
+        return 1
+      fi
+      previous_worker="$(owned_worker_pid 2>/dev/null || true)"
+      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"reclaiming owned idle gateway resources"}'
+      restore=true
+      stop_gateway || return 1
+      # The supervisor/worker can spend a short time exiting after TERM.
+      # Wait without signaling any newly observed or unowned PID.
+      local attempt
+      for attempt in $(seq 1 10); do
+        if ! kill -0 "$previous_supervisor" 2>/dev/null && { [[ -z "$previous_worker" ]] || ! kill -0 "$previous_worker" 2>/dev/null; }; then
+          break
+        fi
+        [[ "$attempt" == 10 ]] || sleep 1
+      done
+      if kill -0 "$previous_supervisor" 2>/dev/null || { [[ -n "$previous_worker" ]] && kill -0 "$previous_worker" 2>/dev/null; }; then
+        note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"previous gateway not stopped"}'
+        return 1
+      fi
+    elif owned_worker_pid >/dev/null 2>&1 || probe_health >/dev/null 2>&1; then
+      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"gateway ownership not established"}'
+      return 1
+    fi
+    # Prevent the normal supervisor from allocating a competing model during
+    # the trial. A new unmanaged GPU workload remains outside our authority.
+    [[ ! -L .directml-gateway.lock ]] || return 1
+    exec 8>.directml-gateway.lock
+    if ! flock -n 8; then
+      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"gateway supervisor lock busy"}'
+      return 1
+    fi
+    candidate_lock=true
+    trial_prepared=true
+  }
+  trial_headroom_ok() {
+    available="$(awk '/^MemAvailable:/ {print int($2/1024); exit}' /proc/meminfo)"
+    [[ "$available" =~ ^[0-9]+$ ]] && (( available >= host_reserve + 3072 ))
+  }
+  wait_for_trial_headroom() {
+    # Reread live memory after the owned worker exits; do not estimate reclaimed
+    # RAM from RSS, drop caches, stop other services, or reduce the reserve.
+    local attempt
+    for attempt in $(seq 1 10); do
+      if trial_headroom_ok; then
+        note "DIRECTML_QUALIFICATION {\"stage\":\"admission\",\"result\":\"headroom-ready\",\"available_mib\":$available,\"required_mib\":$((host_reserve+3072))}"
+        return 0
+      fi
+      [[ "$attempt" == 10 ]] || sleep 1
+    done
+    [[ "$available" =~ ^[0-9]+$ ]] || available=0
+    note "DIRECTML_QUALIFICATION {\"stage\":\"admission\",\"result\":\"deferred\",\"reason\":\"insufficient live WSL headroom after owned gateway check\",\"available_mib\":$available,\"required_mib\":$((host_reserve+3072))}"
+    return 1
+  }
+  # Prefer provisioning with the old gateway still serving. If its retained
+  # allocation blocks admission, reclaim only a verified idle owned gateway
+  # first and then measure again. This is within the explicit trial approval.
+  if ! trial_headroom_ok; then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"checking owned gateway before memory admission"}'
+    prepare_isolated_trial || return 1
+    wait_for_trial_headroom || return 1
+  fi
+  # Keep the old runtime serving during dependency downloads when headroom
+  # permits. Never reuse its venv.
   note 'DIRECTML_QUALIFICATION {"stage":"dependencies","result":"provisioning"}'
   if [[ ! -x "$candidate_venv/bin/python" ]]; then
     if ! python3 -m venv "$candidate_venv" >>"$dep_log" 2>&1; then
@@ -711,65 +816,8 @@ PY_CANDIDATE_VERSIONS
   fi
   note 'DIRECTML_QUALIFICATION {"stage":"dependencies","result":"ready"}'
 
-  # Do not kill a live generation to run an experimental candidate. Wait for
-  # the managed gateway's own idle-unload, then stop only proven-owned processes.
-  # The trial was explicitly approved in the installer. Restore exactly its
-  # previous running/stopped choice on exit; no autostart change.
-  [[ -e "$disabled_file" ]] && initially_disabled=true
-  cleanup_candidate() {
-    local code=$?
-    trap - EXIT
-    # Release the supervisor exclusion before restoring the previous worker.
-    if [[ "${candidate_lock:-false}" == true ]]; then flock -u 8 || true; exec 8>&-; fi
-    if [[ "$restore" == true ]]; then
-      if start_gateway; then
-        note 'DIRECTML_QUALIFICATION {"stage":"restore","result":"previous gateway restarted"}'
-      else
-        note 'DIRECTML_QUALIFICATION {"stage":"restore","result":"failed","reason":"previous gateway could not be restored"}'
-        code=1
-      fi
-    fi
-    if [[ "$initially_disabled" == true ]]; then touch "$disabled_file"; fi
-    exit "$code"
-  }
-  trap cleanup_candidate EXIT
-  trap 'exit 130' INT TERM HUP
-  local health previous_supervisor previous_worker
-  if previous_supervisor="$(owned_supervisor_pid 2>/dev/null)" >/dev/null 2>&1; then
-    local idle=false
-    for _ in $(seq 1 66); do
-      if health="$(curl --config <(directml_curl_auth_config) -fsS --noproxy '*' --connect-timeout 2 --max-time 8 "$(health_url)" 2>/dev/null)" &&
-         jq -e '.model_loaded == false and (.inference_busy != true) and .directml_ready == true' <<<"$health" >/dev/null 2>&1; then
-        idle=true
-        break
-      fi
-      sleep 5
-    done
-    if [[ "$idle" != true ]]; then
-      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"existing gateway did not reach verified idle state"}'
-      return 1
-    fi
-    previous_worker="$(owned_worker_pid 2>/dev/null || true)"
-    restore=true
-    stop_gateway || return 1
-    if kill -0 "$previous_supervisor" 2>/dev/null || { [[ -n "$previous_worker" ]] && kill -0 "$previous_worker" 2>/dev/null; }; then
-      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"previous gateway not stopped"}'
-      return 1
-    fi
-  elif owned_worker_pid >/dev/null 2>&1 || probe_health >/dev/null 2>&1; then
-    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"gateway ownership not established"}'
-    return 1
-  fi
-  # Prevent the normal supervisor from allocating a competing model during
-  # the trial. A new unmanaged GPU workload remains outside our authority.
-  local candidate_lock=false
-  [[ ! -L .directml-gateway.lock ]] || return 1
-  exec 8>.directml-gateway.lock
-  if ! flock -n 8; then
-    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"gateway supervisor lock busy"}'
-    return 1
-  fi
-  candidate_lock=true
+  prepare_isolated_trial || return 1
+  wait_for_trial_headroom || return 1
   note 'DIRECTML_QUALIFICATION {"stage":"inference","result":"starting bounded trial"}' 
   # No bearer token is passed to the candidate. Disable all network inference
   # fallback and use only a local synthetic prompt. Package/model downloads use

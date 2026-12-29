@@ -1,5 +1,7 @@
 # LatticeVale 14.7.4 Diagnostics (including inherited checks)
 
+The installer and `./manage.sh audit` distinguish a recorded pending DirectML/Hermes context check from supporting-service health. The recorded result is not a live inference test; see [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
+
 > **Isolated DirectML context trial:** qualification output uses the fixed `DIRECTML_QUALIFICATION` prefix and records the specific failing stage (admission, dependencies, model load, chunk continuity, short/long generation, native tool format, CPU fallback warning, or restoration). The report is `data/directml/qualification-qwen35-v510/report.txt`. Raw dependency and inference logs are kept locally and may include paths or library diagnostics; review before sharing. A passing report is not a production gateway or Matrix health verdict.
 
 ## Direct Tailscale HTTPS evidence

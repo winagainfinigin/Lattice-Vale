@@ -5,6 +5,8 @@
 Supporting infrastructure: Honcho dependency startup now uses a bounded CPU-aware Compose timeout. A port-binding conflict is diagnosed without automatically stopping an unrelated instance or broadening local repair into image refresh. Container OOM evidence is reported separately from Compose exit codes.
 
 
+For `insufficient live WSL headroom for isolated staging` or `candidate adapter did not exactly match saved adapter`, install the latest qualification repair and run Option 1 with `QUALIFY`. The repaired installer waits for the managed gateway's verified idle state and measures actual memory after shutdown; no manual memory/adapter edits are needed. WSL's native adapter names may contain terminal NUL padding. A remaining admission or runtime failure is a real unresolved qualification result, not permission to override authentication, context or GPU identity. Review the qualification log and the Windows terminal outcome.
+
 The observed Hermes 1.1.2 minimum is 64,000 tokens. The legacy DirectML gateway supports 32,768 or less; a 900,000-token dashboard setting does not change the runtime. A valid bearer token and short successful inference are separate from context compatibility. Run Option 1, retain DirectML as primary, and approve `QUALIFY` to test the pinned replacement and proceed with normal repair if it passes. Inspect private logs under `~/hermes-stack/data/directml/qualification-qwen35-v510/` for failure details. Use chat completions and the installer credential, not an unauthenticated endpoint or the embedding model. See [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
 
 ## v14.7.4 final gateway check diagnostics

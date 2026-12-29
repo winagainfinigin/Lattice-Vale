@@ -10634,12 +10634,40 @@ if ($deploymentFinalStatus -eq 'MISMATCH') {
 } elseif ($deploymentFinalStatus -eq 'PRESERVED') {
     Write-Info 'Managed deployment assessment preserved custom or out-of-scope selections; full managed convergence is not asserted.'
 }
+# A successful Linux bootstrap is not proof of local model compatibility.
+# Require the same-run observation, not a stale record from a prior repair.
+$directmlContextPending = $false
+if ($hermesLocalAI -and $localTextBackend -eq 'directml' -and $useGpuAcceleration) {
+    $directmlContextProbe = @'
+from pathlib import Path
+import json,sys
+try:
+    p=Path(sys.argv[1])
+    if p.is_symlink() or not p.is_file(): raise ValueError("unavailable")
+    d=json.loads(p.read_text(encoding="utf-8"))
+    observation=d.get("directmlHermesContext", {})
+    if d.get("status") != "complete" or d.get("runId") != sys.argv[2] or observation.get("runId") != sys.argv[2]:
+        raise ValueError("not current run")
+    print("PASSED" if observation.get("status") == "CONFIGURATION_CHECK_PASSED" else "PENDING")
+except (OSError, ValueError, TypeError, AttributeError):
+    print("PENDING")
+'@
+    $directmlContextCheck = Invoke-WslDirectCapture $DistroName $linuxUser 'python3' @('-B','-c',$directmlContextProbe,"$stackLinuxPath/.installer-state.json",$script:InstallerRunId) 15
+    $directmlContextPending = (-not $directmlContextCheck.Success -or $directmlContextCheck.StdOut.Trim() -ne 'PASSED')
+}
+if ($directmlContextPending) {
+    Write-Warning 'Supporting stack configuration completed, but selected DirectML/Hermes inference is incompatible or unverified. Local chat is NOT ready. Run Option 1 and approve qualification; review data/directml/qualification-qwen35-v510/report.txt if the trial failed.'
+    $script:InstallerTerminalOutcome = 'qualified-completion'
+    Write-InstallerPhaseLog 'Completed with DirectML/Hermes context qualification pending'
+}
 if ($deploymentFinalStatus -in @('MISMATCH','UNVERIFIED')) {
     if ($activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'deferred') {
         Write-Warning 'Managed-plugin maintenance or activation is also deferred.'
     } elseif ($honcho -and (-not $activationCheck.Success -or $activationCheck.StdOut.Trim() -ne 'assessed')) {
         Write-Warning 'Managed-plugin assessment was also not established.'
     }
+} elseif ($directmlContextPending) {
+    if ($activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'deferred') { Write-Warning 'Managed-plugin maintenance or activation is also deferred.' }
 } elseif ($deploymentFinalStatus -eq 'PRESERVED' -and $activationCheck.Success -and $activationCheck.StdOut.Trim() -eq 'assessed') {
     Write-Info 'Installation/configuration completed; custom deployment selections preserved.'
     $script:InstallerTerminalOutcome = 'qualified-completion'

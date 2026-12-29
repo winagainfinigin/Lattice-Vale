@@ -1,5 +1,12 @@
 # Changelog
 
+## 14.7.4 DirectML qualification repair follow-up
+
+- Correct the adapter-identity comparison for native NUL padding, preserving unique exact identity for qualification and candidate production.
+- Reclaim verified idle managed gateway resources before rejecting low WSL headroom; remeasure and keep resource reserves, existing runtime, other services and model selection intact if the trial fails.
+- Prevent overlapping candidate trials and distinguish incomplete local model compatibility from ordinary Windows installer completion.
+- Add simulated admission, restoration, adapter identity and same-run completion regressions; live GPU/Matrix verification remains pending.
+
 ## 14.7.4 DirectML and Hermes compatibility correction
 
 Supporting infrastructure: Honcho dependency startup now uses a bounded CPU-aware Compose timeout. A port-binding conflict is diagnosed without automatically stopping an unrelated instance or broadening local repair into image refresh. Container OOM evidence is reported separately from Compose exit codes.
