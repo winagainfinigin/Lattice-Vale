@@ -1,5 +1,10 @@
 # LatticeVale v14.7.4
 
+### v14.7.4 gateway diagnostic overlay
+
+This gateway-readiness overlay identifies the individual failed final gateway verification check during fresh installation or Option 1 repair. It retries selected gateway-state readiness failures after the final gateway action while retaining all checks. It does not establish the underlying cause of the reported failure. Apply only to the verified v14.7.4 source and run the source verifier before testing; preserve local changes and data. See [Troubleshooting](docs/TROUBLESHOOTING.md).
+
+
 LatticeVale services do not need to be running before launching the Windows installer. The existing WSL distro and installation can be started or repaired by the installer.
 
 > **Qualification status:** The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](docs/TESTING.md) for the remaining qualification gates.

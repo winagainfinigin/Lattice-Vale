@@ -1,5 +1,10 @@
 # LatticeVale 14.7.4 maintenance verification and scope
 
+## v14.7.4 gateway diagnostic overlay
+
+The post-gateway fixture injects failures into the actual shell verifier for all labeled branches and tests success, failure status, fixed labels and profile-name privacy. These mocked checks do not establish live Windows/WSL/Docker startup or DirectML inference. Test fresh and resume/repair paths with real services, preserve the failure label, and separately validate an actual DirectML inference if selected.
+
+
 ## 14.7.4 pre-test corrective qualification
 
 The historical corrective-overlay development run reported 153 of 154 deterministic fixtures passing. `v14.4.3-ram-uninstaller-fixtures.py` timed out after 30 seconds in `configure-stack.sh --refresh-resource-policy`, including a retry. The minimal resume simulation passed; the interruption/resume simulation did not reach the expected slow infrastructure pull within its test window. These are unresolved qualification gaps, not established production root causes. Earlier CI results do not qualify the corrected source. Native Windows PowerShell execution, Windows/WSL/Docker operation and remote-device functionality still require verification.
@@ -165,3 +170,5 @@ The managed-plugin tests exercise available/none/unknown precedence, mixed unkno
 - The resource-only refresh exits before installer state initialization. Configuration state is atomically published with execution identity and a per-stack directory lock; state history and prior interrupted-run evidence are retained. This does not serialize every external Windows/bootstrap operation.
 - Stopped-runtime preflight is deferred, APT selection matches managed backend prerequisites more closely, valid shortcuts are preserved, and Serve mapping observations no longer claim connectivity. Audit output distinguishes unavailable storage measurements, profile configuration, activation, recorded maintenance and backup candidates. Normal repair may remove only old controller temporary files older than authoritative state while holding the existing controller lock and with no pending transaction. The resource controller is unchanged.
 - Baseline `df4815147c4b74f7d8436842045f83677a314621`. No live Windows/WSL qualification is claimed. No speculative deletion of Tailscale routes or removal of distinct readiness checks is included.
+
+The same fixture simulates transient gateway-state recovery, persistent failure after four full checks, and immediate failure for unrelated conditions. It does not test a live gateway race.

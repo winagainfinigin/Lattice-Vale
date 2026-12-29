@@ -3476,6 +3476,24 @@ on_interrupt() {
 }
 trap on_interrupt INT TERM
 
+# Only retry a post-reload gateway-state/adapter observation. Every attempt
+# repeats the entire verifier and must pass; failures never become success by timeout.
+verify_stage_after_action() {
+  local stage="$1" verifier="$2" attempt
+  for attempt in 1 2 3 4; do
+    if "$verifier"; then return 0; fi
+    [[ "$stage" == kanban_gateway ]] || return 1
+    case "${CURRENT_FAILURE_DETAIL:-}" in
+      kanban_gateway_check=matrix_default_adapter|kanban_gateway_check=multiplex_roster|kanban_gateway_check=matrix_shared_profile_adapter|kanban_gateway_check=matrix_standalone_adapter) ;;
+      *) return 1 ;;
+    esac
+    (( attempt < 4 )) || break
+    echo "Gateway state verification did not converge; rechecking all required gates (attempt $((attempt+1))/4)." >&2
+    sleep 3
+  done
+  return 1
+}
+
 run_stage() {
   local stage="$1" description="$2" verifier="$3" action="$4"
   CURRENT_STAGE="$stage"
@@ -3516,8 +3534,12 @@ run_stage() {
   state_mark "$stage" running
   "$action"
   CURRENT_OPERATION="$verifier"
-  if ! "$verifier"; then
-    state_mark "$stage" broken 'post-stage verification failed'
+  if ! verify_stage_after_action "$stage" "$verifier"; then
+    if [[ "$stage" == kanban_gateway && "${CURRENT_FAILURE_DETAIL:-}" =~ ^kanban_gateway_check=[a-z_]+$ ]]; then
+      state_mark "$stage" broken "post-stage verification failed; $CURRENT_FAILURE_DETAIL"
+    else
+      state_mark "$stage" broken 'post-stage verification failed'
+    fi
     echo "Stage '$stage' finished commands but failed its live verification." >&2
     return 1
   fi
@@ -4843,21 +4865,28 @@ with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeo
   return 0
 }
 
+# Fixed diagnostic labels only: no profile names, command output, or credentials.
+kanban_gateway_check_failed() {
+  CURRENT_FAILURE_DETAIL="kanban_gateway_check=$1"
+  printf 'Kanban gateway verification failed: check=%s\n' "$1" >&2
+}
+
 verify_kanban_gateway() {
   local matrix_profile matrix_profile_secret matrix_profile_state
-  docker compose ps --status running hermes 2>/dev/null | grep -q hermes || return 1
-  docker exec -u hermes hermes-agent hermes --version >/dev/null 2>&1 || return 1
-  hermes_api_health_ok || return 1
+  CURRENT_FAILURE_DETAIL=""
+  docker compose ps --status running hermes 2>/dev/null | grep -q hermes || { kanban_gateway_check_failed hermes_container; return 1; }
+  docker exec -u hermes hermes-agent hermes --version >/dev/null 2>&1 || { kanban_gateway_check_failed hermes_cli; return 1; }
+  hermes_api_health_ok || { kanban_gateway_check_failed hermes_api; return 1; }
   if [[ "$(opt_bool dashboard)" == true ]]; then
-    http_status_ok "http://127.0.0.1:${DASHBOARD_HOST_PORT}/" || return 1
+    http_status_ok "http://127.0.0.1:${DASHBOARD_HOST_PORT}/" || { kanban_gateway_check_failed dashboard; return 1; }
   fi
   if [[ "$(opt_bool matrix)" == true ]]; then
-    matrix_client_api_ready || return 1
-    matrix_backend_ready_from_hermes || return 1
-    verify_matrix_adapter_runtime_configure default data/hermes/gateway_state.json matrix || return 1
+    matrix_client_api_ready || { kanban_gateway_check_failed matrix_host_api; return 1; }
+    matrix_backend_ready_from_hermes || { kanban_gateway_check_failed matrix_container_api; return 1; }
+    verify_matrix_adapter_runtime_configure default data/hermes/gateway_state.json matrix || { kanban_gateway_check_failed matrix_default_adapter; return 1; }
     if [[ -s .installer-managed-profiles ]]; then
-      [[ -e .installer-gateway-multiplex-owned ]] || return 1
-      verify_live_multiplex_gateway_configure || return 1
+      [[ -e .installer-gateway-multiplex-owned ]] || { kanban_gateway_check_failed multiplex_ownership; return 1; }
+      verify_live_multiplex_gateway_configure || { kanban_gateway_check_failed multiplex_roster; return 1; }
     fi
     while IFS= read -r matrix_profile; do
       [[ -n "$matrix_profile" ]] || continue
@@ -4865,16 +4894,16 @@ verify_kanban_gateway() {
       matrix_profile_state="$(read_env_file_value_optional "$matrix_profile_secret" LATTICEVALE_PROVISIONING_STATE)"
       [[ -n "$matrix_profile_state" ]] || matrix_profile_state="$(read_env_file_value_optional "$matrix_profile_secret" FOUNDRY_PROVISIONING_STATE)"
       [[ "$matrix_profile_state" == pending-manual ]] && continue
-      [[ "$matrix_profile_state" == complete ]] || return 1
+      [[ "$matrix_profile_state" == complete ]] || { kanban_gateway_check_failed matrix_profile_provisioning; return 1; }
       if profile_gateway_is_explicit_standalone_configure "$matrix_profile"; then
-        verify_matrix_adapter_runtime_configure "$matrix_profile" "data/hermes/profiles/$matrix_profile/gateway_state.json" matrix || return 1
+        verify_matrix_adapter_runtime_configure "$matrix_profile" "data/hermes/profiles/$matrix_profile/gateway_state.json" matrix || { kanban_gateway_check_failed matrix_standalone_adapter; return 1; }
       else
-        verify_matrix_adapter_runtime_configure default data/hermes/gateway_state.json "$matrix_profile:matrix" || return 1
+        verify_matrix_adapter_runtime_configure default data/hermes/gateway_state.json "$matrix_profile:matrix" || { kanban_gateway_check_failed matrix_shared_profile_adapter; return 1; }
       fi
     done < <(jq -r '.workers[]? | select(.matrix.enabled == true) | .name' install-options.json)
   fi
   if [[ "$(opt_bool kanban)" == true ]]; then
-    timeout --foreground --kill-after=5s 60s docker exec -u hermes hermes-agent hermes kanban list >/dev/null 2>&1 || return 1
+    timeout --foreground --kill-after=5s 60s docker exec -u hermes hermes-agent hermes kanban list >/dev/null 2>&1 || { kanban_gateway_check_failed kanban_cli; return 1; }
   fi
   return 0
 }

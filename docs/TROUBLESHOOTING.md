@@ -1,5 +1,10 @@
 # LatticeVale 14.7.4 Troubleshooting
 
+## v14.7.4 final gateway check diagnostics
+
+The gateway-readiness overlay reports `kanban_gateway_check=<name>` when the final verifier fails. Fixed labels distinguish Hermes container/CLI/API, dashboard, Matrix host/container API, default and profile adapters, multiplex ownership/roster and Kanban CLI. The label is stored in the installer stage detail and displayed in the console; it contains no profile name or captured command output. The existing verification gates are unchanged. A label identifies a failed observation, not necessarily its root cause. Share the label and relevant redacted installer output. DirectML may bind to the Docker host-gateway address rather than 127.0.0.1; use `./directml-gateway.sh status`. A disabled DirectML systemd unit can be intentional when autostart is not selected; validate active runtime and chosen policy separately.
+
+
 ## Source validation reports retired or missing files
 
 A retired-source failure means a path listed in `installer/PATCH-DELETE.txt` remains in the tree or Git index. Apply the matching source overlay, run the finalizer from the repository root and review/stage the intended retired tracked paths before repeating syntax validation. A missing tracked Python/Bash file outside that list is a different error: restore the correct file from the authoritative source rather than hiding the error. Neither failure requires resetting WSL or removing stack data. See [Release](RELEASE.md#source-overwrite-patch-cleanup).
@@ -159,3 +164,5 @@ If catalog publication succeeded but activation remains unverified, preserve the
 - The resource-only refresh exits before installer state initialization. Configuration state is atomically published with execution identity and a per-stack directory lock; state history and prior interrupted-run evidence are retained. This does not serialize every external Windows/bootstrap operation.
 - Stopped-runtime preflight is deferred, APT selection matches managed backend prerequisites more closely, valid shortcuts are preserved, and Serve mapping observations no longer claim connectivity. Audit output distinguishes unavailable storage measurements, profile configuration, activation, recorded maintenance and backup candidates. Normal repair may remove only old controller temporary files older than authoritative state while holding the existing controller lock and with no pending transaction. The resource controller is unchanged.
 - Baseline `df4815147c4b74f7d8436842045f83677a314621`. No live Windows/WSL qualification is claimed. No speculative deletion of Tailscale routes or removal of distinct readiness checks is included.
+
+After final gateway action, gateway-state/Matrix-adapter failures trigger at most four complete verification attempts with short waits. Each attempt must pass all checks; unresolved errors still fail the stage with a diagnostic label. This is not evidence that all such failures are transient.

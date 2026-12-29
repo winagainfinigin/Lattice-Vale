@@ -163,7 +163,7 @@ verify_reconcile_api = cfg[cfg.index("verify_reconcile() {"):cfg.index("verify_k
 verify_kanban_api = cfg[cfg.index("verify_kanban_gateway() {"):cfg.index("verify_finalize() {")]
 assert "if ! hermes_api_health_ok; then" in verify_reconcile_api
 assert "diagnose_hermes_api_readiness" in verify_reconcile_api
-assert "hermes_api_health_ok || return 1" in verify_kanban_api
+assert "hermes_api_health_ok || { kanban_gateway_check_failed hermes_api; return 1; }" in verify_kanban_api
 stage_reconcile_api = cfg[cfg.index("stage_reconcile() {"):cfg.index("stage_kanban_gateway() {")]
 assert stage_reconcile_api.index('resource-burst-controller.py --reconcile-static') < stage_reconcile_api.index("wait_hermes_gateway_surfaces 'post-resource reconciliation' 15 true")
 assert stage_reconcile_api.index("wait_hermes_gateway_surfaces 'post-resource reconciliation' 15 true") < stage_reconcile_api.index("start_or_restart_default_gateway_exact", stage_reconcile_api.index("resource-burst-controller.py --reconcile-static"))

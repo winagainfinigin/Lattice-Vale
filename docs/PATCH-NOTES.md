@@ -1,3 +1,8 @@
+
+## v14.7.4 gateway diagnostic overlay
+
+Targets the complete v14.7.4 source manifest SHA-256 `c693d7258569b00bb818330a602cb21212d1ba8c2b1e6972617550789f6e56d1`. No retired paths. The final gateway verification now records an installer-authored failure label for the exact check while retaining all existing gates and profile ownership behavior. This patch retries only gateway-state and Matrix-adapter readiness observations after final gateway action, rerunning every gate each time; persistent or unrelated failures remain failures. The earlier failure may have been transient, but its underlying cause is not established. Live clean-install, repair, DirectML and inference operation remain unqualified. Run Option 1 only after validating the resulting source manifest.
+
 ## v14.7.4 cumulative patches and reliability
 
 ### Same-version pre-test corrective overlay

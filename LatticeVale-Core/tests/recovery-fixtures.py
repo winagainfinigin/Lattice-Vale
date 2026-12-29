@@ -60,7 +60,7 @@ for line in (
     'qmd_health_ok || return 1',
     'wait_http Honcho http://127.0.0.1:${HONCHO_HOST_PORT}/health 1 || return 1',
     'matrix_client_api_ready || return 1',
-    'matrix_backend_ready_from_hermes || return 1',
+    'matrix_backend_ready_from_hermes || { kanban_gateway_check_failed matrix_container_api; return 1; }',
 ):
     assert line in cfg, line
 

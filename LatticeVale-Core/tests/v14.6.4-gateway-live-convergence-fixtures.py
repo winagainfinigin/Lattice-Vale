@@ -152,7 +152,8 @@ run_stage = CONFIGURE[CONFIGURE.index("run_stage() {"):CONFIGURE.index("http_sta
 assert 'state_stage_current "$stage" && "$verifier" >/dev/null 2>&1' in run_stage
 assert 'state_stage_legacy_adoptable "$stage" && "$verifier" >/dev/null 2>&1' in run_stage
 post_verify = run_stage[run_stage.index('"$action"'):]
-assert 'if ! "$verifier"; then' in post_verify
+assert 'if ! verify_stage_after_action "$stage" "$verifier"; then' in post_verify
+assert 'if "$verifier"; then return 0; fi' in CONFIGURE[CONFIGURE.index('verify_stage_after_action() {'):CONFIGURE.index('run_stage() {')]
 assert 'if ! "$verifier" >/dev/null' not in post_verify
 
 # Same-version Resume/repair must prove an already-converged live gateway before migration.
