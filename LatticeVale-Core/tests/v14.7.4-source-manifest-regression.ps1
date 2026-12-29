@@ -1,12 +1,12 @@
 #Requires -Version 5.1
-# Isolated, filesystem-only source verifier regression. No installer or WSL execution.
+# Synthetic, filesystem-only policy regression. The separate CI source-manifest
+# verification step checks the entire tracked release tree and its real hashes.
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 . (Join-Path $repoRoot 'tools\ReleaseManifest.ps1')
-$manifestSource = Join-Path $repoRoot 'installer\SOURCE-SHA256SUMS.txt'
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('lv-source-metadata-' + [guid]::NewGuid().ToString('N'))
 $manifestFixture = Join-Path $fixture 'installer\SOURCE-SHA256SUMS.txt'
 $metadataNames = @('.gitattributes','.gitignore','.github/ISSUE_TEMPLATE/config.yml')
@@ -16,7 +16,7 @@ function Assert-Rejected([scriptblock]$Action, [string]$Pattern, [string]$Label)
     try { & $Action | Out-Null } catch {
         $rejected = $true
         if ($_.Exception.Message -notmatch $Pattern) {
-            throw "Wrong rejection reason for $Label : $($_.Exception.Message)"
+            throw "Wrong rejection reason for ${Label}: $($_.Exception.Message)"
         }
     }
     if (-not $rejected) { throw "Expected rejection: $Label" }
@@ -24,24 +24,30 @@ function Assert-Rejected([scriptblock]$Action, [string]$Pattern, [string]$Label)
 
 function Assert-Verified([string]$Label) {
     $count = Test-LatticeValeSourceManifest -ReleaseRoot $fixture -ManifestPath $manifestFixture
-    if ($count -ne $script:listedCount) { throw "Unexpected file count for $Label : $count" }
+    if ($count -ne $script:listedCount) { throw "Unexpected file count for ${Label}: $count" }
 }
 
 try {
     New-Item -ItemType Directory -Path $fixture -ErrorAction Stop | Out-Null
-    $script:listedCount = 0
-    foreach ($line in Get-Content -LiteralPath $manifestSource) {
-        if ($line -match '^([0-9a-fA-F]{64})  (.+)$') {
-            $relative = $Matches[2]
-            $source = Join-Path $repoRoot ($relative.Replace('/', '\'))
-            $target = Join-Path $fixture ($relative.Replace('/', '\'))
-            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-            Copy-Item -LiteralPath $source -Destination $target
-            $script:listedCount++
-        }
+    # Small, known-byte fixture makes the repository-only metadata policy test
+    # independent of unrelated tracked test files and Windows checkout state.
+    $files = [ordered]@{
+        'installer/Install-LatticeVale.ps1' = '# isolated installer source'
+        'LatticeVale-Core/VERSION.txt' = '14.7.4'
+        'LatticeVale-Core/release/release-content.json' = (Get-Content -LiteralPath (Join-Path $repoRoot 'LatticeVale-Core\release\release-content.json') -Raw)
+        'docs/README.md' = '# isolated release documentation'
     }
-    Copy-Item -LiteralPath $manifestSource -Destination $manifestFixture
-    Assert-Verified 'clean release tree'
+    $manifestLines = @('# Synthetic SHA-256 manifest used only in the regression fixture')
+    $script:listedCount = $files.Count
+    foreach ($relative in $files.Keys) {
+        $target = Join-Path $fixture ($relative.Replace('/', '\'))
+        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+        [IO.File]::WriteAllText($target, [string]$files[$relative], [Text.Encoding]::UTF8)
+        $digest = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifestLines += "$digest  $relative"
+    }
+    [IO.File]::WriteAllLines($manifestFixture, $manifestLines, [Text.Encoding]::ASCII)
+    Assert-Verified 'clean isolated release tree'
 
     foreach ($name in $metadataNames) {
         $path = Join-Path $fixture ($name.Replace('/', '\'))
@@ -89,6 +95,11 @@ try {
         Assert-Rejected { Test-LatticeValeSourceManifest -ReleaseRoot $fixture -ManifestPath $manifestFixture } 'Repository-only metadata must not be listed.*.gitignore' 'manifest lists excluded metadata'
     } finally { [IO.File]::WriteAllBytes($manifestFixture, $originalManifest) }
 
+    try {
+        [IO.File]::AppendAllText($manifestFixture, ('{0}  ../escape.ps1' -f ('0' * 64)) + "`n", [Text.Encoding]::ASCII)
+        Assert-Rejected { Test-LatticeValeSourceManifest -ReleaseRoot $fixture -ManifestPath $manifestFixture } 'Unsafe/non-portable release path' 'manifest path traversal'
+    } finally { [IO.File]::WriteAllBytes($manifestFixture, $originalManifest) }
+
     $policy = Get-Content -LiteralPath $policyFile -Raw | ConvertFrom-Json
     $policy.repositoryOnlyPaths = @('installer/Install-LatticeVale.ps1')
     try {
@@ -96,7 +107,7 @@ try {
         Assert-Rejected { Get-LatticeValeReleaseContentPolicy -ReleaseRoot $fixture } 'Unapproved repository-only metadata path' 'policy tries to exempt executable source'
     } finally { [IO.File]::WriteAllBytes($policyFile, $policyBytes) }
     Assert-Verified 'final clean tree'
-    Write-Host "Source metadata policy regressions: PASS ($script:listedCount checked files)" -ForegroundColor Green
+    Write-Host "Source metadata policy regressions: PASS ($script:listedCount synthetic source files)" -ForegroundColor Green
 } finally {
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }

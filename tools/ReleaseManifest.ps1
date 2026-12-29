@@ -141,8 +141,12 @@ function Test-LatticeValeSourceManifest {
         if ($null -eq $item -or $item.PSIsContainer) { throw "Release source file is missing: $manifestRelative" }
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Release source file must not be a reparse point: $manifestRelative" }
         Assert-LatticeValePowerShellSourceEncoding -Path $item.FullName -RelativePath $manifestRelative
-        $actual=(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -ne $expected) { throw "Source verification failed for '$manifestRelative'. Expected $expected, got $actual." }
+        $actual=[string](Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        # Compare exact 64-character SHA-256 hex digests with ordinal semantics.
+        # Avoid culture or implicit PowerShell comparison conversions.
+        if (-not [string]::Equals([string]$actual, [string]$expected, [StringComparison]::Ordinal)) {
+            throw "Source verification failed for '$manifestRelative'. Expected $expected (length=$($expected.Length)), got $actual (length=$($actual.Length))."
+        }
         if ($WriteEachFile) { Write-Host "OK  $manifestRelative" }
         $checked++
     }
