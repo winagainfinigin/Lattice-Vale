@@ -21,7 +21,7 @@ def main()->int:
     q=sub.add_parser('host-budget'); q.add_argument('mem_mib',type=int); q.add_argument('accel'); q.add_argument('managed',type=tf); q.add_argument('directml',type=tf); q.add_argument('minimum_container_mib',type=int,nargs='?',default=0); q.add_argument('directml_memory_kind',nargs='?',default='unknown')
     q=sub.add_parser('profile'); q.add_argument('kind',choices=('ram','cpu')); q.add_argument('value',type=int)
     q=sub.add_parser('context'); q.add_argument('kind',choices=('ram','gpu')); q.add_argument('mib',type=int)
-    q=sub.add_parser('directml-context'); q.add_argument('mem_mib',type=int); q.add_argument('adapter_vram_mib',type=int,nargs='?',default=0)
+    q=sub.add_parser('directml-context'); q.add_argument('mem_mib',type=int); q.add_argument('adapter_vram_mib',type=int,nargs='?',default=0); q.add_argument('model',nargs='?',default='')
     q=sub.add_parser('directml-cpu'); q.add_argument('cpus',type=int)
     q=sub.add_parser('directml-generation'); q.add_argument('context_tokens',type=int)
     q=sub.add_parser('ollama-runtime'); q.add_argument('mem_mib',type=int); q.add_argument('cpus',type=int); q.add_argument('accel'); q.add_argument('directml',type=tf)
@@ -45,7 +45,7 @@ def main()->int:
         if a.cmd=='context':
             print(ram_context_recommendation(a.mib) if a.kind=='ram' else gpu_context_recommendation(a.mib)); return 0
         if a.cmd=='directml-context':
-            print(directml_context_recommendation(a.mem_mib,a.adapter_vram_mib)); return 0
+            print(directml_context_recommendation(a.mem_mib,a.adapter_vram_mib,a.model)); return 0
         if a.cmd=='directml-cpu':
             print(directml_cpu_thread_plan(a.cpus)); return 0
         if a.cmd=='directml-generation':

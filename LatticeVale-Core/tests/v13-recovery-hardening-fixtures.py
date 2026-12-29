@@ -12,7 +12,7 @@ state_audit=(ROOT/'stack/state-audit.py').read_text()
 
 assert 'INSTALLER_VERSION="$(opt_text installerVersion)"' in configure
 assert 'installerVersion = $bundleVersion' in ps1
-hash_section=configure[configure.index('OPTIONS_HASH='):configure.index('CURRENT_STAGE="startup"')]
+hash_section=configure[configure.index('options_hash() {'):configure.index('CURRENT_STAGE="startup"')]
 assert "payload=json.dumps({'options':d}" in hash_section
 assert "{'installerVersion':ver,'options':d}" not in hash_section
 assert 'checkpoint_revision()' in configure

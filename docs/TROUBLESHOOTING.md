@@ -1,5 +1,12 @@
 # LatticeVale 14.7.4 Troubleshooting
 
+## Hermes reports context too long immediately after reset
+
+Supporting infrastructure: Honcho dependency startup now uses a bounded CPU-aware Compose timeout. A port-binding conflict is diagnosed without automatically stopping an unrelated instance or broadening local repair into image refresh. Container OOM evidence is reported separately from Compose exit codes.
+
+
+The observed Hermes 1.1.2 minimum is 64,000 tokens. The legacy DirectML gateway supports 32,768 or less; a 900,000-token dashboard setting does not change the runtime. A valid bearer token and short successful inference are separate from context compatibility. Run Option 1, retain DirectML as primary, and approve `QUALIFY` to test the pinned replacement and proceed with normal repair if it passes. Inspect private logs under `~/hermes-stack/data/directml/qualification-qwen35-v510/` for failure details. Use chat completions and the installer credential, not an unauthenticated endpoint or the embedding model. See [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
+
 ## v14.7.4 final gateway check diagnostics
 
 The gateway-readiness overlay reports `kanban_gateway_check=<name>` when the final verifier fails. Fixed labels distinguish Hermes container/CLI/API, dashboard, Matrix host/container API, default and profile adapters, multiplex ownership/roster and Kanban CLI. The label is stored in the installer stage detail and displayed in the console; it contains no profile name or captured command output. The existing verification gates are unchanged. A label identifies a failed observation, not necessarily its root cause. Share the label and relevant redacted installer output. DirectML may bind to the Docker host-gateway address rather than 127.0.0.1; use `./directml-gateway.sh status`. A disabled DirectML systemd unit can be intentional when autostart is not selected; validate active runtime and chosen policy separately.

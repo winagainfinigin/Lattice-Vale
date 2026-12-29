@@ -87,6 +87,18 @@ with patch.object(gateway, '_load_model', _unavailable_model), \
     else:
         raise AssertionError('Oversized DirectML prompt was neither rejected nor surfaced')
 
+# A completion reservation consuming the entire window must fail before
+# tokenization or GPU dispatch, rather than allowing a forced 256-token input.
+with patch.object(gateway, '_load_model', _unavailable_model), \
+     patch.object(gateway, 'EFFECTIVE_MAX_CONTEXT', 512), \
+     patch.object(gateway, 'DEFAULT_MAX_NEW', 512):
+    try:
+        gateway.routed_chat({'messages': [{'role': 'user', 'content': 'test'}], 'max_tokens': 512})
+    except gateway.ContextLengthExceeded as exc:
+        assert 'leaves no room' in str(exc)
+    else:
+        raise AssertionError('Impossible output reservation was accepted')
+
 with patch.object(gateway, 'GATEWAY_BEARER_TOKEN', 'fixture-secret'), \
      patch.object(gateway, 'fallback_ready', return_value=(False, 'not-probed')), \
      patch.object(gateway, 'routed_chat', side_effect=gateway.ContextLengthExceeded('exceeds context')):
@@ -244,5 +256,11 @@ assert 'repair_runtime_policy_reconcile' in cfg and 'run_uncheckpointed_repair_s
 assert 'PY_QMD_NETWORK_VERIFY' in cfg and 'QMD private-network migration is not applied' in cfg
 assert 'Honcho cannot authenticate with DirectML' in cfg
 assert 'directml_bearer_token >/dev/null || return 1' in cfg
-assert "m['api_key']=secret" in cfg and "m['api_key']=Path('secrets/directml-gateway.env')" in cfg
+assert "m['api_key']=secret" in cfg and "local_profile_fields" in cfg
 print('PASS DirectML token lifecycle, public health privacy, QMD isolated egress, and Option 1 application gates')
+
+# Candidate trial source/unit checks are incorporated into this existing fixture.
+# No actual DirectML engine or model downloads occur in this CI fixture.
+import subprocess
+for name in ('directml-qualification-tests.py', 'directml-installer-context-tests.py'):
+    subprocess.run([sys.executable, '-B', str(ROOT / 'tests' / name)], check=True)

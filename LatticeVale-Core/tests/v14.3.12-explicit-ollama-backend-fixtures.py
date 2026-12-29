@@ -34,8 +34,8 @@ assert 'native Windows Ollama was selected but the managed local-ai Compose prof
 # upstream reserves for the Ollama Cloud provider). Cloned profiles still on the managed
 # local model get their endpoint repaired without overwriting profiles using other providers.
 assert 'PY_REPAIR_CLONED_LOCAL_OLLAMA' in cfg
-assert "m.get('provider')=='custom' and m.get('default')==sys.argv[2]" in cfg
-assert "m['base_url']=sys.argv[3]" in cfg
+assert "managed_profile_model(m,sys.argv[2],sys.argv[3],Path.cwd())" in cfg
+assert "local_profile_fields(m,sys.argv[2],sys.argv[3],int(sys.argv[4]),Path.cwd())" in cfg
 verify_profiles = cfg[cfg.index('verify_profiles()'):cfg.index('verify_matrix_profiles()')]
 assert 'PY_VERIFY_CLONED_LOCAL_OLLAMA' in verify_profiles
 assert 'OLLAMA_BASE_URL' not in verify_profiles

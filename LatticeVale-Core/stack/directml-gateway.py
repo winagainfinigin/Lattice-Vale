@@ -43,7 +43,11 @@ if FALLBACK_POLICY not in {"managed", "windows-native", "none"}:
 FALLBACK_ENABLED = FALLBACK_POLICY != "none"
 STACK_DIR = Path(os.environ.get("LATTICEVALE_STACK_DIR", os.getcwd())).resolve()
 HF_HOME = Path(os.environ.get("HF_HOME", str(STACK_DIR / "data" / "directml" / "hf-cache"))).resolve()
-MAX_CONTEXT = max(1024, min(int(os.environ.get("LATTICEVALE_DIRECTML_CONTEXT", "8192")), 32768))
+from directml_context_qualification import (CANDIDATE, QUALIFIED_CONTEXT, read_receipt,
+    load_candidate, bounded_generate, render_candidate, parse_candidate_tools)
+CANDIDATE_SELECTED = MODEL_ID == CANDIDATE
+MAX_CONTEXT = max(1024, min(int(os.environ.get("LATTICEVALE_DIRECTML_CONTEXT", "8192")),
+                            QUALIFIED_CONTEXT if CANDIDATE_SELECTED else 32768))
 VRAM_LIMIT_PCT = max(5, min(int(os.environ.get("LATTICEVALE_DIRECTML_VRAM_LIMIT_PCT", "75")), 85))
 DEFAULT_MAX_NEW = max(32, min(int(os.environ.get("LATTICEVALE_DIRECTML_MAX_NEW_TOKENS", "512")), 2048))
 IDLE_UNLOAD_SECONDS = max(60, min(int(os.environ.get("LATTICEVALE_DIRECTML_IDLE_UNLOAD_SECONDS", "300")), 3600))
@@ -322,7 +326,13 @@ def _model_vram_plan(model: Any) -> tuple[int, int, int, int, str]:
         )
     available_kv_bytes = max(0, (budget_mib - fixed_mib) * 1048576)
     context_fit = available_kv_bytes // max(1, kv_per_token)
-    effective_context = min(MAX_CONTEXT, int(context_fit))
+    native_context = getattr(cfg, "max_position_embeddings", None)
+    if type(native_context) is int and native_context > 0:
+        # The hardware policy is an upper request limit, not proof that this
+        # model supports it. Honor native metadata; do not invent RoPE scaling.
+        effective_context = min(MAX_CONTEXT, int(context_fit), native_context)
+    else:
+        effective_context = min(MAX_CONTEXT, int(context_fit))
     effective_context = (effective_context // 256) * 256
     if effective_context < 1024:
         raise RuntimeError(
@@ -430,6 +440,12 @@ def probe_dependencies() -> dict[str, Any]:
             import torch
             import torch_directml
             import transformers
+            if CANDIDATE_SELECTED:
+                from directml_context_qualification import runtime_versions
+                runtime_versions(torch, transformers)
+                receipt = read_receipt(STACK_DIR, VRAM_LIMIT_PCT)
+                if MAX_CONTEXT != receipt["context"]:
+                    raise RuntimeError("DirectML configuration does not match qualified context")
             device, device_index, vram_mib, device_name, vram_source = _directml_device_and_vram(torch_directml)
             # A real operation proves more than merely constructing the device handle.
             value = (torch.tensor([1.0], dtype=torch.float32).to(device) + 2.0).cpu().item()
@@ -485,6 +501,20 @@ def _load_model() -> tuple[Any, Any, Any]:
             LAST_FAILURE = time.monotonic()
             raise RuntimeError(str(probe.get("detail") or "DirectML is not ready"))
         try:
+            if CANDIDATE_SELECTED:
+                import transformers
+                read_receipt(STACK_DIR, VRAM_LIMIT_PCT)
+                model, tokenizer, plan, budget = load_candidate(
+                    TORCH, transformers, DML_DEVICE, min(VRAM_TOTAL_MIB, DECLARED_VRAM_MIB),
+                    VRAM_LIMIT_PCT, _host_mem_available_mib, HOST_RESERVE_MIB,
+                    local_only=True, context=MAX_CONTEXT)
+                MODEL_WEIGHT_MIB = (plan["weights"]+1048575)//1048576
+                ESTIMATED_MODEL_VRAM_MIB = (plan["total"]+1048575)//1048576
+                EFFECTIVE_MAX_CONTEXT = MAX_CONTEXT
+                VRAM_POLICY_DETAIL = f"qualified hybrid context={MAX_CONTEXT} budget={budget//1048576}MiB"
+                TOKENIZER, MODEL = tokenizer, model
+                LAST_USED, LAST_ERROR, LAST_FAILURE = now, "", 0.0
+                return MODEL, TOKENIZER, DML_DEVICE
             from transformers import AutoModelForCausalLM, AutoTokenizer
 
             _install_transformers_directml_compat()
@@ -556,6 +586,8 @@ def idle_unloader() -> None:
 
 
 def _render_prompt(tokenizer: Any, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> str:
+    if CANDIDATE_SELECTED:
+        return render_candidate(tokenizer, messages, tools)
     kwargs: dict[str, Any] = {"tokenize": False, "add_generation_prompt": True}
     if tools:
         kwargs["tools"] = tools
@@ -632,33 +664,44 @@ def directml_chat(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         model, tokenizer, device = _load_model()
         prompt = _render_prompt(tokenizer, messages, tools)
-        max_input = max(256, EFFECTIVE_MAX_CONTEXT - max_new)
+        max_input = EFFECTIVE_MAX_CONTEXT - max_new
+        if max_input < 1:
+            raise ContextLengthExceeded(
+                f"Requested completion allowance {max_new} leaves no room for input "
+                f"inside the DirectML context window of {EFFECTIVE_MAX_CONTEXT} tokens"
+            )
         # Never silently truncate the newest conversation turns. Full tokenization
         # occurs on CPU so we can reject before allocating a GPU generation graph.
-        encoded = tokenizer(prompt, return_tensors="pt", truncation=False)
+        encoded = tokenizer(prompt, return_tensors="pt", truncation=False, **({"add_special_tokens": False} if CANDIDATE_SELECTED else {}))
         if int(encoded["input_ids"].shape[-1]) > max_input:
             raise ContextLengthExceeded(
                 f"Prompt exceeds DirectML context window: max {max_input} input tokens "
                 f"after reserving {max_new} completion tokens"
             )
-        input_ids = encoded["input_ids"].to(device)
-        attention_mask = encoded.get("attention_mask")
-        if attention_mask is not None:
-            attention_mask = attention_mask.to(device)
-        input_tokens = int(input_ids.shape[-1])
-        generation: dict[str, Any] = {
-            "max_new_tokens": max_new,
-            "do_sample": False,
-            "use_cache": True,
-            "pad_token_id": tokenizer.eos_token_id,
-        }
-        if attention_mask is not None:
-            generation["attention_mask"] = attention_mask
-        with TORCH.no_grad():
-            output = model.generate(input_ids=input_ids, **generation)
-        generated = output[0][input_tokens:].detach().cpu()
-        text = tokenizer.decode(generated, skip_special_tokens=True).strip()
-        output_tokens = int(generated.shape[-1])
+        if CANDIDATE_SELECTED:
+            input_tokens = int(encoded["input_ids"].shape[-1])
+            text, output_tokens, _, _ = bounded_generate(
+                TORCH, model, tokenizer, device, encoded["input_ids"], max_new,
+                _host_mem_available_mib, HOST_RESERVE_MIB, context=EFFECTIVE_MAX_CONTEXT)
+        else:
+            input_ids = encoded["input_ids"].to(device)
+            attention_mask = encoded.get("attention_mask")
+            if attention_mask is not None:
+                attention_mask = attention_mask.to(device)
+            input_tokens = int(input_ids.shape[-1])
+            generation: dict[str, Any] = {
+                "max_new_tokens": max_new,
+                "do_sample": False,
+                "use_cache": True,
+                "pad_token_id": tokenizer.eos_token_id,
+            }
+            if attention_mask is not None:
+                generation["attention_mask"] = attention_mask
+            with TORCH.no_grad():
+                output = model.generate(input_ids=input_ids, **generation)
+            generated = output[0][input_tokens:].detach().cpu()
+            text = tokenizer.decode(generated, skip_special_tokens=True).strip()
+            output_tokens = int(generated.shape[-1])
         stops = payload.get("stop")
         if isinstance(stops, str):
             stops = [stops]
@@ -667,7 +710,7 @@ def directml_chat(payload: dict[str, Any]) -> dict[str, Any]:
                 pos = text.find(stop)
                 if pos >= 0:
                     text = text[:pos]
-        content, tool_calls = parse_tool_calls(text)
+        content, tool_calls = parse_candidate_tools(text, tools) if CANDIDATE_SELECTED else parse_tool_calls(text)
         LAST_USED = time.monotonic()
         LAST_ERROR = ""
         return {
@@ -690,6 +733,25 @@ def directml_chat(payload: dict[str, Any]) -> dict[str, Any]:
 
 def ollama_chat(payload: dict[str, Any], directml_error: str = "") -> dict[str, Any]:
     base = fallback_base_url()
+    if CANDIDATE_SELECTED:
+        # A 64K DirectML receipt is NOT a receipt for the independently selected
+        # Ollama model. Refuse a potentially truncated retry instead of silently
+        # treating a short fallback window as interchangeable. Small text-only
+        # requests may still use the user's existing managed fallback.
+        if FALLBACK_POLICY != "managed" or payload.get("tools"):
+            raise ContextLengthExceeded("DirectML unavailable; fallback context/tool compatibility is unverified for this request")
+        cp = subprocess.run(["docker","inspect","--format","{{json .Config.Env}}","hermes-ollama"],
+                            capture_output=True,text=True,timeout=5,check=True)
+        settings = dict(line.split("=",1) for line in json.loads(cp.stdout) if "=" in line)
+        try:
+            cap = int(settings["OLLAMA_CONTEXT_LENGTH"])
+            allowance = int(payload.get("max_tokens",payload.get("max_completion_tokens",DEFAULT_MAX_NEW)))
+        except (KeyError, ValueError, TypeError):
+            raise ContextLengthExceeded("DirectML unavailable; fallback context setting could not be verified")
+        # Oversize conservatism: UTF-8 message bytes plus a template reserve.
+        # Never claim this fallback supports the qualified DirectML window.
+        if cap < 1024 or allowance < 1 or len(json.dumps(payload.get("messages"),ensure_ascii=False).encode("utf-8")) + allowance + 2048 > cap:
+            raise ContextLengthExceeded("DirectML unavailable; requested context exceeds conservative fallback admission")
     forwarded = dict(payload)
     forwarded["model"] = FALLBACK_MODEL
     # Always request a complete response so the gateway can provide one consistent
@@ -865,6 +927,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     "directml_detail": DEPENDENCY_PROBE.get("detail"),
                     "model": MODEL_ID,
                     "model_loaded": MODEL is not None,
+                    "inference_busy": INFERENCE_LOCK.locked(),
                     "fallback_policy": FALLBACK_POLICY,
                     "fallback_enabled": FALLBACK_ENABLED,
                     "fallback_backend": FALLBACK_POLICY if FALLBACK_ENABLED else "none",
@@ -874,6 +937,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     "idle_unload_seconds": IDLE_UNLOAD_SECONDS,
                     "max_context": MAX_CONTEXT,
                     "effective_max_context": EFFECTIVE_MAX_CONTEXT,
+                    "context_qualified": CANDIDATE_SELECTED and bool(DEPENDENCY_PROBE.get("ready")),
                     "vram_total_mib": VRAM_TOTAL_MIB or None,
                     "vram_source": VRAM_SOURCE,
                     "declared_vram_mib": DECLARED_VRAM_MIB or None,
@@ -911,6 +975,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                             "object": "model",
                             "created": 0,
                             "owned_by": "latticevale-directml",
+                            "context_length": EFFECTIVE_MAX_CONTEXT if DEPENDENCY_PROBE.get("ready") else None,
                         }
                     ],
                 },

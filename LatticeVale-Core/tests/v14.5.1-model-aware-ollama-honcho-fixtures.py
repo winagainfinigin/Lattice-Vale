@@ -77,6 +77,26 @@ with tempfile.TemporaryDirectory(prefix='lv151-honcho-timeout-') as td:
     assert json.loads(hp.read_text())['timeout']==240
     assert not marker.exists()
 
+# Schema 2 uses the supported profile config.yaml timeout, not ignored root fields.
+with tempfile.TemporaryDirectory(prefix='lv-honcho-schema2-') as tmp:
+    import shutil, yaml
+    root=Path(tmp); h=root/'data/hermes'; h.mkdir(parents=True)
+    shutil.copy2(ROOT/'stack/managed-plugins.py',root/'managed-plugins.py')
+    config=h/'config.yaml'; config.write_text('memory:\n  provider: honcho\n')
+    hp=h/'honcho.json'; hp.write_text(json.dumps({'hosts':{'hermes':{'enabled':True,'baseUrl':'http://honcho-api:8000','schemaVersion':2}}}))
+    marker=h/'honcho.json.latticevale-timeout-auto'
+    def apply(seconds):
+        r=subprocess.run([sys.executable,'-',str(hp),str(marker),str(seconds)],input=timeout_code,cwd=root,text=True,capture_output=True,timeout=10)
+        assert r.returncode==0,r.stderr
+    apply(180)
+    assert yaml.safe_load(config.read_text())['honcho']['timeout']==180
+    assert 'timeout' not in json.loads(hp.read_text())
+    apply(150)
+    assert yaml.safe_load(config.read_text())['honcho']['timeout']==150
+    config.write_text('memory:\n  provider: honcho\nhoncho:\n  timeout: 240\n')
+    apply(120)
+    assert yaml.safe_load(config.read_text())['honcho']['timeout']==240
+
 # Existing profile files must be preserved byte-for-byte; absent profiles use
 # the upstream canonical host and retain the proven default memory identities.
 import shutil

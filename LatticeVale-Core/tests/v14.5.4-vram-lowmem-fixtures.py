@@ -86,6 +86,15 @@ class M:
 mod.VRAM_TOTAL_MIB=12288
 w,est,ctx,budget,detail=mod._model_vram_plan(M())
 assert 2800<=w<=3000 and budget==9216 and 1024<=ctx<=8192 and est<=budget,(w,est,ctx,budget,detail)
+# A small native model window must remain authoritative even on a large GPU.
+# This is a CPU-only admission unit test, not an inference or GPU test.
+C.max_position_embeddings = 2048
+assert mod._model_vram_plan(M())[2] == 2048
+C.max_position_embeddings = 512
+try: mod._model_vram_plan(M())
+except RuntimeError as exc: assert 'admission refused' in str(exc)
+else: raise AssertionError('Model below the gateway minimum was admitted')
+del C.max_position_embeddings
 mod.VRAM_TOTAL_MIB=4096
 try: mod._model_vram_plan(M())
 except RuntimeError as exc: assert 'admission refused' in str(exc)

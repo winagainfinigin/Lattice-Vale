@@ -1280,9 +1280,13 @@ def gpu_context_recommendation(usable_mib: int) -> int:
     return _context_from_capacity(usable_mib, gpu=True)
 
 
-def directml_context_recommendation(mem_mib: int, adapter_vram_mib: int = 0) -> int:
+def directml_context_recommendation(mem_mib: int, adapter_vram_mib: int = 0, model: str = "") -> int:
     if mem_mib <= 0 or adapter_vram_mib < 0:
         raise ValueError("invalid DirectML context inputs")
+    # The pinned hybrid runtime has a distinct memory model and live receipt gate.
+    from directml_context_qualification import CANDIDATE, QUALIFIED_CONTEXT
+    if model == CANDIDATE:
+        return QUALIFIED_CONTEXT
     host_ctx = ram_context_recommendation(mem_mib)
     if adapter_vram_mib > 0:
         host_ctx = min(host_ctx, gpu_context_recommendation(adapter_vram_mib))
@@ -1873,7 +1877,7 @@ def validate_runtime_policy_state(
                 vram_confidence = str(admission.get("confidence") or "none")
         if vram_mib <= 0 and options is not None:
             vram_mib = _nonnegative_int(options.get("directmlVramMiB", 0))
-        dml_context = directml_context_recommendation(mem, vram_mib)
+        dml_context = directml_context_recommendation(mem, vram_mib, str((options or {}).get("directmlTextModel") or ""))
         dml_threads = directml_cpu_thread_plan(cpus)
         dml_generation = directml_generation_limit(dml_context)
         if "DIRECTML_ADMISSION_MIB" in state and _int_state(state, "DIRECTML_ADMISSION_MIB", 0) != vram_mib:

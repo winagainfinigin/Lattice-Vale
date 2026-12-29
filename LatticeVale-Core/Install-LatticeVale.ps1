@@ -7926,6 +7926,7 @@ $requiredBundleFiles = @(
     'stack\directml-gateway.py',
     'stack\directml-gateway.sh',
     'stack\directml-requirements.txt',
+    'stack\directml_context_qualification.py',
     'windows\LatticeVale-WslNativeRelay.ps1',
     'windows\LatticeVale-WindowsNativeServiceRelay.ps1',
     'windows\LatticeVale-Shortcut.ps1'
@@ -9896,7 +9897,7 @@ if (-not $mkdirProbe.Success) {
 try {
     Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'compatibility.conf') "$stageLinux/compatibility.conf" '0600'
     Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot 'linux\bootstrap.sh') "$stageLinux/linux/bootstrap.sh" '0600'
-    foreach ($file in @('compose.yaml','Dockerfile.qmd','Dockerfile.qmd.dockerignore','configure-stack.sh','gateway-multiplex-verify.py','gateway-park-policy.py','manage.sh','managed-upstreams.py','latticevale_image_identity.py','managed-plugins.py','state-audit.py','latticevale_readonly.py','latticevale_arch.py','hardware-capabilities.py','backend-capabilities.py','runtime-policy.py','resource-burst-controller.py','diagnostics.py','repair-plan.py','audit-free.py','checkpoint-metadata.json','qmd-index-cycle.sh','native-ollama-relay.py','native-ollama-relay.sh','directml-gateway.py','directml-gateway.sh','directml-requirements.txt')) {
+    foreach ($file in @('compose.yaml','Dockerfile.qmd','Dockerfile.qmd.dockerignore','configure-stack.sh','gateway-multiplex-verify.py','gateway-park-policy.py','manage.sh','managed-upstreams.py','latticevale_image_identity.py','managed-plugins.py','state-audit.py','latticevale_readonly.py','latticevale_arch.py','hardware-capabilities.py','backend-capabilities.py','runtime-policy.py','resource-burst-controller.py','diagnostics.py','repair-plan.py','audit-free.py','checkpoint-metadata.json','qmd-index-cycle.sh','native-ollama-relay.py','native-ollama-relay.sh','directml-gateway.py','directml-gateway.sh','directml-requirements.txt','directml_context_qualification.py')) {
         Copy-LocalFileToWslRoot $DistroName (Join-Path $PSScriptRoot "stack\$file") "$stageLinux/stack/$file" '0600'
     }
     $optionsJson = $options | ConvertTo-Json -Depth 8 -Compress

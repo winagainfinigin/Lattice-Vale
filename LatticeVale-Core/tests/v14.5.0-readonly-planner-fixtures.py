@@ -32,7 +32,7 @@ expected_revisions = {
     "matrix_profiles": 3,
     "matrix_cross_signing": 1,
     "matrix_profile_cross_signing": 3,
-    "integrations": 4,
+    "integrations": 5,
     "reconcile": 5,
     "kanban_gateway": 5,
     "finalize": 2,

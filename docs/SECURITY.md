@@ -1,5 +1,7 @@
 # Security and ownership
 
+> **DirectML qualification boundary:** Separate private venv/cache, pinned public model revision, safetensors and no remote model code. The test uses synthetic data, no production bearer token and no remote inference. The production gateway continues to require its existing stable credential and uses the OpenAI chat-completions contract. No plugin update or consent authority is expanded.
+
 ## v14.7.4 pre-test corrective hardening
 
 The direct Windows Tailscale HTTPS curl probe disables automatic curl configuration loading (`--disable` as the first argument), restricts the transfer protocol to HTTPS (`--proto =https`), bypasses proxies and retains hostname-based TLS certificate validation through `--resolve`. The IPv4-first/IPv6 fallback behavior is unchanged. This prevents automatically loaded curl configuration from silently changing the direct probe; it is not a general guarantee about every network client or host trust store.

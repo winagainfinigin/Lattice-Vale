@@ -1,5 +1,7 @@
 # LatticeVale v14.7.4 — Complete Features and Install Options Reference
 
+> **DirectML long-context path:** Installer-owned, explicitly approved replacement of the legacy Qwen model when the pinned isolated runtime passes the actual 64K context and tool checks. Existing profiles on other providers remain independent.
+
 **v14.7.4 pre-test corrective overlay:** safer source retirement and strict committed-tree validation; direct Tailscale HTTPS probes ignore automatic curl configuration and restrict protocol to HTTPS. No installer option, schema or resource allocation change. See [Testing](TESTING.md) and [Security](SECURITY.md).
 
 > **14.6.7 same-version maintenance note (2026-11-13):** Bounded-burst resource management now includes strict budget-aware recovery for independently verified canonical Docker container replacements while preserving valid dynamic leases. An optional read-only Element/Adlice diagnostic reports Windows executable provenance; it neither modifies malware protection nor guarantees a false-positive result. No new user-selected install component, version/schema change, antivirus integration, or persistent-data migration is introduced. See [Resource Policy](RESOURCE-POLICY.md), [Security](SECURITY.md), and [Testing](TESTING.md).

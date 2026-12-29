@@ -1079,7 +1079,7 @@ adaptive_directml_context_length() {
   vram_mib="$(canonical_directml_admission_mib)"
   [[ "$mem_mib" =~ ^[0-9]+$ && "$mem_mib" -gt 0 ]] || return 1
   [[ "$vram_mib" =~ ^[0-9]+$ ]] || vram_mib=0
-  python3 runtime-policy.py directml-context "$mem_mib" "$vram_mib"
+  python3 runtime-policy.py directml-context "$mem_mib" "$vram_mib" "$(directml_text_model)"
 }
 
 local_text_context_length() {
@@ -1768,7 +1768,7 @@ write_latticevale_compose_overlay() {
     [[ "$directml_vram_mib" =~ ^[0-9]+$ ]] || directml_vram_mib=0
     directml_admission_source="$(canonical_directml_admission_source)"
     directml_admission_confidence="$(canonical_directml_admission_confidence)"
-    directml_context_length="$(python3 runtime-policy.py directml-context "$mem_mib" "$directml_vram_mib")" || return 1
+    directml_context_length="$(python3 runtime-policy.py directml-context "$mem_mib" "$directml_vram_mib" "$(directml_text_model)")" || return 1
     directml_cpu_threads="$(python3 runtime-policy.py directml-cpu "$cpus")" || return 1
     directml_generation_tokens="$(python3 runtime-policy.py directml-generation "$directml_context_length")" || return 1
   fi
@@ -3246,7 +3246,7 @@ run_uncheckpointed_repair_step() {
 }
 
 STATE_FILE=".installer-state.json"
-OPTIONS_HASH="$(python3 - <<'PY_OPTIONS_HASH'
+options_hash() { python3 - <<'PY_OPTIONS_HASH'
 import hashlib,json
 d=json.load(open('install-options.json'))
 for k in ('installerVersion','installerMode','repairOriginVersion','repairOriginSchema','universalRepairMigration','resetCheckpoints','forceProviderSetup','forceProfileSetup','rebuildMatrixIdentity','repairMaintenance','forceManagedUpdate'):
@@ -3257,7 +3257,8 @@ for k in ('installerVersion','installerMode','repairOriginVersion','repairOrigin
 payload=json.dumps({'options':d},sort_keys=True,separators=(',',':')).encode()
 print(hashlib.sha256(payload).hexdigest())
 PY_OPTIONS_HASH
-)"
+}
+OPTIONS_HASH="$(options_hash)"
 CURRENT_STAGE="startup"
 CURRENT_OPERATION="startup"
 CURRENT_FAILURE_DETAIL=""
@@ -3281,7 +3282,7 @@ checkpoint_revision() {
     kanban_gateway) printf '5' ;;
     finalize) printf '2' ;;
     reconcile) printf '5' ;;
-    integrations) printf '4' ;;
+    integrations) printf '5' ;;
     prepare_config|infrastructure|matrix_bootstrap|provider_setup|profiles|matrix_cross_signing) printf '1' ;;
     *) printf '1' ;;
   esac
@@ -3786,6 +3787,27 @@ PY_NATIVE_INFRA_VERIFY
       timeout --foreground --kill-after=5s 40s ./directml-gateway.sh start >/dev/null || return 1
       timeout --foreground --kill-after=3s 15s ./directml-gateway.sh health >/dev/null || return 1
       directml_gateway_auth_verified || return 1
+      if [[ "$(directml_text_model)" == Qwen/Qwen3.5-0.8B ]]; then
+        ./directml-gateway.sh candidate-ready || return 1
+        # A healthy old worker or fallback may not adopt the checkpoint after
+        # a model change. Check authenticated exact model, context and backend.
+        local live_host live_health
+        live_host="$(./directml-gateway.sh host)" || return 1
+        live_health="$(python3 - "$live_host" "$DIRECTML_PORT" <<'PY_LIVE_CONTEXT'
+from pathlib import Path
+import sys,urllib.request
+token=Path("secrets/directml-gateway.env").read_text().strip().split("=",1)[1]
+req=urllib.request.Request("http://"+sys.argv[1]+":"+sys.argv[2]+"/health",
+                           headers={"Authorization":"Bearer "+token})
+opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(req,timeout=8) as response: print(response.read().decode())
+PY_LIVE_CONTEXT
+)" || return 1
+        jq -e '.model == "Qwen/Qwen3.5-0.8B" and .context_qualified == true and .effective_max_context == 64000 and .directml_ready == true' <<<"$live_health" >/dev/null || return 1
+        [[ "$(cat data/directml/last-backend 2>/dev/null || true)" == directml ]] || return 1
+        local receipt_path=data/directml/qualification-qwen35-v510
+        cmp -s <(sha256sum "$receipt_path/receipt.json") "$receipt_path/production-self-test.sha256" || return 1
+      fi
     fi
   fi
   if [[ "$(opt_bool searxng)" == true ]]; then wait_http SearXNG http://127.0.0.1:${SEARXNG_HOST_PORT}/ 1 || return 1; fi
@@ -3960,18 +3982,21 @@ verify_provider() {
   if [[ "$(opt_bool hermesLocalAI)" == true ]]; then
     local expected_context
     expected_context="$(local_text_context_length)"
-    python3 - data/hermes/config.yaml "$(local_text_model_name)" "$expected_context" "$(local_text_openai_base_url)" <<'PY_LOCAL_PROVIDER_CHECK'
+    python3 - data/hermes/config.yaml "$(local_text_model_name)" "$expected_context" "$(local_text_openai_base_url)" <<'PY_LOCAL_PROVIDER_CHECK' || return 1
 from pathlib import Path
 import sys,yaml
-cfg=yaml.safe_load(Path(sys.argv[1]).read_text(encoding='utf-8')) or {}
-m=cfg.get('model') or {}
-ok=(m.get('default')==sys.argv[2] and m.get('provider')=='custom' and
-    m.get('base_url')==sys.argv[4] and int(m.get('context_length') or 0)==int(sys.argv[3]))
-if ok and 'directml.host:' in sys.argv[4]:
-    from pathlib import Path
-    f=Path('secrets/directml-gateway.env')
-    secret=f.read_text(encoding='ascii').strip().split('=',1)[1] if f.is_file() else None
-    ok=(m.get('api_key')==secret and bool(secret))
+try:
+    cfg=yaml.safe_load(Path(sys.argv[1]).read_text(encoding='utf-8')) or {}
+    m=cfg.get('model') or {}
+    ok=(m.get('default')==sys.argv[2] and m.get('provider')=='custom' and
+        m.get('base_url')==sys.argv[4] and int(m.get('context_length') or 0)==int(sys.argv[3]))
+    if ok and 'directml.host:' in sys.argv[4]:
+        f=Path('secrets/directml-gateway.env')
+        secret=f.read_text(encoding='ascii').strip().split('=',1)[1] if f.is_file() else None
+        ok=(m.get('api_key')==secret and bool(secret) and m.get('api_mode')=='chat_completions')
+except (OSError, ValueError, TypeError, AttributeError, IndexError, yaml.YAMLError):
+    print('Local provider configuration could not be safely validated.', file=sys.stderr)
+    raise SystemExit(1)
 raise SystemExit(0 if ok else 1)
 PY_LOCAL_PROVIDER_CHECK
   fi
@@ -4420,21 +4445,16 @@ verify_profiles() {
     [[ -d "data/hermes/profiles/$name" ]] || return 1
     hermes_model_configured "data/hermes/profiles/$name/config.yaml" || return 1
     if [[ "$(opt_bool hermesLocalAI)" == true && "$clone" == true ]]; then
-      python3 - "data/hermes/profiles/$name/config.yaml" "$(local_text_model_name)" "$(local_text_openai_base_url)" <<'PY_VERIFY_CLONED_LOCAL_OLLAMA' || return 1
+      python3 - "data/hermes/profiles/$name/config.yaml" "$(local_text_model_name)" "$(local_text_openai_base_url)" "$(local_text_context_length)" <<'PY_VERIFY_CLONED_LOCAL_OLLAMA' || return 1
 from pathlib import Path
 import sys,yaml
-cfg=yaml.safe_load(Path(sys.argv[1]).read_text(encoding='utf-8')) or {}
+from directml_context_qualification import managed_profile_model, local_profile_fields
+p=Path(sys.argv[1]); cfg=yaml.safe_load(p.read_text(encoding='utf-8')) or {}
 m=cfg.get('model') or {}
-# Only enforce the relay URL when this cloned profile is still using the installer
-# local-Ollama model. Profiles deliberately changed to another provider/model remain user-owned.
-if m.get('provider')=='custom' and m.get('default')==sys.argv[2]:
-    ok=m.get('base_url')==sys.argv[3]
-    if ok and 'directml.host:' in sys.argv[3]:
-        f=Path('secrets/directml-gateway.env')
-        secret=f.read_text(encoding='ascii').strip().split('=',1)[1] if f.is_file() else None
-        ok=m.get('api_key')==secret and bool(secret)
-    raise SystemExit(0 if ok else 1)
-raise SystemExit(0)
+if not managed_profile_model(m,sys.argv[2],sys.argv[3],Path.cwd()):
+    raise SystemExit(0)
+expected=local_profile_fields(m,sys.argv[2],sys.argv[3],int(sys.argv[4]),Path.cwd())
+raise SystemExit(0 if expected==m else 1)
 PY_VERIFY_CLONED_LOCAL_OLLAMA
     fi
   done < <(jq -c '.workers[]?' install-options.json)
@@ -4626,7 +4646,7 @@ for name,p in paths:
         plugin=p.parent/'plugins'/'latticevale-kanban-policy'
         manifest=(plugin/'plugin.yaml').read_text(encoding='utf-8') if (plugin/'plugin.yaml').exists() else ''
         code=(plugin/'__init__.py').read_text(encoding='utf-8') if (plugin/'__init__.py').exists() else ''
-        if 'version: "1.2.0"' not in manifest: raise SystemExit(1)
+        if 'version: "1.2.0"' not in manifest or "pre_tool_call" not in (yaml.safe_load(manifest) or {}).get("provides_hooks",[]): raise SystemExit(1)
         if '_guard_kanban_tool' not in code or '_modify' not in code or 'HERMES_KANBAN_TASK' not in code: raise SystemExit(1)
         if '"action": "modify"' not in code: raise SystemExit(1)
     else:
@@ -4712,6 +4732,55 @@ raise SystemExit(0)
 PY_VERIFY_INTEGRATIONS
 }
 
+
+# This is a necessary configuration preflight, not proof that the selected
+# model executes long prompts on the GPU. Run only once the selected Hermes
+# container exists; provider_setup itself can run before the container starts.
+verify_managed_directml_context_floor() {
+  [[ "$(opt_bool hermesLocalAI)" == true ]] || return 0
+  directml_text_enabled || return 0
+  local minimum configured ceiling
+  if ! minimum="$(timeout --foreground --kill-after=3s 20s docker exec -u hermes -w /opt/hermes hermes-agent python3 -B -c 'from agent.model_metadata import MINIMUM_CONTEXT_LENGTH; v=MINIMUM_CONTEXT_LENGTH; assert isinstance(v,int) and not isinstance(v,bool) and v>0; print(v)' 2>/dev/null)"; then
+    echo 'DirectML/Hermes context is unverified: the running Hermes minimum could not be read.' >&2
+    return 1
+  fi
+  if [[ ! "$minimum" =~ ^[1-9][0-9]{0,8}$ ]] || (( minimum > 100000000 )); then
+    echo 'DirectML/Hermes context is unverified: the running Hermes minimum is invalid.' >&2
+    return 1
+  fi
+  if ! configured="$(python3 - data/hermes/config.yaml <<'PY_DML_CONTEXT_CONFIG'
+from pathlib import Path
+import sys,yaml
+try:
+    obj=yaml.safe_load(Path(sys.argv[1]).read_text(encoding='utf-8')) or {}
+    model=obj.get('model') or {}
+    value=model.get('context_length')
+    if isinstance(value,bool) or not isinstance(value,int) or value<=0:
+        raise ValueError('invalid context')
+    print(value)
+except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+    raise SystemExit(1)
+PY_DML_CONTEXT_CONFIG
+)"; then
+    echo 'DirectML/Hermes context is unverified: the managed default profile context could not be read.' >&2
+    return 1
+  fi
+  if [[ ! "$configured" =~ ^[1-9][0-9]{0,8}$ ]] || (( configured > 100000000 )); then
+    echo 'DirectML/Hermes context is unverified: the configured context is invalid.' >&2
+    return 1
+  fi
+  ceiling="$(adaptive_directml_context_length)" || return 1
+  if [[ ! "$ceiling" =~ ^[1-9][0-9]{0,8}$ ]]; then return 1; fi
+  if (( configured > ceiling )); then
+    printf 'DirectML/Hermes context incompatible: configured=%s tokens exceeds production policy ceiling=%s.\n' "$configured" "$ceiling" >&2
+    return 1
+  fi
+  if (( configured < minimum )); then
+    printf 'DirectML/Hermes context incompatible: configured=%s tokens; running Hermes minimum=%s. A genuinely compatible model and runtime are required.\n' "$configured" "$minimum" >&2
+    return 1
+  fi
+  return 0
+}
 
 verify_reconcile() {
   # A valid token accepted by the worker does not establish authentication:
@@ -4956,7 +5025,88 @@ except (OSError,ValueError):
     print('Honcho timeout update deferred: configuration unavailable or invalid.'); raise SystemExit(0)
 if not isinstance(cfg,dict): raise SystemExit('Honcho config root must be an object')
 if any(isinstance(block,dict) and type(block.get('schemaVersion')) in (int,float) and block['schemaVersion']>=2 for block in (cfg.get('hosts') or {}).values()):
-    print('Honcho schema-2 settings preserved; legacy top-level timeout is not rewritten.')
+    from pathlib import Path
+    import json,sys,os,math,re,tempfile,runpy
+    import yaml
+    path=Path(sys.argv[1]); legacy_marker=Path(sys.argv[2]); recommended=float(sys.argv[3])
+    home=path.parent; profile=sys.argv[4] if len(sys.argv)>4 else ('default' if home.parent.name!='profiles' else home.name)
+    config=home/'config.yaml'; marker=home/'config.yaml.latticevale-honcho-timeout-auto'
+    def defer():
+        print('Honcho timeout reconciliation deferred: unsafe, ambiguous or unavailable profile configuration.')
+        raise SystemExit(0)
+    def number(value):
+        if isinstance(value,bool): return None
+        try:
+            parsed_number=float(value)
+            return parsed_number if math.isfinite(parsed_number) and parsed_number>0 else None
+        except (ValueError,TypeError): return None
+    def read_marker(p):
+        if not p.is_file(): return None
+        return number(p.read_text(encoding='utf-8').strip())
+    def atomic(p,text):
+        fd,tmp=tempfile.mkstemp(prefix='.'+p.name+'.',dir=p.parent)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as out:
+                out.write(text); out.flush(); os.fsync(out.fileno())
+            os.replace(tmp,p)
+        finally: Path(tmp).unlink(missing_ok=True)
+    def env_override(p):
+        return p.is_file() and any(re.match(r'^\s*(?:export\s+)?(?:HONCHO_TIMEOUT|HERMES_HONCHO_HOST)\s*=', line)
+            for line in p.read_text(encoding='utf-8-sig').splitlines())
+    try:
+        if home.resolve()!=home.absolute() or any(p.is_symlink() for p in (path,config,marker,legacy_marker,home/'.env')): defer()
+        if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}',profile): defer()
+        cfg=json.loads(path.read_text(encoding='utf-8'))
+        policy=runpy.run_path('managed-plugins.py')
+        status,_,host=policy['local_honcho_host'](cfg,profile)
+        if status!='eligible': defer()
+        settings=yaml.safe_load(config.read_text(encoding='utf-8'))
+        if not isinstance(settings,dict): defer()
+        memory=settings.get('memory') or {}; plugins=settings.get('plugins') or {}
+        if not isinstance(memory,dict) or not isinstance(plugins,dict): defer()
+        disabled=plugins.get('disabled') or []
+        if isinstance(disabled,str): disabled=[disabled]
+        if not isinstance(disabled,list) or memory.get('provider')!='honcho' or any(x in ('honcho','memory/honcho') for x in disabled): defer()
+        if os.environ.get('HONCHO_TIMEOUT') or os.environ.get('HERMES_HONCHO_HOST') or env_override(home/'.env'):
+            print('Honcho timeout: existing environment override preserved.'); raise SystemExit(0)
+        h=settings.get('honcho')
+        if h is None and 'honcho' not in settings: h={}
+        if not isinstance(h,dict): defer()
+        previous=read_marker(marker)
+        # A setting already present in YAML without a matching private auto marker is user-owned.
+        present='timeout' in h or 'request_timeout' in h
+        if 'request_timeout' in h or (present and (previous is None or number(h.get('timeout'))!=previous)):
+            marker.unlink(missing_ok=True)
+            print('Preserving user-set Honcho request timeout in profile config.yaml.'); raise SystemExit(0)
+        # Once upstream schema 2 has removed JSON timeout keys, examine its profile-local
+        # pre-migration backup only if it establishes the same local provider.
+        legacy=cfg
+        backup=path.with_name('honcho.json.pre-schema-2.bak')
+        if not any(k in cfg or k in cfg['hosts'][host] for k in ('timeout','requestTimeout')) and backup.is_file() and not backup.is_symlink():
+            old=json.loads(backup.read_text(encoding='utf-8'))
+            oldstatus,_,oldhost=policy['local_honcho_host'](old,profile)
+            if oldstatus=='eligible': legacy=old; host=oldhost
+        block=legacy['hosts'][host]
+        # Preserve any explicit former value; conflicting aliases are ambiguous and need review.
+        vals=[x[k] for x in (block,legacy) for k in ('timeout','requestTimeout') if k in x]
+        old_values=[number(x) for x in vals]
+        if vals and (None in old_values or len(set(old_values))!=1): defer()
+        old=old_values[0] if old_values else None
+        legacy_owned=read_marker(legacy_marker)
+        # If a YAML auto value is already established, do not apply a stale legacy backup again.
+        migrate_user=not present and old is not None and old!=legacy_owned
+        value=old if migrate_user else recommended
+        if not present or number(h.get('timeout'))!=value:
+            h['timeout']=int(value) if value.is_integer() else value
+            settings['honcho']=h
+            atomic(config,yaml.safe_dump(settings,sort_keys=False,allow_unicode=True))
+        if migrate_user:
+            marker.unlink(missing_ok=True)
+            print('Preserved explicit legacy Honcho timeout using supported profile config.yaml setting.')
+        else:
+            if previous!=recommended: atomic(marker,str(int(recommended))+'\n')
+            print(f'Honcho request timeout: LatticeVale-managed {recommended:g}s (profile config.yaml; effective runtime separately verified)')
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,yaml.YAMLError): defer()
     raise SystemExit(0)
 current=cfg.get('timeout', cfg.get('requestTimeout'))
 previous=None
@@ -5637,6 +5787,52 @@ state="$(timeout --foreground --kill-after=2s 8s docker inspect -f '{{.State.Run
 [[ "$state" == 'true|none' || "$state" == 'true|healthy' ]]
 }
 
+# Compose can wait on a health-conditioned dependency chain. Its outer
+# timeout is not container health or OOM evidence. Bound the wait using selected
+# services and WSL CPU count; preserve health checks and all resource ceilings.
+infrastructure_start_timeout() {
+  local base="$1" cpus
+  cpus="$(nproc 2>/dev/null || printf 1)"
+  [[ "$cpus" =~ ^[1-9][0-9]*$ ]] || cpus=1
+  if [[ "$(opt_bool honcho)" == true ]]; then
+    base=$((base + 120 + 480 / cpus))
+    (( base <= 600 )) || base=600
+  fi
+  printf '%s' "$base"
+}
+
+start_infrastructure_bounded() {
+  local base="$1" budget rc=0 output service
+  shift
+  budget="$(infrastructure_start_timeout "$base")" || return 1
+  output="$(mktemp)" || return 1
+  echo "Starting selected infrastructure (bounded Compose dependency wait: ${budget}s)."
+  if timeout --foreground --kill-after=10s "${budget}s" docker compose up -d --pull never --no-build "$@" 2>&1 | tee "$output"; then
+    rc=0
+  else
+    rc=${PIPESTATUS[0]}
+    (( rc != 0 )) || rc=1
+  fi
+  if (( rc != 0 )); then
+    echo "Infrastructure Compose returned exit=$rc (timeout budget=${budget}s)." >&2
+    if (( rc == 124 || rc == 137 )); then
+      echo 'Compose execution reached a timeout or signal boundary; this is not proof a container was OOM-killed.' >&2
+    fi
+    for service in "$@"; do
+      timeout --kill-after=2s 8s docker compose ps -q "$service" 2>/dev/null | while read -r id; do
+        [[ -n "$id" ]] || continue
+        timeout --kill-after=2s 8s docker inspect -f '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' "$id" >&2 || true
+      done || true
+    done
+    if grep -Eiq 'address already in use|port is already allocated|failed to bind host port' "$output"; then
+      echo 'Host port conflict detected. Preserve the other listener/WSL instance; resolve the selected port or stop the other stack before repair. Image pulls will not resolve this conflict.' >&2
+      rc=78
+    fi
+  fi
+  rm -f "$output"
+  return "$rc"
+}
+
 start_existing_infrastructure_for_repair() {
 # A stopped but otherwise healthy managed stack is not a reason to refresh images.
 # First try to recover selected services strictly from already-installed images/builds.
@@ -5644,7 +5840,7 @@ local -a services=()
 local service all_ready deadline
 mapfile -t services < <(selected_infrastructure_services)
 if ((${#services[@]})); then
-  timeout --foreground --kill-after=10s 240s docker compose up -d --pull never --no-build "${services[@]}" || return 1
+  start_infrastructure_bounded 240 "${services[@]}" || return $?
 fi
 # Wait on cheap Docker state/health probes under one hard wall-clock deadline. Do not
 # call the full endpoint/model verifier in a loop: on a broken QMD/Ollama/HTTP service
@@ -5731,6 +5927,12 @@ if repair_maintenance_enabled && ! repair_package_refresh_pending && [[ "${RUN_S
     fi
     verify_infrastructure || { echo 'Infrastructure changed state after local recovery; refusing to report the stage healthy.' >&2; return 1; }
     return 0
+  else
+    local local_start_rc=$?
+    if (( local_start_rc == 78 )); then
+      echo 'Local repair stopped on host port conflict without pulling unrelated images.' >&2
+      return 1
+    fi
   fi
   if [[ "${LATTICEVALE_SCOPED_SEARCH_IMAGES:-none}" != none ]]; then
     echo 'Scoped search-image repair: local infrastructure readiness did not converge. Refusing to broaden this confirmed update into unrelated pulls/builds; normal repair can retry preserved state.' >&2
@@ -5825,7 +6027,7 @@ infra_services=()
 [[ "$(opt_bool searxng)" == true ]] && infra_services+=(searxng-valkey searxng)
 [[ "$(opt_bool honcho)" == true ]] && infra_services+=(honcho-db honcho-redis honcho-api honcho-deriver)
 if ((${#infra_services[@]})); then
-  timeout --foreground --kill-after=10s 180s docker compose up -d --pull never --no-build "${infra_services[@]}"
+  start_infrastructure_bounded 180 "${infra_services[@]}" || return 1
 fi
 
 [[ "$(opt_bool searxng)" == true ]] && wait_http SearXNG http://127.0.0.1:${SEARXNG_HOST_PORT}/ 60
@@ -6186,22 +6388,23 @@ if [[ "$(opt_bool hermesLocalAI)" == true ]]; then
 from pathlib import Path
 import sys,yaml
 p=Path(sys.argv[1]); model=sys.argv[2]; context=int(sys.argv[3]); base_url=sys.argv[4]
-try: cfg=yaml.safe_load(p.read_text(encoding='utf-8')) if p.exists() else {}
-except Exception: cfg={}
-cfg=cfg or {}
+from directml_context_qualification import write_profile_yaml
+cfg=(yaml.safe_load(p.read_text(encoding='utf-8')) if p.exists() else {}) or {}
+if not isinstance(cfg,dict): raise SystemExit("Invalid Hermes configuration; preserving it")
 m=cfg.setdefault('model',{})
+if not isinstance(m,dict): raise SystemExit("Invalid Hermes model section; preserving it")
 m['default']=model
 m['provider']='custom'
 m['base_url']=base_url
 m['context_length']=context
+m['api_mode']='chat_completions'
 if 'directml.host:' in base_url:
     secret=Path('secrets/directml-gateway.env').read_text(encoding='ascii').strip().split('=',1)[1]
     m['api_key']=secret
 else:
     m.pop('api_key',None)  # local Ollama does not need a DirectML secret
 p.parent.mkdir(parents=True,exist_ok=True)
-p.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding='utf-8')
-p.chmod(0o600)
+write_profile_yaml(p,cfg)
 PY_LOCAL_HERMES
   echo "Hermes default provider configured for LatticeVale local text backend $(local_text_backend), model '$local_model' (${local_context}-token context)."
 else
@@ -6334,21 +6537,16 @@ PY_PROFILE_SAFE_CLONE
   # profiles still using LatticeVale's selected local model, repair only the endpoint.
   # A profile deliberately switched to another provider/model is left untouched.
   if [[ "$(opt_bool hermesLocalAI)" == true && "$clone" == true ]]; then
-    python3 - "data/hermes/profiles/$name/config.yaml" "$(local_text_model_name)" "$(local_text_openai_base_url)" <<'PY_REPAIR_CLONED_LOCAL_OLLAMA'
+    python3 - "data/hermes/profiles/$name/config.yaml" "$(local_text_model_name)" "$(local_text_openai_base_url)" "$(local_text_context_length)" <<'PY_REPAIR_CLONED_LOCAL_OLLAMA' || return 1
 from pathlib import Path
 import sys,yaml
+from directml_context_qualification import managed_profile_model, local_profile_fields, write_profile_yaml
 p=Path(sys.argv[1]); cfg=yaml.safe_load(p.read_text(encoding='utf-8')) or {}; m=cfg.get('model') or {}
-if m.get('provider')=='custom' and m.get('default')==sys.argv[2]:
-    before=dict(m)
-    m['base_url']=sys.argv[3]
-    if 'directml.host:' in sys.argv[3]:
-        m['api_key']=Path('secrets/directml-gateway.env').read_text(encoding='ascii').strip().split('=',1)[1]
-    else:
-        m.pop('api_key',None)
-    if m!=before:
-        cfg['model']=m
-        p.write_text(yaml.safe_dump(cfg,sort_keys=False),encoding='utf-8')
-        p.chmod(0o600)
+if managed_profile_model(m,sys.argv[2],sys.argv[3],Path.cwd()):
+    updated=local_profile_fields(m,sys.argv[2],sys.argv[3],int(sys.argv[4]),Path.cwd())
+    if updated!=m:
+        cfg['model']=updated
+        write_profile_yaml(p,cfg)
 PY_REPAIR_CLONED_LOCAL_OLLAMA
   fi
 done
@@ -7201,7 +7399,7 @@ opts=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
 root=Path(sys.argv[2]); managed=Path(sys.argv[3])
 names=[x.strip() for x in managed.read_text(encoding='utf-8').splitlines() if x.strip()] if managed.exists() else []
 homes=[root]+[root/'profiles'/n for n in names if (root/'profiles'/n).is_dir()]
-manifest='name: latticevale-kanban-policy\nversion: "1.2.0"\ndescription: LatticeVale triage and Kanban task-context guard.\n'
+manifest='name: latticevale-kanban-policy\nversion: "1.2.0"\ndescription: LatticeVale triage and Kanban task-context guard.\nprovides_hooks:\n  - pre_tool_call\n'
 code='''from pathlib import Path
 import os
 
@@ -8161,6 +8359,8 @@ if [[ "${1:-}" == --refresh-resource-policy ]]; then
 fi
 
 
+
+
 state_init
 LV_INSTALLER_STATE_ACTIVE=true
 # Some deliberate exit paths do not raise ERR. Preserve the checkpoint and mark
@@ -8193,6 +8393,63 @@ fi
 # per-stage migration revisions, not the installer ZIP version. Legacy checkpoints are
 # migrated only after live verification, while explicit recovery flags force their stages.
 assert_docker_namespace_safe
+# Probe an explicitly approved replacement before changing the durable model.
+# A successful isolated qualification writes a source/adapter-bound receipt;
+# ordinary infrastructure, provider and profile stages apply the new choice.
+# Unattended maintenance never selects an alternate model on the user's behalf.
+if [[ "$(opt_bool hermesLocalAI)" == true ]] && directml_text_enabled; then
+  CURRENT_STAGE=directml_candidate_qualification
+  CURRENT_OPERATION=qualify_candidate
+  OPERATION_STARTED=$SECONDS
+  candidate_ready=false
+  if [[ "$(directml_text_model)" == Qwen/Qwen3.5-0.8B ]] &&
+     refresh_canonical_architecture_state && ./directml-gateway.sh candidate-ready; then
+    candidate_ready=true
+    echo 'Existing qualified DirectML runtime and adapter receipt verified; retaining selected model.'
+  fi
+  if [[ "$candidate_ready" == false && -n "${LATTICEVALE_INSTALLER_RUN_ID:-}" && -t 0 ]]; then
+    echo
+    echo 'Hermes releases requiring 64,000 tokens cannot use the legacy 32K-or-less DirectML runtime.'
+    echo 'LatticeVale can qualify Qwen/Qwen3.5-0.8B with an isolated pinned runtime and activate it if the real long-context and tool tests pass.'
+    echo 'This may download several GiB and temporarily stop the existing gateway. Finish active model work first.'
+    echo 'Type QUALIFY to approve qualification and replacement on success; Enter preserves the existing selection.'
+    trial_choice=''
+    read -r trial_choice || trial_choice=''
+    if [[ "$trial_choice" == QUALIFY ]]; then
+      state_mark directml_candidate_qualification running
+      if refresh_canonical_architecture_state && ./directml-gateway.sh qualify-candidate; then
+        # The original options remain intact until all trial gates and owned
+        # gateway restoration have succeeded. A later interrupted installer
+        # re-enters normal reconciliation with the persisted approved model.
+        python3 -B - <<'PY_ACTIVATE_CANDIDATE'
+from pathlib import Path
+from directml_context_qualification import CANDIDATE
+from latticevale_arch import atomic_write_json
+import json
+p=Path("install-options.json")
+if p.is_symlink(): raise SystemExit("unsafe install options")
+d=json.loads(p.read_text())
+d["directmlTextModel"]=CANDIDATE
+atomic_write_json(p,d)
+PY_ACTIVATE_CANDIDATE
+        OPTIONS_HASH="$(options_hash)"
+        candidate_ready=true
+        for stage in prepare_config infrastructure provider_setup profiles matrix_profiles reconcile kanban_gateway; do
+          state_mark "$stage" pending 'approved DirectML model/runtime transition requires reconciliation'
+        done
+        state_mark directml_candidate_qualification done 'isolated long-context and tool qualification succeeded; production reconciliation pending'
+        echo 'Qualification passed. Continuing installation with the approved DirectML model.'
+      else
+        state_mark directml_candidate_qualification pending 'qualification deferred or failed; original model selection preserved'
+        echo 'Qualification did not pass; the existing selection is preserved. Other repair stages may continue.' >&2
+      fi
+    fi
+  fi
+  if [[ "$(directml_text_model)" == Qwen/Qwen3.5-0.8B && "$candidate_ready" != true ]]; then
+    echo 'The selected long-context runtime has no current qualification. Run Option 1 interactively and approve qualification; no unsupported context will be configured.' >&2
+    exit 1
+  fi
+fi
 # A killed installer may have written only one of the two migration files.
 # Restore the owned fields before the ordinary stage verifiers can adopt stale
 # checkpoints. Recreate from restored launch settings, then normal repair owns
@@ -8238,6 +8495,15 @@ run_stage matrix_cross_signing 'Secure Matrix device cross-signing settings' ver
 run_stage matrix_profile_cross_signing 'Secure profile-specific Matrix device cross-signing settings' verify_matrix_profile_cross_signing stage_matrix_profile_cross_signing
 run_stage integrations 'Apply and verify Hermes integrations' verify_integrations stage_integrations
 run_stage reconcile 'Reconcile and health-check the complete Docker stack' verify_reconcile stage_reconcile
+# Context validation is diagnostic only: preserve Option 1's ability to repair
+# unrelated services, while clearly reporting this provider cannot be qualified.
+directml_context_pending=false
+if [[ "$(opt_bool hermesLocalAI)" == true ]] && directml_text_enabled; then
+  if ! verify_managed_directml_context_floor; then
+    directml_context_pending=true
+    echo 'WARNING: DirectML/Hermes context is incompatible or unverified; local chat may fail. Repairing other selected services continues.' >&2
+  fi
+fi
 run_stage kanban_gateway 'Initialize Kanban and reload the Hermes gateway' verify_kanban_gateway stage_kanban_gateway
 stage_webapp_migration
 run_uncheckpointed_repair_step repair_qmd_runtime 'Verify and reconcile managed QMD runtime image provenance' repair_qmd_runtime_images
@@ -8283,7 +8549,9 @@ deployment_status="$(python3 -B -c 'import json; from pathlib import Path; print
 if [[ "$deployment_status" != ALIGNED && "$deployment_status" != PRESERVED ]]; then
   echo "WARNING: Managed deployment alignment is $deployment_status; configuration completed but software convergence remains unverified or mismatched. Review ./manage.sh audit before replacement."
 fi
-if [[ "$deployment_status" != ALIGNED && "$deployment_status" != PRESERVED ]]; then
+if [[ "$directml_context_pending" == true ]]; then
+  echo 'Recovery-aware configuration completed with local DirectML/Hermes inference INCOMPATIBLE or UNVERIFIED; run Option 1 and qualify a compatible model. Other service verification is independent.'
+elif [[ "$deployment_status" != ALIGNED && "$deployment_status" != PRESERVED ]]; then
   echo 'Recovery-aware configuration completed with deployment verification or maintenance outstanding.'
 elif [[ -e data/latticevale/managed-plugin-activation-pending.json ]] || python3 -B -c 'import json; from pathlib import Path; p=Path("data/latticevale/managed-plugin-maintenance-status.json"); d=json.loads(p.read_text()) if p.is_file() else {}; raise SystemExit(0 if any(isinstance(v,dict) and v.get("status")=="deferred" for v in d.values()) else 1)' 2>/dev/null; then
   echo 'Recovery-aware configuration completed with managed-plugin maintenance or activation deferred; see component diagnostics.'

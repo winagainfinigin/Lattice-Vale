@@ -1,5 +1,7 @@
 # LatticeVale Installation Guide
 
+> **DirectML context:** In fresh install and Option 1, type `QUALIFY` at the explicit compatibility prompt to test and authorize the pinned long-context replacement. A passing trial continues normal installation; a failed or declined trial retains the prior selection. See [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
+
 ## v14.7.4 source update and qualification
 
 For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](TESTING.md) for the outstanding deterministic, Windows/WSL and live qualification gates. Use the verified full installer or verified corrected source and retain the pre-install safety backup for controlled existing-stack testing.

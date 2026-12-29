@@ -1,5 +1,11 @@
 # LatticeVale v14.7.4
 
+### v14.7.4 DirectML / Hermes compatibility correction
+
+Hermes versions requiring a 64,000-token context cannot use the legacy DirectML gateway's 32,768-token-or-less limit. A valid key, reachable provider and short GPU response do not establish compatibility. Do not set a fictitious context or disable authentication.
+
+With Hermes local AI and DirectML selected, a fresh install or **Option 1 Resume / repair** offers `QUALIFY` to explicitly approve an isolated Qwen3.5-0.8B replacement. The installer provisions the pinned runtime, checks the detected adapter and existing adaptive budgets, tests bounded long-context generation and tool calls, and on success continues normal infrastructure, provider, cloned-profile and gateway reconciliation. The supported published context is 64,000 tokens, not the model's theoretical maximum. Without approval or successful qualification the previous selection remains intact, and an incompatible local provider is reported separately. Existing Ollama embedding/fallback selections, credentials and model caches are retained. See [GPU backends](docs/GPU-BACKENDS.md#directml-64k-candidate-qualification) and [Testing](docs/TESTING.md). Live hardware qualification is required; not every PC supports this model.
+
 ### v14.7.4 gateway diagnostic overlay
 
 This gateway-readiness overlay identifies the individual failed final gateway verification check during fresh installation or Option 1 repair. It retries selected gateway-state readiness failures after the final gateway action while retaining all checks. It does not establish the underlying cause of the reported failure. Apply only to the verified v14.7.4 source and run the source verifier before testing; preserve local changes and data. See [Troubleshooting](docs/TROUBLESHOOTING.md).

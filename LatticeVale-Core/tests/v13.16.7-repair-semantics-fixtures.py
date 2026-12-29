@@ -7,7 +7,7 @@ ps=(ROOT/'Install-LatticeVale.ps1').read_text(encoding='utf-8')
 cfg=(ROOT/'stack/configure-stack.sh').read_text(encoding='utf-8')
 
 # Bundle version is metadata, not an all-stage invalidation token.
-hash_start=cfg.index('OPTIONS_HASH=')
+hash_start=cfg.index('options_hash() {')
 hash_end=cfg.index('CURRENT_STAGE="startup"', hash_start)
 hash_block=cfg[hash_start:hash_end]
 assert "payload=json.dumps({'options':d}" in hash_block

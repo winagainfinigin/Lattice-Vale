@@ -1,5 +1,7 @@
 # LatticeVale 14.7.4 inherited resource policy (canonical schema 13, bounded runtime scheduler 14)
 
+> **DirectML long-context admission:** The pinned hybrid candidate uses model-specific cache, recurrent state and workspace estimates, existing canonical dedicated GPU capacity, adaptive host reserve and observed bounded forwards. It publishes 64,000 tokens only through the installer qualification path. Docker resource ceilings, borrowing, CPU quotas and host reserves are unchanged. Estimates are not allocator hard caps.
+
 ## v14.7.1 pending replacement recovery repository patch (2026-12-08)
 
 A later Compose recreation may change a managed container ID after a replacement

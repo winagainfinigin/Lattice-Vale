@@ -1,5 +1,10 @@
 # LatticeVale 14.7.4 backup inspection and manual recovery
 
+> **DirectML / Hermes context:** Option 1 repairs the provider endpoint, chat-completions mode, credential and applicable cloned profile context. A valid selected-model receipt avoids repeating qualification; a stale receipt requires approval to requalify. A failed trial retains the previous model and runtime. Incompatible local inference is reported separately from core repair. See [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
+
+Supporting infrastructure: Honcho dependency startup now uses a bounded CPU-aware Compose timeout. A port-binding conflict is diagnosed without automatically stopping an unrelated instance or broadening local repair into image refresh. Container OOM evidence is reported separately from Compose exit codes.
+
+
 **v14.7.4 source overlay:** Repository patch cleanup is separate from installed-stack repair. For a same-version source overlay, apply the matching changed-files ZIPs to the complete repository root, not the installed WSL stack. Run the source-patch finalizer, review and stage any retired tracked files, and verify the resulting source manifest. See [Release](RELEASE.md#source-overwrite-patch-cleanup) for the exact procedure. A full verified release does not require historical overlays. Keep the safety backup for live testing and treat deferred plugin maintenance or an unverified resource result as outstanding rather than complete.
 
 ## 14.7.2 same-version corrective overlay — deployed image and maintenance verification

@@ -1,5 +1,16 @@
 # Changelog
 
+## 14.7.4 DirectML and Hermes compatibility correction
+
+Supporting infrastructure: Honcho dependency startup now uses a bounded CPU-aware Compose timeout. A port-binding conflict is diagnosed without automatically stopping an unrelated instance or broadening local repair into image refresh. Container OOM evidence is reported separately from Compose exit codes.
+
+
+- Replace the preliminary diagnostic-only trial with installer-owned qualification and explicit approved activation on success. Retain the existing model/runtime when testing is declined or unsuccessful.
+- Share the pinned candidate loader, bounded generation and native tool translation between qualification and production; recheck actual adapter, memory, source and runtime receipt.
+- Repair managed default/cloned local provider context, API mode and credentials without touching other selected providers. Keep Ollama embedding and text fallback roles independent.
+- Correct local provider verification, Honcho schema-2 profile timeout reconciliation and generated Kanban hook manifest. Preserve user-owned settings and existing data.
+- Keep source-only and real Windows/WSL qualification distinct.
+
 ## 14.7.4 cumulative patches and reliability
 
 ### Same-version pre-test corrective overlay

@@ -34,7 +34,7 @@ assert "INSTALL_OPTIONS_SCHEMA=24" in (ROOT/'compatibility.conf').read_text()
 assert "resume|reconfigure|update) return 0 ;;" in CONF
 assert ('Explicit Update / repair latest-supported package/image/source refresh completed' in CONF) if VERSION not in {'14.6.6','14.6.7','14.6.9','14.7.0','14.7.1','14.7.2','14.7.3','14.7.4'} else ('Latest-supported package/image/source refresh completed' in CONF)
 # The transient operation mode must not invalidate the saved configuration checkpoint identity.
-assert "'forceManagedUpdate'" in CONF.split('OPTIONS_HASH=',1)[1].split('CURRENT_STAGE=',1)[0]
+assert "'forceManagedUpdate'" in CONF.split('options_hash() {',1)[1].split('CURRENT_STAGE=',1)[0]
 # A forced managed refresh must bypass the relevant checkpoints and exercise every
 # installer-owned component update path rather than only refreshing apt metadata.
 assert 'prepare_config|infrastructure) repair_package_refresh_pending' in CONF

@@ -1,5 +1,9 @@
 # LatticeVale 14.7.4 maintenance verification and scope
 
+## DirectML compatibility correction — qualification matrix
+
+The 154-fixture suite includes simulated candidate admission, native context, bounded-forward limits, receipt invalidation, profile isolation, tool parser and authentication checks. These do not execute WSL GPU kernels. On real hardware, run fresh install and Option 1 with DirectML selected, explicitly approve qualification, ensure the runtime report passes, and verify authorized production model health, the 64,000-token configuration, backend `directml`, actual Matrix chat and tools, independent embeddings, fallback boundaries, and repeated repair. Repeat with an incompatible adapter, failed qualification, interruption, and declined replacement. Verify existing profile settings/data and autostart preferences. Run Windows PowerShell parsing and official CI separately.
+
 ## v14.7.4 gateway diagnostic overlay
 
 The post-gateway fixture injects failures into the actual shell verifier for all labeled branches and tests success, failure status, fixed labels and profile-name privacy. These mocked checks do not establish live Windows/WSL/Docker startup or DirectML inference. Test fresh and resume/repair paths with real services, preserve the failure label, and separately validate an actual DirectML inference if selected.

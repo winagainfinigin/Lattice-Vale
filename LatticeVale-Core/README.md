@@ -1,5 +1,7 @@
 # LatticeVale v14.7.4 — Technical README
 
+> **DirectML context compatibility correction:** An explicitly approved, hardware-qualified Qwen3.5 runtime is integrated into the normal Windows installer; the legacy model remains capped at 32,768 tokens or less. See [GPU backends](../docs/GPU-BACKENDS.md#directml-64k-candidate-qualification).
+
 > **v14.7.4 pre-test candidate:** The corrective overlay hardens source cleanup, committed-tree validation and the direct Tailscale HTTPS probe. See [Release](../docs/RELEASE.md) and [Testing](../docs/TESTING.md). Active stress/inference qualification belongs on a dedicated disposable stack; normal existing-stack repair and passive verification are separate.
 
 > **Same-version 14.6.7 resource repair note (2026-11-13):** That historical changed-files overlay added budget-aware recovery when verified Docker container replacements restore canonical resource ceilings and briefly overcommit the aggregate memory budget. Authenticated snapshots and untouched leases are preserved, cgroup-safe donor limits and a locked recovery journal are required, and unsafe reductions fail closed. The optional repository-side Element/Adlice PowerShell diagnostic is read-only, not a scanner exception or malware verdict. See [Resource Policy](../docs/RESOURCE-POLICY.md), [Repair](../docs/REPAIR.md), and [Testing](../docs/TESTING.md); source tests are not live deployment proof.

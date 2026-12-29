@@ -1,5 +1,7 @@
 # LatticeVale 14.7.4 Diagnostics (including inherited checks)
 
+> **Isolated DirectML context trial:** qualification output uses the fixed `DIRECTML_QUALIFICATION` prefix and records the specific failing stage (admission, dependencies, model load, chunk continuity, short/long generation, native tool format, CPU fallback warning, or restoration). The report is `data/directml/qualification-qwen35-v510/report.txt`. Raw dependency and inference logs are kept locally and may include paths or library diagnostics; review before sharing. A passing report is not a production gateway or Matrix health verdict.
+
 ## Direct Tailscale HTTPS evidence
 
 The direct Windows Tailscale HTTPS curl probe disables automatic curl configuration loading (`--disable` as the first argument), restricts the transfer protocol to HTTPS (`--proto =https`), bypasses proxies and retains hostname-based TLS certificate validation through `--resolve`. The IPv4-first/IPv6 fallback behavior is unchanged. A local HTTPS success is not a second-device test or proof of every Matrix discovery/login path. Review the individual discovery and authentication results before classifying remote functionality.

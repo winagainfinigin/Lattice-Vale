@@ -125,7 +125,39 @@ native_fallback_url() {
   printf '%s/v1' "${base%/}"
 }
 
+candidate_selected() { [[ "$(model)" == Qwen/Qwen3.5-0.8B ]]; }
+candidate_root="$state_dir/qualification-qwen35-v510"
+candidate_percent() {
+  local value
+  value="$(sed -n 's/^DIRECTML_VRAM_LIMIT_PCT=//p' .env 2>/dev/null | head -n1 || true)"
+  [[ "$value" =~ ^[0-9]+$ ]] || value=75
+  printf '%s' "$value"
+}
+candidate_receipt_valid() {
+  [[ -x "$candidate_root/venv/bin/python" ]] || return 1
+  python3 -B - "$(candidate_percent)" <<'PY_RECEIPT'
+from pathlib import Path
+from directml_context_qualification import read_receipt
+import sys
+try: read_receipt(Path.cwd(), int(sys.argv[1]))
+except (OSError, ValueError, TypeError, KeyError):
+    raise SystemExit(1)
+PY_RECEIPT
+}
+candidate_environment_valid() {
+  candidate_receipt_valid || return 1
+  timeout --kill-after=3s 60s "$candidate_root/venv/bin/python" -B - <<'PY_CANDIDATE_RUNTIME'
+from directml_context_qualification import runtime_versions
+import torch, transformers
+runtime_versions(torch, transformers)
+PY_CANDIDATE_RUNTIME
+}
 python_bin() {
+  if candidate_selected; then
+    candidate_receipt_valid || { echo 'DirectML candidate receipt missing or stale; run installer repair.' >&2; return 1; }
+    printf '%s' "$candidate_root/venv/bin/python"
+    return 0
+  fi
   [[ -x "$venv/bin/python" ]] && { printf '%s' "$venv/bin/python"; return; }
   command -v python3
 }
@@ -187,6 +219,11 @@ reconcile_force_fallback() {
 
 install_dependencies() {
   directml_selected || return 0
+  if candidate_selected; then
+    candidate_environment_valid || { echo 'Qualified DirectML environment invalid; rerun installer qualification.' >&2; return 1; }
+    rm -f "$force_fallback_file"
+    return 0
+  fi
   mkdir -p "$state_dir" "$hf_cache" logs
   [[ -f "$requirements" ]] || { echo 'DirectML requirements file is missing; rerun the Windows installer and choose Resume / repair.' >&2; return 1; }
   if [[ ! -x "$venv/bin/python" ]]; then
@@ -346,7 +383,7 @@ start_worker() {
   if [[ ! "$context_length" =~ ^[0-9]+$ ]]; then
     mem_mib="$(awk '/^MemTotal:/ {print int($2/1024); exit}' /proc/meminfo 2>/dev/null || printf 0)"
     vram_mib="$(declared_vram_mib)"
-    context_length="$(python3 runtime-policy.py directml-context "$mem_mib" "$vram_mib" 2>/dev/null || printf 4096)"
+    context_length="$(python3 runtime-policy.py directml-context "$mem_mib" "$vram_mib" "$(model)" 2>/dev/null || printf 4096)"
   fi
   host_reserve="$(sed -n 's/^DIRECTML_HOST_RESERVE_MIB=//p' .latticevale-resource-state 2>/dev/null | head -n1 || true)"
   [[ "$host_reserve" =~ ^[0-9]+$ ]] || host_reserve=2048
@@ -356,15 +393,17 @@ start_worker() {
     current_context="$(sed -n 's/^DIRECTML_CONTEXT_LENGTH=//p' .env 2>/dev/null | head -n1 || printf 4096)"
     max_new_tokens="$(python3 runtime-policy.py directml-generation "$current_context" 2>/dev/null || printf 512)"
   fi
+  local runtime_cache="$hf_cache"
+  if candidate_selected; then runtime_cache="$candidate_root/hf-cache"; fi
   log_msg "starting DirectML gateway worker listen=${host}:$(port) model=$(model) fallback_policy=$(directml_fallback_policy) cpu_threads=${cpu_threads} host_reserve=${host_reserve}MiB"
   env \
-    HF_HOME="$PWD/$hf_cache" \
+    HF_HOME="$PWD/$runtime_cache" \
     TOKENIZERS_PARALLELISM=false \
     LATTICEVALE_STACK_DIR="$PWD" \
     LATTICEVALE_DIRECTML_MODEL="$(model)" \
     LATTICEVALE_DIRECTML_BEARER_TOKEN="$bearer_token" \
     LATTICEVALE_DIRECTML_CONTEXT="$context_length" \
-    LATTICEVALE_DIRECTML_VRAM_LIMIT_PCT="$(sed -n 's/^DIRECTML_VRAM_LIMIT_PCT=//p' .env 2>/dev/null | head -n1 || printf 75)" \
+    LATTICEVALE_DIRECTML_VRAM_LIMIT_PCT="$(candidate_percent)" \
     LATTICEVALE_DIRECTML_ADAPTER_NAME="$(adapter_name)" \
     LATTICEVALE_DIRECTML_GPU_VENDOR="$(gpu_vendor)" \
     LATTICEVALE_DIRECTML_VRAM_MIB="$(declared_vram_mib)" \
@@ -523,6 +562,16 @@ PY_SELF_PAYLOAD
   rm -f "$curl_error_file"
   backend="$(jq -r '.x_latticevale_backend // empty' <<<"$response")"
   [[ -n "$backend" ]] || return 1
+  if candidate_selected; then
+    [[ "$backend" == directml ]] || return 1
+    jq -e --arg model "$(model)" '.model == $model and ((.choices[0].message.content // "") | length > 0)' <<<"$response" >/dev/null || return 1
+    local qualified_health
+    qualified_health="$(curl --config <(directml_curl_auth_config) -fsS --noproxy '*' --connect-timeout 2 --max-time 15 "$(health_url)")" || return 1
+    jq -e --arg model "$(model)" '.model == $model and .context_qualified == true and .effective_max_context == 64000 and .directml_ready == true' <<<"$qualified_health" >/dev/null || return 1
+    sha256sum "$candidate_root/receipt.json" >"$candidate_root/production-self-test.tmp" || return 1
+    chmod 0600 "$candidate_root/production-self-test.tmp"
+    mv -f "$candidate_root/production-self-test.tmp" "$candidate_root/production-self-test.sha256" || return 1
+  fi
   printf '%s\n' "$backend" >"$last_backend"
   if [[ "$backend" == directml ]]; then
     rm -f "$force_fallback_file"
@@ -530,6 +579,10 @@ PY_SELF_PAYLOAD
     python3 backend-capabilities.py --stack . --compat compatibility.conf --hardware data/latticevale/hardware-capabilities.json --options install-options.json --output data/latticevale/backend-capabilities.json >/dev/null 2>&1 || true
     echo "DirectML inference verification passed with model $(model)."
   else
+    if candidate_selected; then
+      echo 'Qualified DirectML runtime did not serve the production self-test; fallback is not a DirectML qualification.' >&2
+      return 1
+    fi
     direct_error="$(jq -r '.x_latticevale_directml_error // empty' <<<"$response")"
     local reason_code=DML_MODEL_EXECUTION_FAILED
     if [[ "$direct_error" == *'no trusted bounded memory-capacity source'* || "$direct_error" == *'VRAM capacity'* ]]; then
@@ -541,8 +594,233 @@ PY_SELF_PAYLOAD
   fi
 }
 
+
+# Explicit installer trial. This does not select a model, alter the existing
+# venv or .env, change fallback policy, or publish a context to Hermes.
+qualify_candidate() (
+  set -Eeuo pipefail
+  umask 077
+  local candidate_root="$state_dir/qualification-qwen35-v510"
+  local candidate_venv="$candidate_root/venv"
+  local report="$candidate_root/report.txt" dep_log="$candidate_root/dependencies.log"
+  local cap percent host_reserve mem_mib host_plan available restore=false initially_disabled=false
+  directml_selected && jq -e '.hermesLocalAI == true' install-options.json >/dev/null || return 1
+  [[ ! -L "$state_dir" && ! -L "$candidate_root" && ! -L "$candidate_venv" ]] || return 1
+  mkdir -p "$candidate_root"
+  [[ ! -L "$report" && ! -L "$dep_log" && ! -L "$candidate_root/hf-cache" ]] || return 1
+  : >"$report"
+  note() { printf '%s\n' "$*" | tee -a "$report"; }
+  note 'DIRECTML_QUALIFICATION {"stage":"begin","result":"isolated-runtime-qualification"}'
+  # Canonical selected-adapter dedicated capacity is required for this specific
+  # experimental long context path. Do not guess from a UMA/legacy VRAM value.
+  if ! jq -e '.adapterSelection.selected.directmlAdmission.memoryKind == "dedicated" and
+       (.adapterSelection.selected.directmlAdmission.capacityMiB | type == "number" and . > 0)' \
+       data/latticevale/backend-capabilities.json >/dev/null 2>&1; then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"no canonical dedicated adapter capacity"}'
+    return 1
+  fi
+  if ! jq -e '.selection.ollamaAcceleration == "cpu"' data/latticevale/backend-capabilities.json >/dev/null 2>&1; then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"canonical Ollama acceleration is not CPU-only"}'
+    return 1
+  fi
+  cap="$(declared_vram_mib)"
+  percent="$(sed -n 's/^DIRECTML_VRAM_LIMIT_PCT=//p' .env 2>/dev/null | head -n1 || true)"
+  [[ "$percent" =~ ^[0-9]+$ ]] || percent=75
+  if (( percent < 5 || percent > 85 )); then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"invalid saved VRAM percentage"}'
+    return 1
+  fi
+  # Avoid a speculative competing GPU allocation. Existing managed CPU Ollama
+  # and Honcho retain their roles; native/accelerated Ollama may share the GPU.
+  if [[ "$(ollama_backend)" == windows-native || "$(opt_text ollamaBackend)" == windows-native ]]; then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"native Ollama GPU occupancy cannot be bounded"}'
+    return 1
+  fi
+  local accel
+  accel="$(sed -n 's/^LATTICEVALE_OLLAMA_ACCELERATION=//p' .env 2>/dev/null | head -n1 || true)"
+  if [[ -n "$accel" && "$accel" != cpu ]]; then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"concurrent managed Ollama GPU allocation not qualified"}'
+    return 1
+  fi
+  # If a managed Ollama container already exists, the saved acceleration and
+  # its real device configuration must agree before the candidate allocates VRAM.
+  local device_state
+  if device_state="$(timeout --kill-after=2s 10s docker inspect --format '{{json .HostConfig.Devices}}|{{json .HostConfig.DeviceRequests}}' hermes-ollama 2>/dev/null)"; then
+    if [[ "$accel" != cpu || ( "$device_state" != 'null|null' && "$device_state" != '[]|[]' &&
+      "$device_state" != 'null|[]' && "$device_state" != '[]|null' ) ]]; then
+      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"managed Ollama GPU device state not verified CPU-only"}'
+      return 1
+    fi
+  elif ! timeout --kill-after=2s 10s docker info >/dev/null 2>&1; then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"Docker ownership unavailable"}'
+    return 1
+  fi
+  mem_mib="$(awk '/^MemTotal:/ {print int($2/1024); exit}' /proc/meminfo)"
+  host_plan="$(python3 runtime-policy.py host-budget "$mem_mib" cpu true true)" || return 1
+  IFS=: read -r _reserve host_reserve _budget <<<"$host_plan"
+  local saved_reserve
+  saved_reserve="$(sed -n 's/^DIRECTML_HOST_RESERVE_MIB=//p' .latticevale-resource-state 2>/dev/null | head -n1 || true)"
+  if [[ "$saved_reserve" =~ ^[0-9]+$ ]] && (( saved_reserve > host_reserve )); then host_reserve="$saved_reserve"; fi
+  available="$(awk '/^MemAvailable:/ {print int($2/1024); exit}' /proc/meminfo)"
+  if [[ ! "$available" =~ ^[0-9]+$ ]] || (( available < host_reserve + 3072 )); then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"insufficient live WSL headroom for isolated staging"}'
+    return 1
+  fi
+  local free_mib
+  free_mib="$(df -Pm "$candidate_root" | awk 'NR==2 {print $4}')"
+  if [[ ! "$free_mib" =~ ^[0-9]+$ ]] || (( free_mib < 6144 )); then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"less than 6 GiB free for isolated environment and model"}'
+    return 1
+  fi
+  # No gateway stop is necessary during dependency downloads. Keep the old
+  # runtime serving until we are ready to test, and never reuse its venv.
+  note 'DIRECTML_QUALIFICATION {"stage":"dependencies","result":"provisioning"}'
+  if [[ ! -x "$candidate_venv/bin/python" ]]; then
+    if ! python3 -m venv "$candidate_venv" >>"$dep_log" 2>&1; then
+      note 'DIRECTML_QUALIFICATION {"stage":"dependencies","result":"failed","reason":"isolated venv creation"}'
+      return 1
+    fi
+  fi
+  local py="$candidate_venv/bin/python"
+  # Check exact versions on repeat; pip's own resolver and check catch an
+  # incompatible dependency set without upgrading the production environment.
+  candidate_versions_ok() {
+    "$py" -B - <<'PY_CANDIDATE_VERSIONS' >/dev/null 2>&1
+import importlib.metadata as m
+import torch,transformers
+assert torch.__version__ == '2.4.1+cpu'
+assert transformers.__version__ == '5.10.0'
+assert m.version('torch-directml') == '0.2.5.dev240914'
+assert m.version('accelerate') == '1.12.0'
+assert not any((d.metadata.get('Name') or '').lower().startswith('nvidia-') for d in m.distributions())
+PY_CANDIDATE_VERSIONS
+  }
+  if ! candidate_versions_ok || ! "$py" -m pip check >>"$dep_log" 2>&1; then
+    : >"$dep_log"
+    if ! (
+      export PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1
+      timeout --kill-after=10s 1800s "$py" -m pip --isolated install --index-url https://download.pytorch.org/whl/cpu 'torch==2.4.1+cpu' 'torchvision==0.19.1+cpu' &&
+      timeout --kill-after=10s 1200s "$py" -m pip --isolated install --index-url https://pypi.org/simple 'numpy<2' 'transformers==5.10.0' 'accelerate==1.12.0' 'sentencepiece==0.2.0' &&
+      timeout --kill-after=10s 600s "$py" -m pip --isolated install --index-url https://pypi.org/simple --no-deps 'torch-directml==0.2.5.dev240914' &&
+      "$py" -m pip check && candidate_versions_ok
+    ) >>"$dep_log" 2>&1; then
+      note 'DIRECTML_QUALIFICATION {"stage":"dependencies","result":"failed","reason":"isolated dependency installation or version check"}'
+      echo "Inspect $dep_log locally; it may contain package index paths." >&2
+      return 1
+    fi
+  fi
+  note 'DIRECTML_QUALIFICATION {"stage":"dependencies","result":"ready"}'
+
+  # Do not kill a live generation to run an experimental candidate. Wait for
+  # the managed gateway's own idle-unload, then stop only proven-owned processes.
+  # The trial was explicitly approved in the installer. Restore exactly its
+  # previous running/stopped choice on exit; no autostart change.
+  [[ -e "$disabled_file" ]] && initially_disabled=true
+  cleanup_candidate() {
+    local code=$?
+    trap - EXIT
+    # Release the supervisor exclusion before restoring the previous worker.
+    if [[ "${candidate_lock:-false}" == true ]]; then flock -u 8 || true; exec 8>&-; fi
+    if [[ "$restore" == true ]]; then
+      if start_gateway; then
+        note 'DIRECTML_QUALIFICATION {"stage":"restore","result":"previous gateway restarted"}'
+      else
+        note 'DIRECTML_QUALIFICATION {"stage":"restore","result":"failed","reason":"previous gateway could not be restored"}'
+        code=1
+      fi
+    fi
+    if [[ "$initially_disabled" == true ]]; then touch "$disabled_file"; fi
+    exit "$code"
+  }
+  trap cleanup_candidate EXIT
+  trap 'exit 130' INT TERM HUP
+  local health previous_supervisor previous_worker
+  if previous_supervisor="$(owned_supervisor_pid 2>/dev/null)" >/dev/null 2>&1; then
+    local idle=false
+    for _ in $(seq 1 66); do
+      if health="$(curl --config <(directml_curl_auth_config) -fsS --noproxy '*' --connect-timeout 2 --max-time 8 "$(health_url)" 2>/dev/null)" &&
+         jq -e '.model_loaded == false and (.inference_busy != true) and .directml_ready == true' <<<"$health" >/dev/null 2>&1; then
+        idle=true
+        break
+      fi
+      sleep 5
+    done
+    if [[ "$idle" != true ]]; then
+      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"existing gateway did not reach verified idle state"}'
+      return 1
+    fi
+    previous_worker="$(owned_worker_pid 2>/dev/null || true)"
+    restore=true
+    stop_gateway || return 1
+    if kill -0 "$previous_supervisor" 2>/dev/null || { [[ -n "$previous_worker" ]] && kill -0 "$previous_worker" 2>/dev/null; }; then
+      note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"previous gateway not stopped"}'
+      return 1
+    fi
+  elif owned_worker_pid >/dev/null 2>&1 || probe_health >/dev/null 2>&1; then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"gateway ownership not established"}'
+    return 1
+  fi
+  # Prevent the normal supervisor from allocating a competing model during
+  # the trial. A new unmanaged GPU workload remains outside our authority.
+  local candidate_lock=false
+  [[ ! -L .directml-gateway.lock ]] || return 1
+  exec 8>.directml-gateway.lock
+  if ! flock -n 8; then
+    note 'DIRECTML_QUALIFICATION {"stage":"admission","result":"deferred","reason":"gateway supervisor lock busy"}'
+    return 1
+  fi
+  candidate_lock=true
+  note 'DIRECTML_QUALIFICATION {"stage":"inference","result":"starting bounded trial"}' 
+  # No bearer token is passed to the candidate. Disable all network inference
+  # fallback and use only a local synthetic prompt. Package/model downloads use
+  # the public pinned artifact, not any user's provider configuration.
+  local rc=0 inference_log="$candidate_root/inference.log"
+  [[ ! -L "$inference_log" ]] || return 1
+  : >"$inference_log"
+  if ! env -u LATTICEVALE_DIRECTML_BEARER_TOKEN -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN \
+      HF_HOME="$PWD/$candidate_root/hf-cache" HF_ENDPOINT=https://huggingface.co HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false \
+      MESA_D3D12_DEFAULT_ADAPTER_NAME="$(directml_env_adapter)" \
+      LATTICEVALE_STACK_DIR="$PWD" LATTICEVALE_DIRECTML_ADAPTER_NAME="$(adapter_name)" \
+      LATTICEVALE_DIRECTML_GPU_VENDOR="$(gpu_vendor)" LATTICEVALE_DIRECTML_VRAM_MIB="$cap" \
+      LATTICEVALE_DIRECTML_VRAM_SOURCE="$(declared_vram_source)" \
+      LATTICEVALE_DIRECTML_VRAM_CONFIDENCE="$(declared_vram_confidence)" \
+      LATTICEVALE_DIRECTML_FALLBACK_POLICY=none LATTICEVALE_DIRECTML_FORCE_FALLBACK=0 \
+      LATTICEVALE_DIRECTML_CPU_THREADS="$(directml_cpu_threads)" \
+      timeout --kill-after=15s 3600s "$py" -B -u "$PWD/directml_context_qualification.py" \
+        --host-reserve-mib "$host_reserve" --vram-limit-percent "$percent" \
+        2>"$inference_log" | tee -a "$report"; then
+    rc=1
+  fi
+  if grep -Ei 'fall(ing)?[[:space:]]*back.*CPU|CPU.*fallback|fallback.*CPU' "$inference_log" >/dev/null; then
+    note 'DIRECTML_QUALIFICATION {"stage":"operator-fallback","result":"failed","reason":"CPU fallback warning in native runtime output"}'
+    rc=1
+  fi
+  if [[ "$rc" != 0 ]]; then
+    note 'DIRECTML_QUALIFICATION {"stage":"finish","result":"failed-or-timed-out","active_model_changed":false}'
+  else
+    if python3 -B - "$percent" "$(model)" <<'PY_WRITE_RECEIPT'
+from pathlib import Path
+from directml_context_qualification import write_receipt
+import sys
+write_receipt(Path.cwd(), int(sys.argv[1]), sys.argv[2])
+PY_WRITE_RECEIPT
+    then
+      rm -f "$candidate_root/production-self-test.sha256"
+      note 'DIRECTML_QUALIFICATION {"stage":"finish","result":"qualified","active_model_changed":false}'
+    else
+      rc=1
+      note 'DIRECTML_QUALIFICATION {"stage":"finish","result":"receipt-write-failed","active_model_changed":false}'
+    fi
+  fi
+  echo "Qualification report: $PWD/$report"
+  echo "Runtime detail (review before sharing): $PWD/$inference_log"
+  return "$rc"
+)
+
 case "${1:-status}" in
   install) install_dependencies ;;
+  qualify-candidate) qualify_candidate ;;
+  candidate-ready) candidate_environment_valid ;;
   start) start_gateway ;;
   stop) stop_gateway ;;
   restart) stop_gateway; rm -f "$disabled_file"; start_gateway ;;
@@ -598,5 +876,5 @@ PY_DIAG_DML
       exit 1
     fi
     ;;
-  *) echo 'Usage: ./directml-gateway.sh {install|start|stop|restart|supervise|self-test|health|wait-ready|host|base-url|diagnose|status}' >&2; exit 2 ;;
+  *) echo 'Usage: ./directml-gateway.sh {install|start|stop|restart|supervise|self-test|qualify-candidate|candidate-ready|health|wait-ready|host|base-url|diagnose|status}' >&2; exit 2 ;;
 esac
