@@ -1,5 +1,12 @@
 # Changelog
 
+## 14.7.4 DirectML dependency repair
+
+- Replace withdrawn Transformers 5.10.0 with 5.10.2 in a new isolated candidate venv; source review confirms removal of the PyTorch 2.4.1-incompatible `ParallelStyle` reference and retention of Qwen3.5 recurrent-state handling.
+- Check the actual lazy model imports before reporting dependencies ready. Keep old runtime, model cache, adapter policy and resource reserves intact on failure; bind the new environment to qualification evidence.
+- Include the context-policy helper in the Windows bundled audit before bootstrap. Extend simulated import-failure and staged-audit regression coverage; live GPU/Matrix qualification remains necessary.
+
+
 ## 14.7.4 DirectML qualification repair follow-up
 
 - Correct the adapter-identity comparison for native NUL padding, preserving unique exact identity for qualification and candidate production.

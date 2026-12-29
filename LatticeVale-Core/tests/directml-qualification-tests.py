@@ -9,6 +9,58 @@ from directml_context_qualification import (Evidence, assess, attention_score_by
     candidate_memory_bytes, check_memory_plan, ForwardBudget, MIB)
 
 
+class DependencyCompatibilityTests(unittest.TestCase):
+    def test_version_pin_and_versioned_environment_agree(self):
+        import directml_context_qualification as q
+        source = (Path(__file__).resolve().parents[1] / "stack/directml-gateway.sh").read_text()
+        self.assertIn(f"candidate_transformers={q.TRANSFORMERS}\n", source)
+        self.assertEqual(q.TRANSFORMERS, "5.10.2")
+        self.assertEqual(q.CANDIDATE_VENV, "venv-5.10.2")
+        self.assertIn('venv-$candidate_transformers', source)
+        self.assertNotIn('transformers==5.10.0', source)
+
+    def test_withdrawn_runtime_rejected(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import directml_context_qualification as q
+        with patch("importlib.metadata.version", side_effect={"torch-directml":"0.2.5.dev240914","accelerate":"1.12.0"}.__getitem__), patch("importlib.metadata.distributions", return_value=[]):
+            q.runtime_versions(SimpleNamespace(__version__=q.TORCH_VERSION), SimpleNamespace(__version__=q.TRANSFORMERS))
+            with self.assertRaisesRegex(RuntimeError, "unexpected isolated runtime versions"):
+                q.runtime_versions(SimpleNamespace(__version__=q.TORCH_VERSION), SimpleNamespace(__version__="5.10.0"))
+
+    def test_actual_lazy_import_and_generation_feature_required(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import directml_context_qualification as q
+        loader = SimpleNamespace(from_pretrained=lambda: None)
+        transforms = SimpleNamespace(AutoModelForImageTextToText=loader, GenerationConfig=SimpleNamespace)
+        model = SimpleNamespace(Qwen3_5ForConditionalGeneration=loader)
+        with patch.object(q, "runtime_versions"), patch("importlib.import_module", return_value=model) as load:
+            q.runtime_imports(None, transforms)
+            load.assert_called_once_with("transformers.models.qwen3_5.modeling_qwen3_5")
+            load.side_effect = NameError("name 'ParallelStyle' is not defined")
+            with self.assertRaisesRegex(NameError, "ParallelStyle"):
+                q.runtime_imports(None, transforms)
+            load.side_effect = None
+            transforms.GenerationConfig = lambda **kwargs: SimpleNamespace()
+            with self.assertRaisesRegex(RuntimeError, "bounded prefill"):
+                q.runtime_imports(None, transforms)
+
+    def test_failure_locations_preserve_cause_without_absolute_paths(self):
+        from directml_context_qualification import failure_locations
+        try:
+            try:
+                raise NameError("private data sentinel")
+            except NameError as cause:
+                raise RuntimeError("outer") from cause
+        except RuntimeError as error:
+            locations = failure_locations(error)
+        self.assertEqual(len(locations), 2)
+        self.assertTrue(locations[0].startswith("RuntimeError:"))
+        self.assertTrue(locations[1].startswith("NameError:"))
+        self.assertTrue(all("/" not in x and "private data" not in x for x in locations))
+
+
 class QualificationTests(unittest.TestCase):
     def setUp(self):
         self.good = Evidence(64000, 262144, 65536, 65536, 64000, True, True)
@@ -187,6 +239,14 @@ class ProductionIntegrationTests(unittest.TestCase):
             report.write_text('DIRECTML_QUALIFICATION '+json.dumps({"stage":"production-adapter","backend":"directml","tool_translation":True})+'\nDIRECTML_QUALIFICATION '+json.dumps({"stage":"candidate-evidence","result":"test-passed","tested_prompt_tokens":63999,"tested_completion_tokens":2})+'\n')
             write_receipt(stack, 75, "Qwen/old")
             self.assertEqual(read_receipt(stack,75)["context"],64000)
+            receipt_path = stack / CANDIDATE_ROOT / "receipt.json"
+            current = json.loads(receipt_path.read_text())
+            old = json.loads(receipt_path.read_text())
+            old["binding"]["transformers"] = "5.10.0"
+            old["binding"].pop("venv", None)
+            receipt_path.write_text(json.dumps(old))
+            with self.assertRaises(ValueError): read_receipt(stack,75)
+            receipt_path.write_text(json.dumps(current))
             with self.assertRaises(ValueError): read_receipt(stack,50)
             (stack/"directml-gateway.py").write_text("changed")
             with self.assertRaises(ValueError): read_receipt(stack,75)

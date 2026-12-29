@@ -3651,11 +3651,12 @@ function Get-OptionTcpPort([object]$Object, [string]$Name, [int]$Default) {
 function Invoke-BundledStackAudit([string]$Name, [string]$User, [string]$LinuxHome, [switch]$Json) {
     $auditSource = Join-Path $PSScriptRoot 'stack\state-audit.py'
     $archSource = Join-Path $PSScriptRoot 'stack\latticevale_arch.py'
+    $qualificationSource = Join-Path $PSScriptRoot 'stack\directml_context_qualification.py'
     $pluginAuditSource = Join-Path $PSScriptRoot 'stack\managed-plugins.py'
     $upstreamAuditSource = Join-Path $PSScriptRoot 'stack\managed-upstreams.py'
     $imageIdentitySource = Join-Path $PSScriptRoot 'stack\latticevale_image_identity.py'
     $compatSource = Join-Path $PSScriptRoot 'compatibility.conf'
-    if (-not (Test-Path -LiteralPath $auditSource -PathType Leaf) -or -not (Test-Path -LiteralPath $archSource -PathType Leaf) -or -not (Test-Path -LiteralPath $compatSource -PathType Leaf)) { return $null }
+    if (-not (Test-Path -LiteralPath $auditSource -PathType Leaf) -or -not (Test-Path -LiteralPath $archSource -PathType Leaf) -or -not (Test-Path -LiteralPath $qualificationSource -PathType Leaf) -or -not (Test-Path -LiteralPath $compatSource -PathType Leaf)) { return $null }
     $stageName = "latticevale-audit-$([guid]::NewGuid().ToString('N'))"
     $stageLinux = "/tmp/$stageName"
     $mkdirProbe = Invoke-WslDirectCapture $Name 'root' 'install' @('-d', '-m', '0755', $stageLinux)
@@ -3664,6 +3665,7 @@ function Invoke-BundledStackAudit([string]$Name, [string]$User, [string]$LinuxHo
     try {
         Copy-LocalFileToWslRoot $Name $auditSource "$stageLinux/state-audit.py" '0644'
         Copy-LocalFileToWslRoot $Name $archSource "$stageLinux/latticevale_arch.py" '0644'
+        Copy-LocalFileToWslRoot $Name $qualificationSource "$stageLinux/directml_context_qualification.py" '0644'
         Copy-LocalFileToWslRoot $Name $pluginAuditSource "$stageLinux/managed-plugins.py" '0644'
         Copy-LocalFileToWslRoot $Name $upstreamAuditSource "$stageLinux/managed-upstreams.py" '0644'
         Copy-LocalFileToWslRoot $Name $imageIdentitySource "$stageLinux/latticevale_image_identity.py" '0644'

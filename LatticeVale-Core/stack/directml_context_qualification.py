@@ -103,12 +103,19 @@ def assess(e: Evidence) -> Verdict:
 # is not a promise that a preview WSL DirectML driver can execute it.
 CANDIDATE = "Qwen/Qwen3.5-0.8B"
 REVISION = "09cdc2b2181c98c04e4d040a7b3cd8c4075ea484"
-TRANSFORMERS = "5.10.0"
+# 5.10.0 was yanked: its distributed tensor-parallel module imports
+# ParallelStyle only for torch >= 2.5, yet inherits from it unconditionally.
+# 5.10.2 restores the older non-distributed import path while retaining Qwen's
+# multi-token recurrent-state continuation. GPU qualification remains required.
+TRANSFORMERS = "5.10.2"
 TORCH_VERSION = "2.4.1+cpu"
 CONTEXT_TARGET = 65536
 # Publish only the conservative floor actually exceeded by the synthetic probe.
 QUALIFIED_CONTEXT = 64000
 CANDIDATE_ROOT = Path("data/directml/qualification-qwen35-v510")
+# Keep the existing model cache and trial-report location. A dependency change
+# gets its own venv so it never edits the previous runtime in place.
+CANDIDATE_VENV = f"venv-{TRANSFORMERS}"
 # Single sequence, unpadded input. Larger chunks can make eager FP32 attention
 # exceed the available dedicated video memory even when the KV cache fits.
 PREFILL_CHUNK = 64
@@ -228,7 +235,7 @@ def receipt_binding(stack: Path, percent: int) -> dict[str, Any]:
         st = p.stat() if p.exists() else None
         device_files[name] = [st.st_rdev, st.st_size, st.st_mtime_ns] if st else None
     return {"model": CANDIDATE, "revision": REVISION, "transformers": TRANSFORMERS,
-            "torch": TORCH_VERSION, "directml": "0.2.5.dev240914",
+            "torch": TORCH_VERSION, "directml": "0.2.5.dev240914", "venv": CANDIDATE_VENV,
             "kernel": platform.release(), "adapter": selected.get("name"),
             "adapter_id": selected.get("id") or selected.get("stableId") or selected.get("adapterId"),
             "capacity_mib": admission["capacityMiB"], "percent": percent,
@@ -258,9 +265,46 @@ def runtime_versions(torch, transformers) -> None:
         raise RuntimeError("unexpected isolated runtime versions")
 
 
+def runtime_imports(torch, transformers) -> None:
+    """Verify the actual lazy model-loading imports, without loading weights or using a GPU."""
+    from importlib import import_module
+
+    runtime_versions(torch, transformers)
+    # Merely importing transformers and checking distribution metadata succeeded
+    # with 5.10.0; importing its actual model implementation failed on torch 2.4.
+    module = import_module("transformers.models.qwen3_5.modeling_qwen3_5")
+    model_class = getattr(module, "Qwen3_5ForConditionalGeneration")
+    if not callable(getattr(model_class, "from_pretrained", None)):
+        raise RuntimeError("Qwen3.5 model loader unavailable")
+    auto = getattr(transformers, "AutoModelForImageTextToText", None)
+    if not callable(getattr(auto, "from_pretrained", None)):
+        raise RuntimeError("candidate automatic model loader unavailable")
+    config = transformers.GenerationConfig(prefill_chunk_size=PREFILL_CHUNK)
+    if getattr(config, "prefill_chunk_size", None) != PREFILL_CHUNK:
+        raise RuntimeError("candidate bounded prefill option unavailable")
+
+
+def failure_locations(exc: BaseException) -> list[str]:
+    """Bounded chained traceback locations, without source lines, locals or full paths."""
+    import traceback
+
+    result = []
+    seen = set()
+    while exc is not None and id(exc) not in seen and len(result) < 4:
+        seen.add(id(exc))
+        frames = traceback.extract_tb(exc.__traceback__, limit=-6)
+        if frames:
+            last = frames[-1]
+            result.append(f"{type(exc).__name__}:{Path(last.filename).name}:{last.lineno}:{last.name}")
+        else:
+            result.append(type(exc).__name__)
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return result
+
+
 def load_candidate(torch, transformers, device, capacity, percent, available, reserve,
                    *, local_only=False, context=CONTEXT_TARGET):
-    runtime_versions(torch, transformers)
+    runtime_imports(torch, transformers)
     if available() < reserve + LOAD_HEADROOM_MIB:
         raise RuntimeError("insufficient live host headroom for candidate model loading")
     common = {"revision": REVISION, "trust_remote_code": False, "local_files_only": local_only}
@@ -475,7 +519,6 @@ def run_candidate(host_reserve_mib: int, selected_percent: int) -> int:
     not certify the production OpenAI adapter, Hermes tools, Matrix or repair.
     """
     import importlib.util
-    import importlib.metadata
     import time
     import warnings
     from pathlib import Path
@@ -486,13 +529,7 @@ def run_candidate(host_reserve_mib: int, selected_percent: int) -> int:
         import torch
         import torch_directml
         import transformers
-        if torch.__version__ != TORCH_VERSION or transformers.__version__ != TRANSFORMERS:
-            raise RuntimeError("unexpected isolated runtime versions")
-        if importlib.metadata.version("torch-directml") != "0.2.5.dev240914":
-            raise RuntimeError("unexpected DirectML wheel version")
-        if any((d.metadata.get("Name") or "").lower().startswith("nvidia-")
-               for d in importlib.metadata.distributions()):
-            raise RuntimeError("unexpected NVIDIA runtime packages")
+        runtime_imports(torch, transformers)
         spec = importlib.util.spec_from_file_location(
             "lv_candidate_device", Path(__file__).with_name("directml-gateway.py"))
         if spec is None or spec.loader is None:
@@ -629,7 +666,8 @@ def run_candidate(host_reserve_mib: int, selected_percent: int) -> int:
         # or installer credentials. Bound them in case a dependency prints
         # local paths or excessive diagnostics.
         progress(stage, result="failed", error_type=type(exc).__name__,
-                 detail=str(exc)[:900], elapsed_seconds=round(time.monotonic()-start))
+                 detail=str(exc)[:900], locations=failure_locations(exc),
+                 elapsed_seconds=round(time.monotonic()-start))
         return 1
 
 

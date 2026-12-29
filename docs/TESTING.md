@@ -1,5 +1,10 @@
 # LatticeVale 14.7.4 maintenance verification and scope
 
+## DirectML dependency repair — lazy model import and audit staging
+
+The regression tests exercise rejected old dependency metadata and receipts, the actual candidate import-check entry point with a simulated missing symbol, bounded exception-location summaries, versioned venv/cache preservation, and both gateway restoration paths. The audit test stages the PowerShell-declared files in a temporary directory and imports the context policy without the installed stack. Upstream 5.10.2 source was reviewed for the removed `ParallelStyle` reference and retained recurrent-state path. This does not execute the real pinned dependencies or GPU. On Windows, verify Option 1 and a fresh install reach `model-import: ready`, complete the bounded inference stages and verify Matrix chat without changing WSL resource allocations.
+
+
 ## DirectML compatibility correction — qualification matrix
 
 The follow-up qualification repair additionally exercises the actual shell admission sequence with simulated memory observations, owned/unknown/busy gateway state, failed trial restoration, initially stopped state and sufficient-memory provisioning order. Adapter tests reproduce terminal NUL padding, reject ambiguous and vendor-only matches, and check the same-run Linux-to-Windows context observation. Live repair must confirm memory is really reclaimed and the selected adapter, long-context inference, and Matrix chat pass; the simulation does not establish these.

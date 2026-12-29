@@ -1,5 +1,7 @@
 # LatticeVale v14.7.4
 
+**DirectML dependency repair:** The approved Qwen3.5 qualification now uses Transformers 5.10.2 in a separate versioned environment, replacing withdrawn 5.10.0 (whose lazy model import can fail with `ParallelStyle` on DirectML's PyTorch 2.4.1). The installer checks the real model loader before inference; old venvs, model caches, authentication, and hardware budgets remain intact. The bundled Windows audit now stages the context-policy module as well. Run Option 1 and approve `QUALIFY`; a real 64K GPU trial and Matrix conversation are still needed.
+
 ### v14.7.4 DirectML / Hermes compatibility correction
 
 Hermes versions requiring a 64,000-token context cannot use the legacy DirectML gateway's 32,768-token-or-less limit. A valid key, reachable provider and short GPU response do not establish compatibility. Do not set a fictitious context or disable authentication.

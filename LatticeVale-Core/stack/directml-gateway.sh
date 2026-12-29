@@ -127,6 +127,8 @@ native_fallback_url() {
 
 candidate_selected() { [[ "$(model)" == Qwen/Qwen3.5-0.8B ]]; }
 candidate_root="$state_dir/qualification-qwen35-v510"
+candidate_transformers=5.10.2
+candidate_venv="$candidate_root/venv-$candidate_transformers"
 candidate_percent() {
   local value
   value="$(sed -n 's/^DIRECTML_VRAM_LIMIT_PCT=//p' .env 2>/dev/null | head -n1 || true)"
@@ -134,7 +136,7 @@ candidate_percent() {
   printf '%s' "$value"
 }
 candidate_receipt_valid() {
-  [[ -x "$candidate_root/venv/bin/python" ]] || return 1
+  [[ ! -L "$candidate_venv" && -x "$candidate_venv/bin/python" ]] || return 1
   python3 -B - "$(candidate_percent)" <<'PY_RECEIPT'
 from pathlib import Path
 from directml_context_qualification import read_receipt
@@ -146,16 +148,16 @@ PY_RECEIPT
 }
 candidate_environment_valid() {
   candidate_receipt_valid || return 1
-  timeout --kill-after=3s 60s "$candidate_root/venv/bin/python" -B - <<'PY_CANDIDATE_RUNTIME'
-from directml_context_qualification import runtime_versions
+  timeout --kill-after=3s 60s "$candidate_venv/bin/python" -B - <<'PY_CANDIDATE_RUNTIME'
+from directml_context_qualification import runtime_imports
 import torch, transformers
-runtime_versions(torch, transformers)
+runtime_imports(torch, transformers)
 PY_CANDIDATE_RUNTIME
 }
 python_bin() {
   if candidate_selected; then
     candidate_receipt_valid || { echo 'DirectML candidate receipt missing or stale; run installer repair.' >&2; return 1; }
-    printf '%s' "$candidate_root/venv/bin/python"
+    printf '%s' "$candidate_venv/bin/python"
     return 0
   fi
   [[ -x "$venv/bin/python" ]] && { printf '%s' "$venv/bin/python"; return; }
@@ -601,7 +603,7 @@ qualify_candidate() (
   set -Eeuo pipefail
   umask 077
   local candidate_root="$state_dir/qualification-qwen35-v510"
-  local candidate_venv="$candidate_root/venv"
+  local candidate_venv="$candidate_root/venv-$candidate_transformers"
   local report="$candidate_root/report.txt" dep_log="$candidate_root/dependencies.log"
   local cap percent host_reserve mem_mib host_plan available restore=false initially_disabled=false
   directml_selected && jq -e '.hermesLocalAI == true' install-options.json >/dev/null || return 1
@@ -790,14 +792,10 @@ qualify_candidate() (
   # Check exact versions on repeat; pip's own resolver and check catch an
   # incompatible dependency set without upgrading the production environment.
   candidate_versions_ok() {
-    "$py" -B - <<'PY_CANDIDATE_VERSIONS' >/dev/null 2>&1
-import importlib.metadata as m
-import torch,transformers
-assert torch.__version__ == '2.4.1+cpu'
-assert transformers.__version__ == '5.10.0'
-assert m.version('torch-directml') == '0.2.5.dev240914'
-assert m.version('accelerate') == '1.12.0'
-assert not any((d.metadata.get('Name') or '').lower().startswith('nvidia-') for d in m.distributions())
+    timeout --kill-after=3s 60s "$py" -B - <<'PY_CANDIDATE_VERSIONS' >>"$dep_log" 2>&1
+from directml_context_qualification import runtime_versions
+import torch, transformers
+runtime_versions(torch, transformers)
 PY_CANDIDATE_VERSIONS
   }
   if ! candidate_versions_ok || ! "$py" -m pip check >>"$dep_log" 2>&1; then
@@ -805,7 +803,7 @@ PY_CANDIDATE_VERSIONS
     if ! (
       export PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1
       timeout --kill-after=10s 1800s "$py" -m pip --isolated install --index-url https://download.pytorch.org/whl/cpu 'torch==2.4.1+cpu' 'torchvision==0.19.1+cpu' &&
-      timeout --kill-after=10s 1200s "$py" -m pip --isolated install --index-url https://pypi.org/simple 'numpy<2' 'transformers==5.10.0' 'accelerate==1.12.0' 'sentencepiece==0.2.0' &&
+      timeout --kill-after=10s 1200s "$py" -m pip --isolated install --index-url https://pypi.org/simple 'numpy<2' "transformers==$candidate_transformers" 'accelerate==1.12.0' 'sentencepiece==0.2.0' &&
       timeout --kill-after=10s 600s "$py" -m pip --isolated install --index-url https://pypi.org/simple --no-deps 'torch-directml==0.2.5.dev240914' &&
       "$py" -m pip check && candidate_versions_ok
     ) >>"$dep_log" 2>&1; then
@@ -814,6 +812,20 @@ PY_CANDIDATE_VERSIONS
       return 1
     fi
   fi
+  # A resolver and top-level version test are not proof of lazy-model import
+  # compatibility. Fail without editing the active venv or loading any weights.
+  note 'DIRECTML_QUALIFICATION {"stage":"model-import","result":"checking pinned model loader"}'
+  if ! timeout --kill-after=3s 90s "$py" -B - <<'PY_CANDIDATE_IMPORT' >>"$dep_log" 2>&1
+from directml_context_qualification import runtime_imports
+import torch, transformers
+runtime_imports(torch, transformers)
+PY_CANDIDATE_IMPORT
+  then
+    note 'DIRECTML_QUALIFICATION {"stage":"model-import","result":"failed","reason":"pinned model-loader import failed; inspect dependencies.log"}'
+    echo "Inspect $dep_log locally; it contains the underlying Python traceback." >&2
+    return 1
+  fi
+  note 'DIRECTML_QUALIFICATION {"stage":"model-import","result":"ready"}'
   note 'DIRECTML_QUALIFICATION {"stage":"dependencies","result":"ready"}'
 
   prepare_isolated_trial || return 1

@@ -1,5 +1,7 @@
 # LatticeVale v14.7.4 — Technical README
 
+DirectML dependency repair: the candidate uses a separate Transformers 5.10.2 venv and validates its actual model-loader import before attempting inference. The pre-bootstrap Windows audit includes the context policy module. The prior runtime and resource limits are not modified by a failed trial.
+
 DirectML qualification repair: Option 1 now reclaims only verified idle managed gateway resources when needed, rechecks unchanged memory reserves, normalizes native adapter-name padding, and requires a unique exact candidate adapter. Pending local Hermes compatibility is reported separately from successful supporting-stack setup. See [GPU backends](../docs/GPU-BACKENDS.md#directml-64k-candidate-qualification).
 
 > **DirectML context compatibility correction:** An explicitly approved, hardware-qualified Qwen3.5 runtime is integrated into the normal Windows installer; the legacy model remains capped at 32,768 tokens or less. See [GPU backends](../docs/GPU-BACKENDS.md#directml-64k-candidate-qualification).

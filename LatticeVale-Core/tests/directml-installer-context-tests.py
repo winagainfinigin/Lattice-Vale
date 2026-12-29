@@ -9,8 +9,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "stack"))
 SOURCE = ROOT / 'stack/configure-stack.sh'
 
 
@@ -215,9 +217,30 @@ class TerminalStatusTests(unittest.TestCase):
                 self.assertEqual(report['inferenceVerification']['directml'],'NOT_TESTED')
 
 
+class BundledAuditStagingTests(unittest.TestCase):
+    def test_staged_architecture_can_import_context_policy_before_bootstrap(self):
+        import re, shutil
+        source = (ROOT / "Install-LatticeVale.ps1").read_text(encoding="utf-8-sig")
+        start = source.index("function Invoke-BundledStackAudit(")
+        body = source[start:source.index("\nfunction ", start+1)]
+        # Use actual PowerShell staging mappings rather than importing the
+        # installed stack (which could hide an omitted bundled dependency).
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp)
+            for variable, relative in re.findall(r"\$(\w+) = Join-Path \$PSScriptRoot 'stack\\([^']+)'", body):
+                if f'Copy-LocalFileToWslRoot $Name ${variable} "$stageLinux/{relative}"' in body:
+                    shutil.copyfile(ROOT / "stack" / relative, target / relative)
+            self.assertTrue((target / "directml_context_qualification.py").is_file())
+            result = subprocess.run([sys.executable, "-B", "-c",
+                'from latticevale_arch import directml_context_recommendation; '
+                'assert directml_context_recommendation(12468,12243,"Qwen/Qwen3.5-0.8B")==64000'],
+                cwd=target, text=True, capture_output=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+
+
 class TrialAdmissionTests(unittest.TestCase):
     """Execute the shipped shell trial with fake observations, no process kills/GPU/network."""
-    def trial(self, initial=5600, after=9000, health=None, owned=True, reachable=False, locked=False):
+    def trial(self, initial=5600, after=9000, health=None, owned=True, reachable=False, locked=False, import_failure=False):
         import json, os
         gateway = ROOT / 'stack/directml-gateway.sh'
         source = gateway.read_text(encoding='utf-8')
@@ -230,19 +253,48 @@ class TrialAdmissionTests(unittest.TestCase):
                 'selection': {'ollamaAcceleration':'cpu'}}))
             (root/'install-options.json').write_text('{"hermesLocalAI":true}')
             (root/'.env').write_text('LATTICEVALE_OLLAMA_ACCELERATION=cpu\n')
-            venv = root/'data/directml/qualification-qwen35-v510/venv/bin'
+            candidate_root = root/'data/directml/qualification-qwen35-v510'
+            from directml_context_qualification import CANDIDATE_VENV
+            venv = candidate_root/CANDIDATE_VENV/'bin'
             venv.mkdir(parents=True)
+            # Existing withdrawn candidate environment and model cache must not
+            # be modified during provisioning or failed lazy import.
+            old = candidate_root/'venv/bin'
+            old.mkdir(parents=True)
+            (old/'python').write_text('old runtime sentinel')
+            cache = candidate_root/'hf-cache'
+            cache.mkdir()
+            (cache/'model-sentinel').write_text('cached model')
+
             (venv/'python').write_text('#!/bin/bash\necho dependencies >> "$PWD/trace"\nexit 0\n')
             (venv/'python').chmod(0o700)
             binpath=root/'bin'; binpath.mkdir()
-            (binpath/'timeout').write_text('#!/bin/bash\nif [[ "$*" == *"docker inspect"* ]]; then echo "null|null"; exit 0; fi\necho inference >> "$PWD/trace"; exit 1\n')
+            (binpath/'timeout').write_text(r'''#!/bin/bash
+if [[ "$*" == *"docker inspect"* ]]; then echo "null|null"; exit 0; fi
+if [[ "$*" == *" -B -" ]]; then
+    input="$(cat)"
+    if [[ "$input" == *runtime_imports* ]]; then
+       echo import >> "$PWD/trace"
+       if [[ "$IMPORT_FAILURE" == true ]]; then
+          echo "NameError: name 'ParallelStyle' is not defined" >&2
+          exit 1
+       fi
+       exit 0
+    fi
+    echo dependencies >> "$PWD/trace"
+    exit 0
+fi
+echo inference >> "$PWD/trace"
+exit 1
+''')
             (binpath/'timeout').chmod(0o700)
             if owned: (root/'owned').touch()
             env=dict(os.environ, PATH=str(binpath)+os.pathsep+os.environ['PATH'],
                      INITIAL=str(initial), AFTER=str(after), HEALTH=json.dumps(
                          health if health is not None else {'model_loaded':False,'inference_busy':False,'directml_ready':True}),
-                     REACHABLE='true' if reachable else 'false')
-            setup=r'''
+                     REACHABLE='true' if reachable else 'false', IMPORT_FAILURE='true' if import_failure else 'false')
+            setting=next(line for line in source.splitlines() if line.startswith('candidate_transformers='))
+            setup=setting+'\n'+r'''
 set -Eeuo pipefail
 state_dir=data/directml
 disabled_file=.directml-gateway.disabled
@@ -287,13 +339,17 @@ start_gateway() { echo restore >> trace; touch owned; rm -f "$disabled_file"; }
                 if locked:
                     self.assertEqual((lock_path.parent/'report.txt').read_text(),'existing trial evidence')
 
+            self.assertEqual((old/'python').read_text(), 'old runtime sentinel')
+            self.assertEqual((cache/'model-sentinel').read_text(), 'cached model')
+            if import_failure:
+                self.assertIn('ParallelStyle', (candidate_root/'dependencies.log').read_text())
             trace=(root/'trace').read_text().splitlines() if (root/'trace').exists() else []
             return result, trace
 
     def test_reclaims_idle_gateway_before_admission_then_restores_after_failed_trial(self):
         result, trace = self.trial()
         self.assertEqual(result.returncode,1,result.stderr)
-        self.assertEqual(trace,['stop','dependencies','dependencies','inference','restore'])
+        self.assertEqual(trace,['stop','dependencies','dependencies','import','inference','restore'])
         self.assertIn('"result":"headroom-ready"',result.stdout)
         self.assertIn('"available_mib":9000',result.stdout)
 
@@ -318,16 +374,28 @@ start_gateway() { echo restore >> trace; touch owned; rm -f "$disabled_file"; }
 
     def test_sufficient_initial_headroom_provisions_before_stop(self):
         result, trace=self.trial(initial=9000)
-        self.assertEqual(trace,['dependencies','dependencies','stop','inference','restore'],result.stdout+result.stderr)
+        self.assertEqual(trace,['dependencies','dependencies','import','stop','inference','restore'],result.stdout+result.stderr)
 
     def test_concurrent_qualification_preserves_active_report(self):
         result,trace=self.trial(locked=True)
         self.assertEqual(trace,[])
         self.assertIn('another qualification is active',result.stdout)
 
+    def test_lazy_model_import_failure_preserves_running_gateway(self):
+        result,trace=self.trial(initial=9000,import_failure=True)
+        self.assertEqual(result.returncode,1,result.stderr)
+        self.assertEqual(trace,['dependencies','dependencies','import'])
+        self.assertIn('"stage":"model-import","result":"failed"',result.stdout)
+        self.assertNotIn('"result":"ready"}',result.stdout)
+
+    def test_lazy_model_import_failure_restores_reclaimed_gateway(self):
+        result,trace=self.trial(import_failure=True)
+        self.assertEqual(result.returncode,1,result.stderr)
+        self.assertEqual(trace,['stop','dependencies','dependencies','import','restore'])
+
     def test_previously_stopped_gateway_is_not_started(self):
         result,trace=self.trial(initial=9000,owned=False)
-        self.assertEqual(trace,['dependencies','dependencies','inference'],result.stdout+result.stderr)
+        self.assertEqual(trace,['dependencies','dependencies','import','inference'],result.stdout+result.stderr)
 
 
 if __name__ == '__main__':

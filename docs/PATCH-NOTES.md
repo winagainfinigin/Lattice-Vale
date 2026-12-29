@@ -1,3 +1,7 @@
+## v14.7.4 DirectML dependency repair
+
+Incremental overwrite against `LatticeVale-Release-20261229-100459.zip` (SHA-256 `d9537938cb0fa7aa87ce2078212c103f9d2a90c02b2e32e251af46da97e397d4`). The observed qualification passed live WSL headroom and adapter admission, but failed model loading with `ParallelStyle`. Replace withdrawn Transformers 5.10.0 with 5.10.2; retain CPU PyTorch 2.4.1 and the DirectML wheel. Add a versioned private candidate environment, actual lazy-import gate, bounded failure-location diagnostics and the missing pre-bootstrap audit module. No source deletions, resource-policy changes, or credential changes. Preserve prior model and caches; requalification remains required. The upstream correction was reviewed at the source level; successful long-context GPU inference and Matrix chat must be verified on the target PC.
+
 ## v14.7.4 DirectML qualification repair follow-up
 
 Incremental overwrite against the preceding `LatticeVale-v14.7.4-DirectML-Hermes-hotfix-overwrite.zip` (SHA-256 `882fb5daa25b653891a2841bdee287f0d00e79363e6fc5cf27b17b6b1f6bd149`). Correct the confirmed early WSL headroom rejection and native adapter-name NUL mismatch. Preserve strict unique identity and live resource admission; serialize trials, restore the prior gateway, and record pending Hermes context compatibility in same-run Windows completion. No source deletions, changes to credentials, resource budgets or dependency pins. Real GPU trial and Matrix chat remain required.
