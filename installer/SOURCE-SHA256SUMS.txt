@@ -23,7 +23,7 @@ f3d36a8e626b5c29088fecb1a691657ec5fc1601ec887c7a3fe1a52f9c9f9797  docs/Installer
 19265cdf9df73f2fc03cb1e0e3bbe9665e1bd26d9ba8a44acf324061895bb7be  docs/QUICKSTART.md
 151d28f4329d6077fc0799ca6fd2320e348fda0073ba6b00ea55ade013f9c487  docs/README.md
 957492d60a8c20d1169fea09e3b4ea78f9abd3baefd20b11a751fa2579c79815  docs/RELEASE-14.7.2-QUALIFICATION.md
-aef19662ae27a00c87d390139fe386315b1fcfe986d8ad3dcd2a73eec8308c1f  docs/RELEASE.md
+08741596e9e4fb922f86bbf15103fd5608b1b125ab9ca8f0cbfb75c41e4e9818  docs/RELEASE.md
 f6c6d92e10105d5ee909602106394794029e17ddc3cee37a9c45603e43ba9ac1  docs/REPAIR.md
 5caf2772955a89a2bc257c0308c54d7c980c5195c300440636c42e61748cec99  docs/RESOURCE-POLICY-14.6.9-REVIEW.md
 bc47efdf553bfd41a3dca1253e0bae0c5ec20858f500feffb69fd4ee423dba3f  docs/RESOURCE-POLICY-14.7.0-REVIEW.md
@@ -216,7 +216,7 @@ db835e08c214f623344f42f03da5533dcd9ca6cefd4e8177bfb5197bbaa7fa10  LatticeVale-Co
 162a6601ba0b3d341b327a84b4376aa10d2709276fcad45ded78e88603014919  LatticeVale-Core/tests/v14.5.2-release-identity-fixtures.py
 1a296c3cdb5cd3c63e970ccf5880fd1e4e713dd4541de37ef7def4fe9682ff5e  LatticeVale-Core/tests/v14.5.3-directml-hybrid-fixtures.py
 dee3fc85e6b4772c2bc12eabc40d7fc153fb54cebe89366c2d2f68f026be1fc9  LatticeVale-Core/tests/v14.5.4-vram-lowmem-fixtures.py
-d6f2f7a5d315cb0bf26edd8b5b58f0670c1e25722f61d2a7a7e52407aa987de6  LatticeVale-Core/tests/v14.5.42-hardware-resource-policy-fixtures.py
+d6f2f7a5d315cb0bf26edd8b5b58f0670c1e25722f61d2a7a7a52407aa987de6  LatticeVale-Core/tests/v14.5.42-hardware-resource-policy-fixtures.py
 d5c68264dd80ad7e7cc38ecd4462c23015b8dbc57022b07aeff259d823e11b73  LatticeVale-Core/tests/v14.5.43-universal-repair-migration-fixtures.py
 4b5c7d5e0a249a488d78b0c68278c9d58e323d9e312aa1fd80462a5df4949ee3  LatticeVale-Core/tests/v14.5.44-directml-preflight-fixtures.py
 ba999c90369f389fb452a3ee56440e24277cd1e923888996806ed44d82ba7f0d  LatticeVale-Core/tests/v14.5.45-powershell-generic-list-compat-fixtures.py
