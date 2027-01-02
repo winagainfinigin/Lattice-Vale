@@ -1575,3 +1575,8 @@ The Windows Obsidian check now verifies an executable through registered Windows
 - The resource-only refresh exits before installer state initialization. Configuration state is atomically published with execution identity and a per-stack directory lock; state history and prior interrupted-run evidence are retained. This does not serialize every external Windows/bootstrap operation.
 - Stopped-runtime preflight is deferred, APT selection matches managed backend prerequisites more closely, valid shortcuts are preserved, and Serve mapping observations no longer claim connectivity. Audit output distinguishes unavailable storage measurements, profile configuration, activation, recorded maintenance and backup candidates. Normal repair may remove only old controller temporary files older than authoritative state while holding the existing controller lock and with no pending transaction. The resource controller is unchanged.
 - Baseline `df4815147c4b74f7d8436842045f83677a314621`. No live Windows/WSL qualification is claimed. No speculative deletion of Tailscale routes or removal of distinct readiness checks is included.
+
+
+## v14.7.5 Matrix E2EE preflight
+
+The profile stage checks mautrix with the Hermes vodozemac compatibility shim when vodozemac is installed, and accepts legacy olm otherwise. A failed check stops profile setup without deleting crypto stores or changing profiles. Verify the running Hermes image and its Matrix dependencies before retrying repair. Live encrypted messaging still requires target-system verification.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 14.7.5 Matrix E2EE compatibility
+
+Accept Hermes vodozemac with its Matrix shim and mautrix, retaining legacy olm support. Existing crypto stores are preserved.
+
 ## 14.7.4 DirectML dependency repair
 
 - Replace withdrawn Transformers 5.10.0 with 5.10.2 in a new isolated candidate venv; source review confirms removal of the PyTorch 2.4.1-incompatible `ParallelStyle` reference and retention of Qwen3.5 recurrent-state handling.

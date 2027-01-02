@@ -1,4 +1,6 @@
-# LatticeVale v14.7.4
+# LatticeVale v14.7.5
+
+Matrix E2EE preflight supports the Hermes vodozemac shim and legacy python-olm. Existing crypto stores and profiles are preserved.
 
 **DirectML dependency repair:** The approved Qwen3.5 qualification now uses Transformers 5.10.2 in a separate versioned environment, replacing withdrawn 5.10.0 (whose lazy model import can fail with `ParallelStyle` on DirectML's PyTorch 2.4.1). The installer checks the real model loader before inference; old venvs, model caches, authentication, and hardware budgets remain intact. The bundled Windows audit now stages the context-policy module as well. Run Option 1 and approve `QUALIFY`; a real 64K GPU trial and Matrix conversation are still needed.
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic, sharded LatticeVale regression-suite runner.
 
-The release contract is intentionally explicit: v14.7.4 release ships 154 deterministic
+The release contract is intentionally explicit: v14.7.5 release ships 155 deterministic
 *-fixtures.py programs.  The suite can be run as six bounded shards to avoid CI or
 wrapper time ceilings, while invoking this file without --shard still executes all
-shards and reports one authoritative 154/154 result.
+shards and reports one authoritative 155/155 result.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from typing import Iterable
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
-EXPECTED_FIXTURE_COUNT = 154
+EXPECTED_FIXTURE_COUNT = 155
 # External utilities used by the real shell/CLI fixtures, not their mocked services.
 REQUIRED_BINARIES = (
     'bash', 'sh', 'python3', 'jq', 'git', 'awk', 'sed', 'grep', 'cut', 'tr',
@@ -39,7 +39,7 @@ SHARDS: tuple[tuple[str, int, int], ...] = (
     ("03-repair-update", 51, 75),
     ("04-resource-policy", 76, 100),
     ("05-gpu-directml", 101, 120),
-    ("06-release", 121, 154),
+    ("06-release", 121, 155),
 )
 FORBIDDEN_FILE_NAMES = {".DS_Store", "Thumbs.db"}
 FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".tmp", ".bak", ".swp"}

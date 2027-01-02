@@ -177,3 +177,8 @@ If catalog publication succeeded but activation remains unverified, preserve the
 - Baseline `df4815147c4b74f7d8436842045f83677a314621`. No live Windows/WSL qualification is claimed. No speculative deletion of Tailscale routes or removal of distinct readiness checks is included.
 
 After final gateway action, gateway-state/Matrix-adapter failures trigger at most four complete verification attempts with short waits. Each attempt must pass all checks; unresolved errors still fail the stage with a diagnostic label. This is not evidence that all such failures are transient.
+
+
+## v14.7.5 Matrix E2EE preflight
+
+The profile stage checks mautrix with the Hermes vodozemac compatibility shim when vodozemac is installed, and accepts legacy olm otherwise. A failed check stops profile setup without deleting crypto stores or changing profiles. Verify the running Hermes image and its Matrix dependencies before retrying repair. Live encrypted messaging still requires target-system verification.

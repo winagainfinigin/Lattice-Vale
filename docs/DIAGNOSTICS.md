@@ -189,3 +189,8 @@ The normal `state-audit.py` text output includes a `Floating image tags (recorde
 ### Gateway API readiness failure evidence (14.7.0 follow-up)
 
 If the final post-resource API/Dashboard barrier fails, compare the logged pre-resource readiness observation, the immutable image/container ID, host PID, restart/OOM state, configured hard limits, internal HTTP identity, port publication, s6 status, cgroup counters and listener presence. The default gateway log tail is sampled to 256 KiB and emits fixed category counts only; empty samples, lifetime counters and classified historical matches cannot establish an incident or its cause. The existing exact recovery remains bounded and runs only after capturing evidence. A local HTTP probe bypasses inherited proxies. Management start/restart/update also requires actual Hermes JSON identity for API health, not an unrelated HTTP status. Missing `pnpm` alone is not a failure diagnosis: the upstream Dockerfile intentionally omits it from the runtime image. No automatic dependency install, canary adoption or resource-budget change is included.
+
+
+## v14.7.5 Matrix E2EE preflight
+
+The profile stage checks mautrix with the Hermes vodozemac compatibility shim when vodozemac is installed, and accepts legacy olm otherwise. A failed check stops profile setup without deleting crypto stores or changing profiles. Verify the running Hermes image and its Matrix dependencies before retrying repair. Live encrypted messaging still requires target-system verification.
