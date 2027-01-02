@@ -314,7 +314,7 @@ check('Get-TailscaleHttpsUrl' in ps1 and 'if ($Port -eq 443)' in ps1,'Tailscale 
 check("@('serve','--bg'" in ps1 and 'http://127.0.0.1:$BackendPort' in ps1,'Tailscale Serve must remain persistent and tailnet-only')
 check('if (Test-RelayTargetForServices $currentIp $services)' in relay and 'Find-ReachableWslIp $distro $services' in relay,'relay must prefer cached direct backend checks before WSL discovery')
 check("Starting relay listeners without a live WSL target" in relay,'passive relay must be able to bind before WSL/Hermes starts')
-check('import plugins.platforms.matrix.olm_vodozemac' in configure and 'import mautrix.crypto' in configure,'running Hermes Matrix E2EE dependency preflight missing')
+check('olm_vodozemac.install()' in configure and 'import mautrix.crypto' in configure,'running Hermes Matrix E2EE dependency preflight missing')
 check("cfg['default_room_version']=str(sys.argv[1])" in configure,'Synapse stable default_room_version hardening missing')
 check('returned_bot_device_id' in configure,'Matrix stable bot device ID login verification missing')
 check('stage_matrix_profiles() (' in configure and '/_synapse/admin/v2/users/$encoded_user' in configure,'profile-specific Matrix identity provisioning missing')

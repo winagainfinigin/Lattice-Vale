@@ -10,7 +10,7 @@ import tempfile
 root = Path(__file__).resolve().parents[2]
 source = (root / "LatticeVale-Core/stack/configure-stack.sh").read_text()
 source = source.split("stage_profiles() {", 1)[1]
-match = re.search(r"docker exec -u hermes hermes-agent python -c '([^']+)'", source)
+match = re.search(r"docker exec -u hermes hermes-agent python -B -c '([^']+)'", source)
 assert match, "Matrix preflight missing"
 probe = match.group(1)
 for mode, expected in (("vodo", True), ("legacy", True), ("missing", False), ("broken", False)):
@@ -29,8 +29,8 @@ for mode, expected in (("vodo", True), ("legacy", True), ("missing", False), ("b
             for package in ("plugins", "plugins/platforms", "plugins/platforms/matrix"):
                 write(package + "/__init__.py")
             write("plugins/platforms/matrix/olm_vodozemac.py",
-                  "import sys, types\nsys.modules['olm'] = types.ModuleType('olm')\n"
-                  if mode == "vodo" else "raise ImportError('broken shim')\n")
+                  "import sys, types\ndef install():\n    sys.modules['olm'] = types.ModuleType('olm')\n"
+                  if mode == "vodo" else "def install():\n    raise ImportError('broken shim')\n")
         if mode == "legacy":
             write("olm.py")
         env = dict(os.environ, PYTHONPATH=tmp, PYTHONDONTWRITEBYTECODE="1")

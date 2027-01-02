@@ -1580,3 +1580,9 @@ The Windows Obsidian check now verifies an executable through registered Windows
 ## v14.7.5 Matrix E2EE preflight
 
 The profile stage checks mautrix with the Hermes vodozemac compatibility shim when vodozemac is installed, and accepts legacy olm otherwise. A failed check stops profile setup without deleting crypto stores or changing profiles. Verify the running Hermes image and its Matrix dependencies before retrying repair. Live encrypted messaging still requires target-system verification.
+# v14.7.5 Matrix preflight follow-up
+
+Register the Hermes vodozemac shim with `install()` before importing
+`mautrix.crypto`. The previous preflight imported the shim without registering
+it as `olm`. Legacy python-olm remains supported. Import failures now appear
+in the installer output. Existing Matrix crypto stores are untouched.

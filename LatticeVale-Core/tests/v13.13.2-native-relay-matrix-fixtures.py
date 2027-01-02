@@ -60,7 +60,7 @@ assert 'MATRIX_E2EE_MODE required' in cfg
 assert 'MATRIX_DEVICE_ID "$bot_device_id"' in cfg
 assert "cfg['default_room_version']=str(sys.argv[1])" in cfg
 assert 'returned_bot_device_id' in cfg
-assert "import plugins.platforms.matrix.olm_vodozemac" in cfg
+assert "olm_vodozemac.install()" in cfg
 assert '/_matrix/client/v3/join/$encoded_room' not in cfg
 assert '/_matrix/client/v3/joined_rooms' in cfg
 

@@ -6436,7 +6436,7 @@ if [[ "$(opt_bool matrix)" == true ]]; then
   # Current Hermes Docker releases bake the Matrix/E2EE dependencies into the image.
   # Verify the actual running image before relying on an encrypted room; fail clearly
   # rather than completing with a gateway that cannot decrypt Matrix traffic.
-  if ! timeout --foreground --kill-after=5s 30s docker exec -u hermes hermes-agent python -c 'import importlib.util; s=importlib.util.find_spec("vodozemac"); exec("import vodozemac; import plugins.platforms.matrix.olm_vodozemac" if s else "import olm"); import mautrix.crypto' >/dev/null 2>&1; then
+  if ! timeout --foreground --kill-after=5s 30s docker exec -u hermes hermes-agent python -B -c 'import importlib.util; s=importlib.util.find_spec("vodozemac"); exec("from plugins.platforms.matrix import olm_vodozemac; olm_vodozemac.install()" if s else "import olm"); import mautrix.crypto' >/dev/null; then
     echo 'The running Hermes image does not provide the Matrix E2EE dependencies (mautrix with vodozemac shim or legacy olm) required by this LatticeVale configuration.' >&2
     return 1
   fi
