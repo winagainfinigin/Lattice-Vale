@@ -1,4 +1,4 @@
-# LatticeVale v14.7.4 — Technical README
+# LatticeVale v14.7.5 — Technical README
 
 DirectML dependency repair: the candidate uses a separate Transformers 5.10.2 venv and validates its actual model-loader import before attempting inference. The pre-bootstrap Windows audit includes the context policy module. The prior runtime and resource limits are not modified by a failed trial.
 

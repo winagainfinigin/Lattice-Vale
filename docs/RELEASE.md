@@ -1,3 +1,7 @@
+## v14.7.5 current release
+
+The Matrix E2EE source correction accepts vodozemac and legacy olm. The CI corrective overlay aligns release identity checks and documentation. Live Matrix qualification remains outstanding.
+
 ## v14.7.4 — cumulative patches and reliability
 
 > **DirectML compatibility overwrite:** Applies to the matching verified v14.7.4 source baseline. Rebuild the public release after applying and validating this source overlay; do not reuse an old release archive checksum. Live Windows/WSL, GPU, Matrix, fresh-install and repeat-repair tests remain distinct from source checks.

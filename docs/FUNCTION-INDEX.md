@@ -1,4 +1,4 @@
-# LatticeVale 14.7.4 function and danger-zone index
+# LatticeVale 14.7.5 function and danger-zone index
 
 Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 **Documentation only**; line numbers are references, not API contracts. No code is moved.
@@ -470,8 +470,3 @@ Generated from the current monolith source by `tools/Generate-FunctionIndex.py`.
 | 8179 | `repair_managed_plugins` |
 | 8244 | `stage_finalize` |
 | 8374 | `installer_exit_status` |
-
-
-## v14.7.5 Matrix E2EE preflight
-
-The profile stage checks mautrix with the Hermes vodozemac compatibility shim when vodozemac is installed, and accepts legacy olm otherwise. A failed check stops profile setup without deleting crypto stores or changing profiles. Verify the running Hermes image and its Matrix dependencies before retrying repair. Live encrypted messaging still requires target-system verification.

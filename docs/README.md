@@ -1,4 +1,4 @@
-# LatticeVale v14.7.4 — Stable
+# LatticeVale v14.7.5 — Stable
 
 The installer and `./manage.sh audit` distinguish a recorded pending DirectML/Hermes context check from supporting-service health. The recorded result is not a live inference test; see [GPU backends](GPU-BACKENDS.md#directml-64k-candidate-qualification).
 

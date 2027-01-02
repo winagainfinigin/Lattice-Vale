@@ -23,7 +23,9 @@ LatticeVale services do not need to be running before launching the Windows inst
 
 > **Qualification status:** The corrected v14.7.4 source remains a pre-test candidate, not a fully qualified public release. See [Testing](docs/TESTING.md) for the remaining qualification gates.
 
-## What’s new in 14.7.4 — cumulative patches and reliability
+## What’s new in 14.7.5 — Matrix E2EE compatibility
+
+The Matrix preflight accepts the Hermes vodozemac shim and legacy olm. Existing crypto stores and profiles are preserved. This source correction aligns release documentation and regression checks.
 
 - **Pre-test corrective overlay:** strict committed-tree validation, safer source-patch cleanup, and HTTPS-only direct Tailscale curl probes insulated from user curl configuration. For repository updates, follow [source overlay cleanup](docs/RELEASE.md#source-overwrite-patch-cleanup); patch ZIPs are not standalone installers.
 
@@ -101,9 +103,9 @@ Read-only diagnosis includes `./manage.sh repair --plan`; the secret-free
 `resource-policy-report.txt` records derived resource budgets. Derivation proceeds
 **options → hardware → backend capability/health → resource policy → generated runtime configuration**.
 
-For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.4 installer source release and choose **Resume / repair installation**.
+For **any recognized older installer-managed LatticeVale installation**, use a complete, verified v14.7.5 installer source release and choose **Resume / repair installation**.
 Changed-files ZIPs are **source-tree overlays**; never extract it directly into a live `~/hermes-stack`.
-Historical patch archives are **not a v14.7.4 installation requirement**.
+Historical patch archives are **not a v14.7.5 installation requirement**.
 The v14.6.6 update-on-availability policy uses the v14.6.2 upstream resolver **without an elapsed-day gate**;
 a **bundle-version change by itself** does not trigger an unrelated managed software refresh.
 

@@ -7,7 +7,7 @@ builder = (REPO / 'tools/Build-LatticeVale-Release.ps1').read_text(encoding='utf
 release_workflow = (REPO / '.github/workflows/release.yml').read_text(encoding='utf-8')
 validate_workflow = (REPO / '.github/workflows/validate.yml').read_text(encoding='utf-8')
 
-assert version == '14.7.4'
+assert version == '14.7.5'
 assert 'SOURCE-SHA256SUMS.txt' in builder
 assert 'verify-release.ps1' in builder
 assert 'Lattice-Vale/' in builder
